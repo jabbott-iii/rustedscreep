@@ -11,17 +11,17 @@ These rules cover everything written for people to read:
 
 - the documents in `docs/`
 - `README.md`, `KIT_README.md`, and the fixtures' READMEs
-- `CLAUDE.md`, and the skills, rules, and agents in `.claude/`
+- `CLAUDE.md`, `AGENTS.md`, and the skills, rules, and agent instructions in `.claude/`, `.agents/skills/`, and `.codex/`
 - Rust doc comments (`///` and `//!`), which `cargo doc` turns into the API reference
 
 Two things are not covered:
 
-- `docs/SPEC.md` is the user's text and is never edited (`.claude/rules/docs.md`).
+- `docs/SPEC.md` is the user's text and is never edited (see the `docs.md` rule).
 - The bot's console and log text in code is program output, not documentation. The sandbox sims match it word for
   word, so change it only together with its sim.
 
-CLAUDE.md's definition of done and `.claude/rules/docs.md` say which documents a change must update and what each one
-holds. This file says how to write them.
+The project instructions (`CLAUDE.md` and `AGENTS.md`) and the `docs.md` rule say which documents a change must
+update and what each one holds. This file says how to write them.
 
 Write for two readers at once: a second-year computer science student who is new to Screeps, and a senior engineer
 who needs every detail.
@@ -43,13 +43,13 @@ who needs every detail.
     "ADR-028 (the wasm's base64 is split across several modules, so none is larger than 905709 bytes, the largest
     module the GitHub link has delivered intact)", "P5.2 (pre-spawn replacement)", and "V174 (the spawn places the
     new creep once the game time reaches `spawnTime - 1`)".
-  - In `docs/STATUS.md`, which `.claude/rules/docs.md` asks to keep short, a few words in the parentheses are
+  - In `docs/STATUS.md`, which the `docs.md` rule asks to keep short, a few words in the parentheses are
     enough: "ADR-028 (the split wasm)".
 
 ## Don't give up meaning
 
 - **Accuracy wins over simplicity.** Keep the exact numbers, limits, terms, and caveats. The source-of-truth rule in
-  CLAUDE.md still applies to every game number you write.
+  the project instructions still applies to every game number you write.
 - **If a simpler sentence would be wrong or misleading,** keep the precise wording and add an explanation beside it.
 - **Don't remove details senior engineers need.** Explain them so everyone else can follow.
 
@@ -85,7 +85,7 @@ the item that defines it. Elsewhere, link to that explanation with an intra-doc 
   output, and third-party names keep their own spelling, even when it is British. For example, the function
   `keeps_neighbours_connected` keeps its name, and renaming it would be an unrelated change.
 - **Fix only the text you change.** Don't sweep a whole page for spelling or commas as part of another task
-  (CLAUDE.md's working agreement: the smallest complete change, with no formatting sweeps). In `VERIFICATION_LOG.md`
+  (see the working agreement on keeping changes small). In `VERIFICATION_LOG.md`
   this means the rows you add, since old rows are only superseded. Mention the ones you notice in your summary
   instead.
 

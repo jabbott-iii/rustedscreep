@@ -18,7 +18,7 @@ argument-hint: "[group or item, e.g. combat | boosts | creep.fatigue | tooling]"
 - Ask for the verifier's standard output format (rows, discrepancies, suggested tests). Do not ask for raw page text.
 
 ## 3. Reconcile and record
-- If sources conflict, the higher-priority source wins (AGENTS.md source order). Record both, and note which won and why.
+- If sources conflict, follow the source order in the project guides (`CLAUDE.md` and `AGENTS.md`). Record both sources and explain which takes priority and why.
 - Add the rows to `docs/VERIFICATION_LOG.md`. Supersede rows. Never delete them.
 - Constants:
   - Where an API constant exists, re-export it from `crates/rustedscreep-consts` under its API name.

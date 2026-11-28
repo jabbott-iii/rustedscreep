@@ -6,9 +6,15 @@ global control level (GCL) and room controller level (RCL), energy throughput, d
 **Never trade real performance for CPU savings. Cut wasted work instead.**
 
 - Authoritative requirements: `docs/SPEC.md`. Do not edit it. Record deviations in `docs/DECISIONS.md`, the architecture decision records (ADRs).
-- Where we are: `docs/STATUS.md`, which is injected at session start and after compaction (when Claude Code summarizes the conversation). The phase plan and exit gates (the checks, with evidence, that close a phase) are in `docs/ROADMAP.md` (the core track for the MMO, the official persistent server: phases P0–P12). Two optional tracks build on it and never block it: `docs/ROADMAP_PRIVATE.md` (private-server phases PS#) and `docs/ROADMAP_SEASONAL.md` (Seasonal-server phases SE#, after P12, the last core phase) (ADR-010, which split the roadmap into these three tracks).
+- Where we are: `docs/STATUS.md`, which is injected at session start and after compaction (when the conversation is summarized). The phase plan and exit gates (the checks, with evidence, that close a phase) are in `docs/ROADMAP.md` (the core track for the MMO, the official persistent server: phases P0–P12). Two optional tracks build on it and never block it: `docs/ROADMAP_PRIVATE.md` (private-server phases PS#) and `docs/ROADMAP_SEASONAL.md` (Seasonal-server phases SE#, after P12, the last core phase) (ADR-010, which split the roadmap into these three tracks).
 - Multi-step procedures live in skills: `/kickoff`, `/verify`, `/module`, `/phase-gate`, `/check`,
-  `/cpu-audit`, `/combat-verify`, `/deploy`, `/commit-msg`. Area-specific rules live in `.claude/rules/` and load by path.
+  `/cpu-audit`, `/combat-verify`, `/deploy`, `/commit-msg`. Claude Code uses skills in `.claude/skills/` and loads rules
+  from `.claude/rules/` by path. Codex uses skills in `.agents/skills/` and reads rules from `.codex/rules/`.
+  Before editing, read and apply every rule whose `paths` match the files involved, relative to the repository root.
+  The rules cover pure Rust (`core-logic.md`), combat and intents (`combat.md`), the wasm boundary
+  (`wasm-bot.md`), the JS loader and tools (`js-loader.md`), project documents (`docs.md`), and writing
+  in Markdown and Rust (`writing.md`). Update both copies when changing a skill, a rule, or these project instructions.
+- Keep the names, descriptions, and prompts of project subagents in sync between `.claude/agents/` and `.codex/agents/`.
 
 ## Working agreement (always applies)
 - Work as a senior engineer and pair programmer. Explain significant decisions in a sentence or two and name risks and assumptions. Leave the user's decisions to the user.
