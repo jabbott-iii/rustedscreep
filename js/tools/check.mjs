@@ -101,6 +101,7 @@ const ROWS = [
   ['30 Terminal balancing (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'terminal-sim.mjs')], true],
   ['31 Market (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'market-sim.mjs')], true],
   ['32 Power (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'power-sim.mjs')], true],
+  ['33 Power creeps (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'operator-sim.mjs')], true],
 ];
 
 function main() {

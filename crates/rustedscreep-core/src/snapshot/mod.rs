@@ -18,11 +18,16 @@
 //! global reset; handle order follows when objects were first seen.
 
 mod intern;
+mod operators;
 mod room_name;
 mod tables;
 mod tick;
 
 pub use intern::{Handle, Interner, ObjectKey};
+pub use operators::{
+    OPERATOR_POWERS, OperatorAccount, OperatorPower, OperatorRead, OperatorSites, OperatorTerminal,
+    OperatorWorld, operator_key, operator_power,
+};
 pub use room_name::parse_room_name;
 pub use tables::{
     BALANCED_RESOURCES, BalancedStock, BodyPartRead, BodyRead, Combat, Controller, ControllerState,
@@ -202,6 +207,8 @@ pub struct Snapshot {
     pub terminals: TerminalSites,
     /// The owned rooms' power reads (P9.6, ADR-049).
     pub power: PowerSites,
+    /// The account's operators (P9.7, ADR-050).
+    pub operators: OperatorSites,
     pub skipped: SkipCounts,
 }
 
@@ -221,6 +228,7 @@ impl Snapshot {
         self.factory.begin();
         self.terminals.begin();
         self.power.begin();
+        self.operators.begin();
         self.skipped = SkipCounts::default();
     }
 

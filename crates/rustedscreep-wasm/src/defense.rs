@@ -180,6 +180,16 @@ impl DefenseGlue {
         js.set_threat_rooms(self.core.open_rooms().filter(|&r| towered(r)));
     }
 
+    /// The towers' plan this tick, for the operators' tower casts (P9.7, `TowerControl::orders`).
+    pub const fn towers(&self) -> &TowerControl {
+        &self.towers
+    }
+
+    /// This tick's threat assessment, for the operators' tower casts (P9.7).
+    pub const fn threats(&self) -> &Threats {
+        &self.core
+    }
+
     /// The Critical `towers` job: one unit per room to plan (module docs).
     pub fn plan_towers<C: Clock>(
         &mut self,

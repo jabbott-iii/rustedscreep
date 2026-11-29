@@ -24,8 +24,9 @@ use rustedscreep_consts::{
     CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME, CREEP_SPAWN_TIME,
     LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES,
     MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE,
-    POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2,
-    ROOM_SIZE, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY,
+    POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT,
+    RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, TERMINAL_CAPACITY, TERMINAL_COOLDOWN,
+    TOWER_CAPACITY, extra,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -1386,6 +1387,57 @@ pub const POWER_MMO: PowerConfig = PowerConfig {
     read_ticks: 100,
 };
 
+/// Power creeps (ROADMAP P9.7, ADR-050): the account's operators, hero units that belong to the
+/// account rather than to a room (`economy::operators`). The bot spends each free power level
+/// itself, on one operator at a time in a fixed order of the powers it uses (PWR_GENERATE_OPS,
+/// PWR_OPERATE_EXTENSION, PWR_OPERATE_TOWER), spawns each operator at an active own power spawn,
+/// renews it there, enables power in its room, and casts the three powers (the user's choices: the
+/// bot spends the levels, one operator deepened first, the extension and tower powers).
+/// `docs/TUNING.md` gives each one's rationale and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerCreepsConfig {
+    /// Drives the account's operators: spawns each at an active own power spawn, renews it,
+    /// enables power in its room, casts its powers and carries its ops. Off, no operator is
+    /// spawned, renewed or ordered (a spawned one stands until it dies of age), and nothing is
+    /// created or upgraded.
+    pub enabled: bool,
+    /// Lets the bot spend the account's free power levels: it creates an operator and spends each
+    /// later level on the next power of its order. Off, the levels stay free for the user; the
+    /// operators that exist are still driven while [`Self::enabled`] is on.
+    pub upgrade: bool,
+    /// The account's data (each operator's level, powers, cooldowns and spawn state, and the GPL)
+    /// is read again after this many ticks when nothing is due sooner: it is also read on the tick
+    /// after a create, an upgrade, a spawn or a refused call, and on a global reset's first read.
+    /// Unit: ticks.
+    pub read_ticks: u32,
+    /// An operator goes to renew once its `ticksToLive` is at most its walk to the power spawn plus
+    /// this many ticks. `renew` resets it to `POWER_CREEP_LIFE_TIME` whatever is left (V471), so an
+    /// early renew loses nothing but a walk; a late one costs an 8-hour respawn wait. Unit: ticks.
+    pub renew_ticks: u32,
+    /// Ops an operator keeps in its own store. When its store has no room for the next
+    /// PWR_GENERATE_OPS yield it takes the ops above this to its room's terminal, and when it holds
+    /// less than half of this it takes ops back from the terminal. Unit: ops.
+    pub ops_keep: u32,
+    /// Ops the extension casts leave in an operator that has learned PWR_OPERATE_TOWER, so a fight
+    /// finds ops for the towers. Unit: ops.
+    pub tower_reserve: u32,
+    /// An extension cast goes out once the room's extensions miss at least this share of what one
+    /// cast can fill (`effect[level - 1]` of their total capacity, V478), and the source holds that
+    /// much. Unit: percent.
+    pub extension_pct: u32,
+}
+
+/// Power creep values for the official MMO.
+pub const POWER_CREEPS_MMO: PowerCreepsConfig = PowerCreepsConfig {
+    enabled: true,
+    upgrade: true,
+    read_ticks: 100,
+    renew_ticks: 300,
+    ops_keep: 100,
+    tower_reserve: 6 * extra::POWER_INFO_OPERATE_TOWER.ops,
+    extension_pct: 50,
+};
+
 /// Every subsystem's thresholds: one server profile's values, or those values with the runtime
 /// overrides applied ([`overrides::Store::config`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1417,6 +1469,7 @@ pub struct Config {
     pub terminals: TerminalsConfig,
     pub market: MarketConfig,
     pub power: PowerConfig,
+    pub power_creeps: PowerCreepsConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1457,6 +1510,7 @@ pub const MMO: Profile = Profile {
         terminals: TERMINALS_MMO,
         market: MARKET_MMO,
         power: POWER_MMO,
+        power_creeps: POWER_CREEPS_MMO,
     },
 };
 
@@ -1617,7 +1671,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 222;
+pub const FIELD_COUNT: usize = 229;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2289,7 +2343,55 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         true
     ),
     number!(power, "PowerConfig", read_ticks, 1, 10_000, true),
+    flag!(power_creeps, "PowerCreepsConfig", enabled, true),
+    flag!(power_creeps, "PowerCreepsConfig", upgrade, true),
+    number!(
+        power_creeps,
+        "PowerCreepsConfig",
+        read_ticks,
+        1,
+        10_000,
+        true
+    ),
+    number!(
+        power_creeps,
+        "PowerCreepsConfig",
+        renew_ticks,
+        1,
+        POWER_CREEP_LIFE_TIME - 1,
+        true
+    ),
+    number!(
+        power_creeps,
+        "PowerCreepsConfig",
+        ops_keep,
+        0,
+        OPERATOR_STORE_MAX,
+        true
+    ),
+    number!(
+        power_creeps,
+        "PowerCreepsConfig",
+        tower_reserve,
+        0,
+        OPERATOR_STORE_MAX,
+        true
+    ),
+    number!(
+        power_creeps,
+        "PowerCreepsConfig",
+        extension_pct,
+        1,
+        100,
+        true
+    ),
 ];
+
+/// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
+/// 1)` (V469), the bound of its ops fields. Unit: units.
+///
+/// Uses: rustedscreep_consts::extra::POWER_CREEP_STORE_PER_LEVEL, POWER_CREEP_MAX_LEVEL.
+const OPERATOR_STORE_MAX: u32 = extra::POWER_CREEP_STORE_PER_LEVEL * (POWER_CREEP_MAX_LEVEL + 1);
 
 /// The field with runtime key `key`, and its index in [`FIELDS`].
 pub fn field(key: &str) -> Option<(usize, &'static Field)> {
@@ -2578,6 +2680,7 @@ mod tests {
             terminals: _,
             market: _,
             power: _,
+            power_creeps: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -2785,7 +2888,16 @@ mod tests {
             hauler_carry: _,
             read_ticks: _,
         } = POWER_MMO;
-        let expected: [(&str, &[&str]); 27] = [
+        let PowerCreepsConfig {
+            enabled: _,
+            upgrade: _,
+            read_ticks: _,
+            renew_ticks: _,
+            ops_keep: _,
+            tower_reserve: _,
+            extension_pct: _,
+        } = POWER_CREEPS_MMO;
+        let expected: [(&str, &[&str]); 28] = [
             (
                 "loader",
                 &[
@@ -3109,6 +3221,18 @@ mod tests {
             (
                 "power",
                 &["enabled", "build_min", "hauler_carry", "read_ticks"],
+            ),
+            (
+                "power_creeps",
+                &[
+                    "enabled",
+                    "upgrade",
+                    "read_ticks",
+                    "renew_ticks",
+                    "ops_keep",
+                    "tower_reserve",
+                    "extension_pct",
+                ],
             ),
         ];
         let mut total = 0;

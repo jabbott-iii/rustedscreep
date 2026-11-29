@@ -51,11 +51,20 @@ pub enum CreepAction {
     GenerateSafeMode,
     SignController,
     Pull,
+    /// A power creep's `usePower` (P9.7, ADR-050). The three power creep actions come after the
+    /// creep's list: the engine runs them for power creeps only, in its own order (V481), and no
+    /// action blocks them or is blocked by them.
+    UsePower,
+    /// A power creep's `enableRoom` (P9.7).
+    EnableRoom,
+    /// A power creep's `renew` (P9.7).
+    Renew,
 }
 
 impl CreepAction {
-    /// Every action, in the engine's processing order.
-    pub const ALL: [Self; 23] = [
+    /// Every action: the creep's, in the engine's processing order (V45), then the power creep's
+    /// own three in theirs (V481).
+    pub const ALL: [Self; 26] = [
         Self::Drop,
         Self::Transfer,
         Self::Withdraw,
@@ -79,6 +88,9 @@ impl CreepAction {
         Self::GenerateSafeMode,
         Self::SignController,
         Self::Pull,
+        Self::UsePower,
+        Self::EnableRoom,
+        Self::Renew,
     ];
 
     /// The intent's name in the engine, which is also the name of the `Creep` method that queues it.
@@ -107,6 +119,9 @@ impl CreepAction {
             Self::GenerateSafeMode => "generateSafeMode",
             Self::SignController => "signController",
             Self::Pull => "pull",
+            Self::UsePower => "usePower",
+            Self::EnableRoom => "enableRoom",
+            Self::Renew => "renew",
         }
     }
 
@@ -158,10 +173,11 @@ impl CreepAction {
 }
 
 /// The order the act layer issues a creep's intents in: the ten actions in the table so that every
-/// action comes after all of its blockers, then the outside actions in the engine's processing order.
+/// action comes after all of its blockers, then the outside actions in the engine's processing order,
+/// then the power creep's three (V481).
 /// JS call order does not change what the engine does (V47); this order lets a blocker's result
 /// decide whether the actions it blocks are issued.
-pub const PRIORITY_ORDER: [CreepAction; 23] = [
+pub const PRIORITY_ORDER: [CreepAction; 26] = [
     CreepAction::Heal,
     CreepAction::RangedHeal,
     CreepAction::AttackController,
@@ -185,6 +201,9 @@ pub const PRIORITY_ORDER: [CreepAction; 23] = [
     CreepAction::GenerateSafeMode,
     CreepAction::SignController,
     CreepAction::Pull,
+    CreepAction::UsePower,
+    CreepAction::EnableRoom,
+    CreepAction::Renew,
 ];
 
 /// A set of creep actions, one bit per [`CreepAction`].
@@ -370,10 +389,37 @@ mod tests {
             .collect()
     }
 
+    /// `creepActions` of `power-creeps/intents.js` at ENGINE_COMMIT, in order (V481): the power
+    /// creep's own actions and the creep methods it shares.
+    const ENGINE_POWER_CREEP_ACTIONS: [&str; 9] = [
+        "move",
+        "usePower",
+        "withdraw",
+        "transfer",
+        "say",
+        "drop",
+        "pickup",
+        "enableRoom",
+        "renew",
+    ];
+
+    /// The power creep's own actions (V481), outside the creep's processor.
+    const POWER_CREEP_OWN: [CreepAction; 3] = [UsePower, EnableRoom, Renew];
+
     #[test]
     fn actions_follow_the_engine_processing_order() {
         let names: Vec<&str> = CreepAction::ALL.iter().map(|a| a.as_str()).collect();
-        assert_eq!(names, ENGINE_CREEP_ACTIONS);
+        let (creep, power) = names.split_at(ENGINE_CREEP_ACTIONS.len());
+        assert_eq!(creep, ENGINE_CREEP_ACTIONS);
+        // The power creep's own actions, in its processor's order, and every name it has is one.
+        let own: Vec<&str> = ENGINE_POWER_CREEP_ACTIONS
+            .into_iter()
+            .filter(|n| !ENGINE_CREEP_ACTIONS.contains(n))
+            .collect();
+        assert_eq!(power, own);
+        for name in ENGINE_POWER_CREEP_ACTIONS {
+            assert!(names.contains(&name), "{name}");
+        }
         for (i, a) in CreepAction::ALL.into_iter().enumerate() {
             assert_eq!(usize::from(a as u8), i, "{a:?} has its own bit");
         }
@@ -409,6 +455,10 @@ mod tests {
             ReserveController,
             GenerateSafeMode,
             SignController,
+            // V481: a power creep's actions have no blocking table at all.
+            UsePower,
+            EnableRoom,
+            Renew,
         ];
         for a in outside {
             assert!(a.blocked_by().is_empty(), "{a:?} is never blocked");
@@ -430,10 +480,18 @@ mod tests {
             })
             .collect();
         assert_eq!(table.len(), 10);
+        // The creep's outside actions: the power creep's own three are never in a creep's set (the
+        // engine model here is the creep processor's), and they always run (V481).
         let outside: Vec<CreepAction> = CreepAction::ALL
             .into_iter()
-            .filter(|a| !table.contains(a))
+            .filter(|a| !table.contains(a) && !POWER_CREEP_OWN.contains(a))
             .collect();
+        let own = ActionSet::of(&POWER_CREEP_OWN);
+        assert_eq!(
+            own.executed(),
+            own,
+            "nothing blocks a power creep's actions"
+        );
         for mask in 0u32..(1 << table.len()) {
             let chosen: Vec<CreepAction> = table
                 .iter()
@@ -563,7 +621,8 @@ mod tests {
             .filter(|a| a.blocked_by().is_empty() && *a != Heal)
             .filter(|a| !CreepAction::ALL.iter().any(|b| b.blocked_by().contains(*a)))
             .collect();
-        assert_eq!(outside.len(), 13);
+        // The creep's 13 outside actions (V46) and the power creep's 3 (V481).
+        assert_eq!(outside.len(), 16);
         let mut sorted = outside.clone();
         sorted.sort();
         assert_eq!(outside, sorted, "outside actions in processing order");
@@ -634,6 +693,6 @@ mod tests {
         assert!(s.intersects(ActionSet::of(&[Move, Say])));
         assert!(!s.intersects(ActionSet::of(&[Say])));
         assert!(ActionSet::EMPTY.is_empty() && !s.is_empty());
-        assert_eq!(ActionSet::of(&CreepAction::ALL).len(), 23);
+        assert_eq!(ActionSet::of(&CreepAction::ALL).len(), 26);
     }
 }

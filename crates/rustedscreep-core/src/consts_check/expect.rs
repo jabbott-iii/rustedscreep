@@ -56,7 +56,7 @@ const EVENT: &str = "the crate's event types live in its objects module (room.rs
 /// Server constants the crate does not mirror and gaps already recorded, each with its reason
 /// (VERIFICATION_LOG V131 to V133, P1.11), by exact name, so a constant the server adds to a family
 /// is still reported. Everything else the check finds is reported.
-pub static KNOWN: [Known; 50] = [
+pub static KNOWN: [Known; 49] = [
     known(
         FindingKind::Unknown,
         "JSON",
@@ -98,11 +98,6 @@ pub static KNOWN: [Known; 50] = [
     known(FindingKind::Unknown, "EVENT_ATTACK_TYPE_NUKE", EVENT),
     known(FindingKind::Unknown, "EVENT_HEAL_TYPE_MELEE", EVENT),
     known(FindingKind::Unknown, "EVENT_HEAL_TYPE_RANGED", EVENT),
-    known(
-        FindingKind::Unknown,
-        "POWER_INFO",
-        "not implemented in the crate (numbers.rs:819)",
-    ),
     known(
         FindingKind::Unknown,
         "LAB_COOLDOWN",
@@ -169,13 +164,14 @@ fn known_index(kind: FindingKind, path: &str, server: &str) -> Option<u16> {
 /// The comparison groups, one per step.
 type Group = fn(&mut Ctx<'_>);
 
-static GROUPS: [Group; 15] = [
+static GROUPS: [Group; 16] = [
     scalars,
     return_codes,
     directions_and_colors,
     find_codes,
     terrain_and_density,
     powers,
+    power_info,
     parts,
     structures,
     controller_structures,
@@ -546,6 +542,30 @@ impl<'a> Ctx<'a> {
     fn table(&mut self, name: &str, want: &[(&str, Option<Want>)], rule: Rule) {
         if let Some((v, text)) = self.required(name) {
             self.entries(name, v, text, want, rule, &[]);
+        }
+    }
+
+    /// The array member `key` of the table entry `entry` (at `path`), element by element: an
+    /// element past the crate's list is "not in the crate", one short of it is missing.
+    #[inline(never)]
+    fn list(&mut self, path: &str, key: &str, entry: &Json, text: &str, want: &[Want]) {
+        let Some(found) = entry.get(key) else {
+            return self.missing(At::Key(path, key), None);
+        };
+        let item_path = format!("{path}.{key}");
+        let Some(items) = found.elements() else {
+            return self.shape(&item_path, "an array", found);
+        };
+        for (i, w) in want.iter().enumerate() {
+            let index = i.to_string();
+            match items.get(i) {
+                Some(e) => self.compare(At::Key(&item_path, &index), w, e, text),
+                None => self.missing(At::Key(&item_path, &index), Some(w)),
+            }
+        }
+        for (i, e) in items.iter().enumerate().skip(want.len()) {
+            let index = i.to_string();
+            self.extra(At::Key(&item_path, &index), e, text);
         }
     }
 
@@ -993,6 +1013,77 @@ fn powers(x: &mut Ctx<'_>) {
         Some(Want::from(PowerCreepClass::Operator.to_string())),
     )];
     x.table("POWER_CLASS", &class, Rule::default());
+}
+
+/// `POWER_INFO`'s entries for the powers the bot uses (P9.7, ADR-050) against
+/// `rustedscreep_consts::extra`'s copies (V467): the class, the level gates, the cooldown, the
+/// range, the ops, the duration and the effect, a fraction or multiplier compared as the engine's
+/// double (the copy's thousandths divided by 1000). The crate has no `POWER_INFO` (V487), and the
+/// other powers' entries are not compared: the bot uses none of them.
+fn power_info(x: &mut Ctx<'_>) {
+    const NAME: &str = "POWER_INFO";
+    let Some((v, text)) = x.required(NAME) else {
+        return;
+    };
+    if v.members().is_none() {
+        return x.shape(NAME, "an object", v);
+    }
+    let used = [
+        (
+            PowerType::GenerateOps,
+            c::extra::POWER_INFO_GENERATE_OPS,
+            false,
+        ),
+        (
+            PowerType::OperateExtension,
+            c::extra::POWER_INFO_OPERATE_EXTENSION,
+            true,
+        ),
+        (
+            PowerType::OperateTower,
+            c::extra::POWER_INFO_OPERATE_TOWER,
+            true,
+        ),
+    ];
+    let class = PowerCreepClass::Operator.to_string();
+    for (power, info, thousandths) in used {
+        let key = (power as u32).to_string();
+        let Some(found) = v.get(&key) else {
+            x.missing(At::Key(NAME, &key), None);
+            continue;
+        };
+        let path = format!("{NAME}.{key}");
+        let set = |n: u32| (n > 0).then(|| Want::from(n));
+        let fields = [
+            ("className", Some(Want::from(class.as_str()))),
+            ("cooldown", Some(Want::from(info.cooldown))),
+            ("range", set(info.range)),
+            ("ops", set(info.ops)),
+            ("duration", set(info.duration)),
+        ];
+        x.entries(
+            &path,
+            found,
+            text,
+            &fields,
+            Rule::default(),
+            &["level", "effect"],
+        );
+        let levels: Vec<Want> = info.level.iter().map(|&l| Want::from(l)).collect();
+        x.list(&path, "level", found, text, &levels);
+        let effects: Vec<Want> = info
+            .effect
+            .iter()
+            .map(|&e| {
+                if thousandths {
+                    Want::from(f64::from(e) / 1000.0)
+                } else {
+                    Want::from(e)
+                }
+            })
+            .collect();
+        x.list(&path, "effect", found, text, &effects);
+    }
 }
 
 /// Every body part, in the engine's BODYPARTS_ALL order.

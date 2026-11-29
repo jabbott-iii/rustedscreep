@@ -56,3 +56,101 @@ pub const BODYPART_HITS: u32 = 100;
 /// <https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/game/market.js#L196-L200>
 /// Last verified: 2026-11-26.
 pub const MARKET_CREDIT_SCALE: u32 = 1_000;
+
+/// The parts of one `POWER_INFO` entry that the bot reads (P9.7, ADR-050). screeps-game-api
+/// 0.23.5 has no `POWER_INFO` (numbers.rs L819, VERIFICATION_LOG V487), so the entries of the
+/// powers the bot uses are copied here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerInfo {
+    /// The operator level each power level needs before it is learned: index `n` is the level
+    /// needed to go from power level `n` to `n + 1` (`upgrade` compares the operator's level with
+    /// `level[the power's level]`, V469). Unit: operator levels.
+    pub level: [u32; 5],
+    /// Ticks between two casts (`cooldownTime = gameTime + cooldown`, V476). Unit: ticks.
+    pub cooldown: u32,
+    /// The farthest target, as `inRangeTo` measures it (V475); 0 for a power with no target, which
+    /// the engine's table leaves out. Unit: tiles.
+    pub range: u32,
+    /// Ops a cast takes from the operator's store; 0 for a power the table gives none. Unit: ops.
+    pub ops: u32,
+    /// Ticks an effect lasts on its target; 0 for a power that writes no effect. Unit: ticks.
+    pub duration: u32,
+    /// The power's effect at power levels 1 to 5, in thousandths for a fraction or a multiplier
+    /// (the engine's 0.2 is 200 here, its 1.1 is 1100) and in units for an amount (ops for
+    /// PWR_GENERATE_OPS). Unit: as given per power.
+    pub effect: [u32; 5],
+}
+
+/// `POWER_INFO[PWR_GENERATE_OPS]`: ops added to the operator's store each cast, 1 to 8 by level; no
+/// range, no ops, no duration. A cast with a full store drops the excess (V477).
+///
+/// Source: screeps/common `lib/constants.js` at 2fb779b L855-860
+/// (<https://github.com/screeps/common/blob/2fb779b26eef9b4b0f412584f6bd47c897949766/lib/constants.js#L855-L860>),
+/// VERIFICATION_LOG V467. Last verified: 2026-11-29.
+pub const POWER_INFO_GENERATE_OPS: PowerInfo = PowerInfo {
+    level: [0, 2, 7, 14, 22],
+    cooldown: 50,
+    range: 0,
+    ops: 0,
+    duration: 0,
+    effect: [1, 2, 4, 6, 8],
+};
+
+/// `POWER_INFO[PWR_OPERATE_EXTENSION]`: fills the room's extensions at once with up to the
+/// effect's share of their total energy capacity (0.2 to 1.0 by level, here in thousandths), from
+/// one storage, terminal, factory or container in range; no effect is written (V478).
+///
+/// Source: screeps/common `lib/constants.js` at 2fb779b L897-904
+/// (<https://github.com/screeps/common/blob/2fb779b26eef9b4b0f412584f6bd47c897949766/lib/constants.js#L897-L904>),
+/// VERIFICATION_LOG V467. Last verified: 2026-11-29.
+pub const POWER_INFO_OPERATE_EXTENSION: PowerInfo = PowerInfo {
+    level: [0, 2, 7, 14, 22],
+    cooldown: 50,
+    range: 3,
+    ops: 2,
+    duration: 0,
+    effect: [200, 400, 600, 800, 1000],
+};
+
+/// `POWER_INFO[PWR_OPERATE_TOWER]`: multiplies a tower's attack, heal and repair by 1.1 to 1.5 by
+/// level (here in thousandths) for `duration` ticks (V479).
+///
+/// Source: screeps/common `lib/constants.js` at 2fb779b L870-878
+/// (<https://github.com/screeps/common/blob/2fb779b26eef9b4b0f412584f6bd47c897949766/lib/constants.js#L870-L878>),
+/// VERIFICATION_LOG V467. Last verified: 2026-11-29.
+pub const POWER_INFO_OPERATE_TOWER: PowerInfo = PowerInfo {
+    level: [0, 2, 7, 14, 22],
+    cooldown: 10,
+    range: 3,
+    ops: 10,
+    duration: 100,
+    effect: [1100, 1200, 1300, 1400, 1500],
+};
+
+/// Hit points an operator gains per level: it is created with this many (`hitsMax` 1000 at level
+/// 0) and each `upgrade` adds as many again, so `hitsMax` is `POWER_CREEP_HITS_PER_LEVEL × (level +
+/// 1)`. The engine writes the literal; the API has no constant.
+///
+/// Source: screeps/engine `src/processor/global-intents/power/createPowerCreep.js` L32 and
+/// `upgradePowerCreep.js` L47 at a90d26f
+/// (<https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/processor/global-intents/power/upgradePowerCreep.js#L46-L47>),
+/// VERIFICATION_LOG V468 and V469. Last verified: 2026-11-29.
+pub const POWER_CREEP_HITS_PER_LEVEL: u32 = 1_000;
+
+/// Store capacity an operator gains per level, as [`POWER_CREEP_HITS_PER_LEVEL`]: `storeCapacity`
+/// is `POWER_CREEP_STORE_PER_LEVEL × (level + 1)`. Unit: resource units.
+///
+/// Source: screeps/engine `src/processor/global-intents/power/createPowerCreep.js` L34 and
+/// `upgradePowerCreep.js` L46 at a90d26f
+/// (<https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/processor/global-intents/power/upgradePowerCreep.js#L46-L47>),
+/// VERIFICATION_LOG V468 and V469. Last verified: 2026-11-29.
+pub const POWER_CREEP_STORE_PER_LEVEL: u32 = 100;
+
+/// Longest power creep name the processor keeps: `PowerCreep.create` accepts up to 100 UTF-16 code
+/// units on the game side, but the processor cuts the name to this many (`substring(0, 50)`), so a
+/// longer name would be renamed silently.
+///
+/// Source: screeps/engine `src/processor/global-intents/power/createPowerCreep.js` L21 at a90d26f
+/// (<https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/processor/global-intents/power/createPowerCreep.js#L21>),
+/// VERIFICATION_LOG V468. Last verified: 2026-11-29.
+pub const POWER_CREEP_NAME_MAX_LENGTH: usize = 50;

@@ -99,16 +99,19 @@ use rustedscreep_core::config::{
     CacheConfig, DefenseConfig, RemoteConfig, ScoutConfig, UpkeepConfig,
 };
 use rustedscreep_core::defense::safe_mode::is_core;
+use rustedscreep_core::economy::OperatorReads;
 use rustedscreep_core::expansion::Scouting;
 use rustedscreep_core::signing::SIGN_TEXT;
 use rustedscreep_core::snapshot::{
     BALANCED_RESOURCES, BalancedStock, BodyPartRead, BodyRead, Combat, Controller, ControllerState,
     CreepRow, CreepStore, FACTORY_RESOURCES, FactoryState, FactoryStock, FactoryTerminal,
     IntelRead, LabState, LabTerminal, MineralContainer, MineralRead, MineralSite, MineralTerminal,
-    ObjectKey, ObjectKind, ObjectRow, ObjectStatic, PowerSpawnState, PowerTerminal, RemoteRead,
-    Reservation, RoomEnergy, RoomStatus, SafeModeState, SignRead, SignSeen, SkipCounts, SkipLog,
-    SkipReason, SkipReport, Snapshot, StructureHandle, StructureStatic, TerminalRead, TickContext,
-    factory_resource, known_structure_type, lab_resource, parse_room_name, position_from_packed,
+    OPERATOR_POWERS, ObjectKey, ObjectKind, ObjectRow, ObjectStatic, OperatorAccount,
+    OperatorPower, OperatorRead, OperatorTerminal, OperatorWorld, PowerSpawnState, PowerTerminal,
+    RemoteRead, Reservation, RoomEnergy, RoomStatus, SafeModeState, SignRead, SignSeen, SkipCounts,
+    SkipLog, SkipReason, SkipReport, Snapshot, StructureHandle, StructureStatic, TerminalRead,
+    TickContext, factory_resource, known_structure_type, lab_resource, operator_key,
+    parse_room_name, position_from_packed,
 };
 use rustedscreep_core::spawning::{CreepName, Identity, Role};
 use screeps::{
@@ -131,6 +134,56 @@ extern "C" {
     /// one every tick (the snapshot reads the type once per structure).
     #[wasm_bindgen(static_method_of = Game, getter = structures)]
     fn structures_object() -> Object;
+
+    /// `Game.powerCreeps` as a plain value (P9.7, ADR-050): every power creep of the account, spawned
+    /// or not, keyed by name (V473); undefined in a world without it.
+    #[wasm_bindgen(static_method_of = Game, getter = powerCreeps)]
+    fn power_creeps_value() -> JsValue;
+
+    /// `Game.gpl` as a plain value (V458); undefined in a world without it.
+    #[wasm_bindgen(static_method_of = Game, getter = gpl)]
+    fn gpl_value() -> JsValue;
+
+    /// One of an operator's `powers` (`{level, cooldown}`, V488), or `Game.gpl` (its `level`).
+    type PowerEntry;
+
+    #[wasm_bindgen(method, getter = level)]
+    fn level_of(this: &PowerEntry) -> JsValue;
+
+    #[wasm_bindgen(method, getter = cooldown)]
+    fn cooldown_of(this: &PowerEntry) -> JsValue;
+
+    /// An account power creep (P9.7), for its getters as plain values: the crate's typed getters
+    /// have no `catch`, and its `TryFrom` reads "spawned" from `id`, which the game sets on every
+    /// account power creep (V488); `room` is set only on a spawned one.
+    type OperatorInfo;
+
+    #[wasm_bindgen(method, getter = room)]
+    fn room_value(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = level)]
+    fn operator_level(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = spawnCooldownTime)]
+    fn spawn_cooldown_value(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = deleteTime)]
+    fn delete_time_value(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = powers)]
+    fn powers_value(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = ticksToLive)]
+    fn ticks_to_live_value(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = shard)]
+    fn shard_value(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = hits)]
+    fn hits_of(this: &OperatorInfo) -> JsValue;
+
+    #[wasm_bindgen(method, getter = hitsMax)]
+    fn hits_max_of(this: &OperatorInfo) -> JsValue;
 
     /// Any JS object with a `name` property. A method binding on screeps-game-api's own `Room` type
     /// would be an inherent impl on a foreign type (E0116, V104), so rooms are cast to this one.
@@ -306,6 +359,18 @@ pub struct JsWorld {
     /// The owned rooms whose terminal and power spawn the next snapshot reads, sorted (P9.6,
     /// ADR-049, `Powers::reads`).
     power_rooms: Vec<RoomName>,
+    /// What the operator module asked for at the end of last tick (P9.7, ADR-050,
+    /// `Operators::reads`); `None` before a global's first tick, which reads `Game.powerCreeps`
+    /// with the account data.
+    operator_reads: Option<OperatorReads>,
+    /// This tick's account power creeps, row for row with `Snapshot::operators.rows()` (P9.7), for
+    /// the account calls.
+    pub operators: Vec<JsValue>,
+    /// Their names, likewise, for the log and the console.
+    pub operator_names: Vec<String>,
+    /// Scratch: the rooms whose controller's `isPowerEnabled` this tick's room pass reads (P9.7):
+    /// what the module asked, or on a global's first loop the rooms its operators stand in.
+    operator_enable_rooms: Vec<RoomName>,
 }
 
 impl JsWorld {
@@ -384,7 +449,24 @@ impl JsWorld {
         self.power_rooms.dedup();
     }
 
+    /// Sets what the next snapshot reads for the operators (P9.7, ADR-050, `Operators::reads`).
+    pub fn set_operator_reads(&mut self, reads: &OperatorReads) {
+        match &mut self.operator_reads {
+            // Field by field, so the vectors keep their allocations.
+            Some(r) => {
+                r.active = reads.active;
+                r.account = reads.account;
+                r.lives.clone_from(&reads.lives);
+                r.enabled.clone_from(&reads.enabled);
+                r.terminals.clone_from(&reads.terminals);
+            }
+            None => self.operator_reads = Some(reads.clone()),
+        }
+    }
+
     fn clear(&mut self) {
+        self.operators.clear();
+        self.operator_names.clear();
         self.rooms.clear();
         self.creeps.clear();
         self.structures.clear();
@@ -504,6 +586,8 @@ pub fn take(
     for creep in game::creeps().values() {
         push_creep(snapshot, js, creep, true);
     }
+    // P9.7: the account's operators, a spawned one as an own creep row too.
+    push_operators(snapshot, js);
     // P6.2: the remote rooms own creeps' names give, the rooms own scouts stand in, and the rooms
     // own remote haulers stand in (identities and positions are read before the rooms).
     js.remote_names.clear();
@@ -737,6 +821,13 @@ fn push_room(
         // P9.6: likewise for a room the power module asked for.
         if listed(&js.power_rooms, name) {
             snapshot.power.push(name);
+        }
+        // P9.7: `isPowerEnabled` of a room the operator module asked for, or on a global's first
+        // loop of one its operators stand in (a plain getter, V486).
+        if let Some(c) = controller_object.as_ref()
+            && js.operator_enable_rooms.contains(&name)
+        {
+            snapshot.operators.set_enabled(name, c.is_power_enabled());
         }
         if upkeep_tick {
             push_roads(snapshot, js, room.unchecked_ref::<Findable>());
@@ -1510,6 +1601,190 @@ fn read_body(creep: &Creep) -> BodyRead {
     body
 }
 
+/// The account's operators (P9.7, ADR-050), as `Operators::reads` asked last tick: nothing while
+/// it asks for none; else `Game.powerCreeps`, its values and their count (3 calls, plus `get` each)
+/// and per operator its `name` (2) and `room` (1). A spawned one (`room` set, V488) is also pushed
+/// as an own creep row with no identity, so movement and the intent buffer drive it: its `id` (2),
+/// `pos` and `__packedPos` (2), its `store` with the ops, the whole load and the capacity (4),
+/// `ticksToLive` while the module asks (1), and in a room with an open threat its `hits` (and
+/// `hitsMax` once a life), for the towers' heals. On an account tick its `level`,
+/// `spawnCooldownTime`, `deleteTime`, `shard` and `powers` with each used power's `level` and
+/// `cooldown` (up to 11 more), and `Game.gpl.level` once (2). The rooms whose `isPowerEnabled` the
+/// room pass reads go to `JsWorld`, and those whose terminal the structure pass reads to
+/// `Snapshot::operators`.
+fn push_operators(snapshot: &mut Snapshot, js: &mut JsWorld) {
+    // Taken out for the pass (the creep rows need `js`), put back at the end.
+    let reads = js.operator_reads.take();
+    js.operator_enable_rooms.clear();
+    if let Some(r) = &reads {
+        js.operator_enable_rooms.extend_from_slice(&r.enabled);
+    }
+    if reads.as_ref().is_none_or(|r| r.active) {
+        read_operators(snapshot, js, reads.as_ref());
+    }
+    js.operator_reads = reads;
+}
+
+/// [`push_operators`]'s read, with what the module asked (`None` on a global's first tick).
+fn read_operators(snapshot: &mut Snapshot, js: &mut JsWorld, reads: Option<&OperatorReads>) {
+    let account = reads.is_none_or(|r| r.account);
+    let lives = reads.map(|r| r.lives.as_slice());
+    snapshot.operators.set_read(account);
+    if let Some(r) = reads {
+        snapshot.operators.set_terminal_rooms(&r.terminals);
+    }
+    if account && let Some(level) = read_gpl_level() {
+        snapshot.operators.set_gpl(level);
+    }
+    // A world without `Game.powerCreeps` (a sandbox) reads no operator.
+    let creeps = Game::power_creeps_value();
+    if !creeps.is_object() {
+        return;
+    }
+    let all: Array = Object::values(creeps.unchecked_ref());
+    for index in 0..all.length() {
+        let value: JsValue = all.get(index);
+        let info: &OperatorInfo = value.unchecked_ref();
+        let Some(name) = value.unchecked_ref::<Named>().name_value().as_string() else {
+            // The engine always names a power creep (V468); a name that is not a string is its key's
+            // failure, counted as a bad id.
+            snapshot.skipped.record(SkipReason::BadId);
+            continue;
+        };
+        let key = operator_key(name.as_bytes());
+        let spawned = info.room_value().is_object();
+        let account = account.then(|| operator_account(info, spawned));
+        let world = if spawned {
+            match push_operator_creep(snapshot, js, &value, key, lives) {
+                Ok(w) => {
+                    // A global's first loop: the rooms of the operators in the world, whose power the
+                    // module does not know yet.
+                    let room = w.pos.room_name();
+                    if reads.is_none() && !js.operator_enable_rooms.contains(&room) {
+                        js.operator_enable_rooms.push(room);
+                    }
+                    Some(w)
+                }
+                Err(reason) => {
+                    snapshot.skipped.record(reason);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        snapshot.operators.push(OperatorRead {
+            key,
+            account,
+            world,
+        });
+        js.operators.push(value);
+        js.operator_names.push(name);
+    }
+}
+
+/// A spawned operator as an own creep row (see [`push_operators`]).
+fn push_operator_creep(
+    snapshot: &mut Snapshot,
+    js: &mut JsWorld,
+    value: &JsValue,
+    key: u64,
+    lives: Option<&[u64]>,
+) -> Result<OperatorWorld, SkipReason> {
+    let object: &RoomObject = value.unchecked_ref();
+    let info: &OperatorInfo = value.unchecked_ref();
+    let object_key = key_of(Some(value.unchecked_ref::<WithId>().id_value()))?;
+    let pos = position_of(object)?;
+    let row = snapshot.creeps.len();
+    let creep = snapshot.creeps.push(
+        object_key,
+        CreepRow {
+            pos,
+            my: true,
+            spawning: false,
+            fatigue: 0,
+        },
+    )?;
+    js.creeps.push(value.clone().unchecked_into());
+    // A whole number of at least 0; `as` saturates and maps NaN to 0.
+    let whole = |v: JsValue| v.as_f64().filter(|t| *t >= 0.0).map(|t| t as u32);
+    // P7.2: its hits in a room with an open threat, for the towers' heals (`hitsMax` once a life).
+    if js
+        .threat_rooms
+        .binary_search_by_key(&pos.room_name().packed_repr(), |n| n.packed_repr())
+        .is_ok()
+    {
+        let max = snapshot
+            .creeps
+            .known_hits_max(row)
+            .or_else(|| whole(info.hits_max_of()))
+            .unwrap_or(0);
+        snapshot
+            .creeps
+            .set_own_hits(row, whole(info.hits_of()).unwrap_or(0), max);
+    }
+    let store = value.unchecked_ref::<Stored>().store_of();
+    let ticks_to_live = if lives.is_none_or(|l| l.contains(&key)) {
+        whole(info.ticks_to_live_value())
+    } else {
+        None
+    };
+    Ok(OperatorWorld {
+        creep,
+        row: u32::try_from(row).map_err(|_| SkipReason::SlotsExhausted)?,
+        pos,
+        ops: store.get_used_capacity(Some(ResourceType::Ops)),
+        used: store.get_used_capacity(None),
+        capacity: store.get_capacity(None),
+        ticks_to_live,
+    })
+}
+
+/// An operator's account data (P9.7): every getter read as a plain value, and each power the bot
+/// uses read by its id (`powers[id]`), never by iterating the keys, which would meet
+/// PWR_DISRUPT_SOURCE (11) that the crate cannot decode (V486). `spawned`: whether this shard shows
+/// it in a room.
+fn operator_account(info: &OperatorInfo, spawned: bool) -> OperatorAccount {
+    let number = |v: JsValue| v.as_f64().filter(|n| *n >= 0.0).map_or(0, |n| n as u32);
+    let powers = info.powers_value();
+    let mut account = OperatorAccount {
+        level: number(info.operator_level()),
+        powers: [OperatorPower::default(); 3],
+        // Both are millisecond timestamps when set (V484); anything else reads as unset.
+        cooling: info.spawn_cooldown_value().as_f64().is_some(),
+        deleting: info.delete_time_value().as_f64().is_some(),
+        elsewhere: !spawned && info.shard_value().is_string(),
+    };
+    if powers.is_object() {
+        for (slot, &power) in account.powers.iter_mut().zip(&OPERATOR_POWERS) {
+            let Ok(entry) = Reflect::get(&powers, &JsValue::from(power as u32)) else {
+                continue;
+            };
+            if !entry.is_object() {
+                continue;
+            }
+            let entry: &PowerEntry = entry.unchecked_ref();
+            *slot = OperatorPower {
+                level: u8::try_from(number(entry.level_of())).unwrap_or(u8::MAX),
+                cooldown: number(entry.cooldown_of()),
+            };
+        }
+    }
+    account
+}
+
+/// `Game.gpl.level` (V458, V464) as a plain value, so a world without `Game.gpl` reads `None`
+/// instead of throwing: 2 JS reads.
+fn read_gpl_level() -> Option<u32> {
+    let gpl = Game::gpl_value();
+    if !gpl.is_object() {
+        return None;
+    }
+    let level = gpl.unchecked_ref::<PowerEntry>().level_of().as_f64()?;
+    // A whole number of at least 0; `as` saturates and maps NaN to 0.
+    (level >= 0.0).then_some(level as u32)
+}
+
 fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool) {
     let pushed = key_of(creep.try_js_raw_id()).and_then(|key| {
         let pos = position_of(&creep)?;
@@ -1776,6 +2051,7 @@ fn push_structure(
             let fee_read =
                 !balanced && at.is_some_and(|at| listed(&js.terminal_energy_rooms, at.room_name()));
             let power = at.is_some_and(|at| snapshot.power.wants(at.room_name()));
+            let operator = at.is_some_and(|at| snapshot.operators.wants_terminal(at.room_name()));
             if kind == Some(StructureType::Extractor)
                 && let (Some(at), Some(site)) = (at, site)
                 && site.at == at
@@ -1784,12 +2060,19 @@ fn push_structure(
                 snapshot.minerals.set_extractor(at, handle, cooldown);
             }
             if kind == Some(StructureType::Terminal)
-                && (site.is_some() || labs || factory || banked || balanced || fee_read || power)
+                && (site.is_some()
+                    || labs
+                    || factory
+                    || banked
+                    || balanced
+                    || fee_read
+                    || power
+                    || operator)
                 && let Some(at) = at
             {
                 let store = structure.unchecked_ref::<Stored>().store_of();
                 // A bank read alone needs only the energy (the hot-path review, 2026-11-26).
-                let free = if site.is_some() || labs || factory || balanced || power {
+                let free = if site.is_some() || labs || factory || balanced || power || operator {
                     u32::try_from(store.get_free_capacity(None)).unwrap_or(0)
                 } else {
                     0
@@ -1835,6 +2118,18 @@ fn push_structure(
                     let energy = store.get_used_capacity(Some(ResourceType::Energy));
                     snapshot.factory.set_bank(at.room_name(), energy);
                     energy_seen = Some(energy);
+                }
+                // P9.7: the operator module's terminal: its energy, ops and free room.
+                if operator {
+                    let energy = *energy_seen
+                        .get_or_insert_with(|| store.get_used_capacity(Some(ResourceType::Energy)));
+                    snapshot.operators.set_terminal(OperatorTerminal {
+                        handle,
+                        at,
+                        energy,
+                        ops: store.get_used_capacity(Some(ResourceType::Ops)),
+                        free,
+                    });
                 }
                 if balanced || fee_read {
                     let energy = energy_seen

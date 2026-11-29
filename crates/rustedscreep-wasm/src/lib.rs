@@ -46,6 +46,7 @@ mod market;
 mod minerals;
 mod movement;
 mod opening;
+mod operators;
 mod persist;
 mod planner;
 mod power;
@@ -104,6 +105,9 @@ struct State {
     /// Power processing (P9.6, ADR-049): each room's power spawn, its calls, its spare energy from
     /// the haulers, and its power hauler.
     power: power::PowerGlue,
+    /// Power creeps (P9.7, ADR-050): the account's operators, their levels, spawns, renews, casts
+    /// and ops.
+    operators: operators::OperatorsGlue,
     /// Defense (P7): the threat assessment of hostile creeps in owned rooms (P7.1), the towers
     /// (P7.2), the safe-mode triggers (P7.4), the defenders (P7.5) and the remote defenders (P7.6).
     defense: defense::DefenseGlue,
@@ -169,6 +173,7 @@ pub fn game_loop() {
                     terminals,
                     market,
                     power,
+                    operators,
                     defense,
                     persist,
                     consts,
@@ -204,6 +209,7 @@ pub fn game_loop() {
                 labs.begin(snapshot, &cfg.labs);
                 factory.begin(snapshot);
                 power.begin(snapshot);
+                operators.begin(snapshot);
                 terminals.begin(snapshot, &cfg.terminals);
                 sign.begin(snapshot, &cfg.sign);
                 scout.begin(snapshot, &cfg.scout);
@@ -448,6 +454,18 @@ pub fn game_loop() {
                     &cfg.power,
                     &cfg.movement,
                 );
+                // Standard: the operators' spawns, renews, casts and ops trips (P9.7, ADR-050), after
+                // the towers' plan, which says where the towers fight.
+                operators.work(
+                    &mut tick,
+                    snapshot,
+                    defense.towers(),
+                    defense.threats(),
+                    &mut movement.core,
+                    &mut act.buffer,
+                    &cfg.power_creeps,
+                    &cfg.movement,
+                );
                 // Standard: terminal balancing's plan and the waiting fees (P9.4).
                 terminals.work(&mut tick, &act.buffer, &cfg.terminals);
                 // Standard: the claimer's walk and claim (P8.3).
@@ -464,6 +482,8 @@ pub fn game_loop() {
                 // Standard: the periodic room rescans, then the console's move order.
                 movement.rescan(&mut tick, snapshot, js, &cfg.movement);
                 movement.run_console(&mut tick, snapshot, &cfg.movement);
+                // Optional: the account's power levels, on a tick the account was read (P9.7).
+                operators.plan_account(&mut tick, snapshot, &cfg.power_creeps);
                 // The constants self-check is an Optional job, after every Standard one. It logs with
                 // the config in force after the loads (on a global's second loop the record loads in
                 // this same step, and the check usually completes in it).
@@ -563,11 +583,14 @@ pub fn game_loop() {
                 terminals.set_reads(js, &cfg.terminals);
                 // P9.6: the rooms the next snapshot reads for their power.
                 power.set_reads(js, opening.hauling(), &cfg.power);
+                // P9.7: what the next snapshot reads for the operators.
+                operators.set_reads(js, &cfg.power_creeps);
                 opening.log_events();
                 minerals.log_events();
                 labs.log_events();
                 factory.log_events(&cfg.factory);
                 power.log_events();
+                operators.log_events(js);
                 remote.log_events(snapshot, js);
                 sign.log_events(&cfg.sign);
                 scout.log_events(&cfg.scout);
@@ -662,6 +685,15 @@ pub fn game_loop() {
                     sched,
                     &cfg.scheduler,
                     &cfg.power,
+                );
+                // The operators' account calls (P9.7, ADR-050): create, upgrade and spawn.
+                operators.issue(
+                    snapshot,
+                    js,
+                    act.log_mut(),
+                    sched,
+                    &cfg.scheduler,
+                    &cfg.power_creeps,
                 );
                 market.issue(snapshot.tick.time, act.log_mut(), sched, &cfg.scheduler);
                 act::issue(act, snapshot, js, sched, &cfg.scheduler);
@@ -924,6 +956,23 @@ pub fn terminals_summary() -> String {
             Err(_) => String::from("rustedscreep terminals: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep terminals: state unavailable"))
+}
+
+/// Exported to JS as `operatorsSummary`, for the `rustedscreep.operators()` console command (P9.7,
+/// ADR-050): one line with the settings, the GPL and the free levels, then each operator's level,
+/// powers, task, place, life, ops and counters.
+#[wasm_bindgen(js_name = "operatorsSummary")]
+pub fn operators_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state.operators.summary(
+                &state.snapshot,
+                &state.js,
+                &state.config.get().power_creeps,
+            ),
+            Err(_) => String::from("rustedscreep operators: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep operators: state unavailable"))
 }
 
 /// Exported to JS as `powerSummary`, for the `rustedscreep.power()` console command: one line

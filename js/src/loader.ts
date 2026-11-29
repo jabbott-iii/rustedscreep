@@ -112,6 +112,8 @@ export interface Glue {
   marketSummary?: () => string;
   /** One line about power processing: its settings and the GPL, per room its power spawn, reads and hauler (P9.6, ADR-049). */
   powerSummary?: () => string;
+  /** One line about power creeps: the settings, the GPL and free levels, per operator its level, powers, task and counters (P9.7, ADR-050). */
+  operatorsSummary?: () => string;
 }
 
 /** Loader state kept in Memory, so it survives a halt. Read at boot and written only on incidents. */
@@ -774,6 +776,11 @@ export class Loader {
     return this.summary('powerSummary', 'power summary');
   }
 
+  /** Console command `rustedscreep.operators()`: the wasm's power creep summary (levels, operators, casts; ADR-050). */
+  operators(): string {
+    return this.summary('operatorsSummary', 'operators summary');
+  }
+
   /** Console command `rustedscreep.terminals()`: the wasm's terminal-balancing summary (settings, terminals, sends; ADR-047). */
   terminals(): string {
     return this.summary('terminalsSummary', 'terminals summary');
@@ -800,7 +807,8 @@ export class Loader {
       | 'snapshotSummary' | 'schedulerSummary' | 'actSummary' | 'profilerSummary' | 'persistSummary' | 'configSummary'
       | 'constsSummary' | 'movementSummary' | 'spawnerSummary' | 'openingSummary' | 'plannerSummary'
       | 'remoteSummary' | 'signSummary' | 'scoutSummary' | 'claimsSummary' | 'mineralsSummary'
-      | 'labsSummary' | 'factorySummary' | 'terminalsSummary' | 'marketSummary' | 'powerSummary',
+      | 'labsSummary' | 'factorySummary' | 'terminalsSummary' | 'marketSummary' | 'powerSummary'
+      | 'operatorsSummary',
     noun: string,
   ): string {
     const call = this.glue[name];

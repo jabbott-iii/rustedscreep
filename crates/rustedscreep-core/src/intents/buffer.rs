@@ -32,7 +32,8 @@
 //! A tick allocates nothing here once the vectors have grown to the tick's intent count.
 
 use rustedscreep_consts::{
-    CONTAINER_HITS, CREEP_SAY_MAX_LENGTH, Direction, Position, ResourceType, StructureType,
+    CONTAINER_HITS, CREEP_SAY_MAX_LENGTH, Direction, Position, PowerType, ResourceType,
+    StructureType, extra,
 };
 
 use super::log::ActLog;
@@ -214,6 +215,35 @@ pub enum CreepIntent {
     SignController {
         target: ObjectHandle,
     },
+    /// `usePower(power, target)` by an operator (P9.7, ADR-050, V475): `target` is `None` for a
+    /// power with no range (PWR_GENERATE_OPS), else a structure or a container within the power's
+    /// range ([`power_range`]). Only an operator's row may push it; a creep would get
+    /// `ERR_NO_BODYPART` from the game side.
+    UsePower {
+        power: PowerType,
+        target: Option<Target>,
+    },
+    /// `renew(powerSpawn)` by an operator next to an active power spawn (P9.7, V471).
+    Renew {
+        target: StructureHandle,
+    },
+    /// `enableRoom(controller)` by an operator next to the controller (P9.7, V474).
+    EnableRoom {
+        target: StructureHandle,
+    },
+}
+
+/// How far an operator's power reaches, from `POWER_INFO` (V467): `None` for a power with no range,
+/// which takes no target; `Some(0)` for a power the bot does not use (any target is refused).
+///
+/// Uses: rustedscreep_consts::extra::POWER_INFO_OPERATE_EXTENSION, POWER_INFO_OPERATE_TOWER (range).
+pub const fn power_range(power: PowerType) -> Option<u8> {
+    match power {
+        PowerType::GenerateOps => None,
+        PowerType::OperateExtension => Some(extra::POWER_INFO_OPERATE_EXTENSION.range as u8),
+        PowerType::OperateTower => Some(extra::POWER_INFO_OPERATE_TOWER.range as u8),
+        _ => Some(0),
+    }
 }
 
 impl CreepIntent {
@@ -237,6 +267,9 @@ impl CreepIntent {
             Self::ClaimController { .. } => CreepAction::ClaimController,
             Self::SignController { .. } => CreepAction::SignController,
             Self::Suicide => CreepAction::Suicide,
+            Self::UsePower { .. } => CreepAction::UsePower,
+            Self::Renew { .. } => CreepAction::Renew,
+            Self::EnableRoom { .. } => CreepAction::EnableRoom,
         }
     }
 
@@ -256,7 +289,10 @@ impl CreepIntent {
             Self::Transfer { target, .. } => Some(target),
             Self::Withdraw { target, .. }
             | Self::Repair { target }
-            | Self::UpgradeController { target } => Some(Target::Structure(target)),
+            | Self::UpgradeController { target }
+            | Self::Renew { target }
+            | Self::EnableRoom { target } => Some(Target::Structure(target)),
+            Self::UsePower { target, .. } => target,
             Self::Heal { target }
             | Self::RangedHeal { target }
             | Self::RangedAttack { target }
@@ -288,7 +324,10 @@ impl CreepIntent {
             | Self::MoveToward { .. }
             | Self::ReserveController { .. }
             | Self::ClaimController { .. }
-            | Self::SignController { .. } => Some(1),
+            | Self::SignController { .. }
+            | Self::Renew { .. }
+            | Self::EnableRoom { .. } => Some(1),
+            Self::UsePower { power, .. } => power_range(*power),
             Self::RangedHeal { .. }
             | Self::RangedAttack { .. }
             | Self::Repair { .. }
@@ -532,6 +571,13 @@ impl IntentBuffer {
         {
             return Err(Rejected::Tired);
         }
+        // A power with a range needs a target and one with none takes none (V475): the game side
+        // refuses the first with ERR_INVALID_TARGET.
+        if let CreepIntent::UsePower { power, target } = intent
+            && power_range(*power).is_some() != target.is_some()
+        {
+            return Err(Rejected::WrongTarget);
+        }
         let (target, at) = match intent.target() {
             None => (None, None),
             Some(Target::Creep(h)) => {
@@ -731,6 +777,18 @@ const fn built_without_store(kind: StructureType) -> bool {
 /// type without one.
 const fn accepts(intent: &CreepIntent, kind: StructureType) -> bool {
     match intent {
+        // V478: storage, terminal, factory or container (a room object); V479: a tower.
+        CreepIntent::UsePower { power, .. } => match power {
+            PowerType::OperateExtension => matches!(
+                kind,
+                StructureType::Storage | StructureType::Terminal | StructureType::Factory
+            ),
+            PowerType::OperateTower => matches!(kind, StructureType::Tower),
+            _ => false,
+        },
+        // V471: a power bank is the other target, which the bot never renews at.
+        CreepIntent::Renew { .. } => matches!(kind, StructureType::PowerSpawn),
+        CreepIntent::EnableRoom { .. } => matches!(kind, StructureType::Controller),
         CreepIntent::UpgradeController { .. } => matches!(kind, StructureType::Controller),
         CreepIntent::Transfer { .. } => !built_without_store(kind),
         CreepIntent::Withdraw { .. } => {
@@ -746,6 +804,9 @@ const fn accepts(intent: &CreepIntent, kind: StructureType) -> bool {
 /// [`Rejected::WrongTarget`]).
 const fn accepts_object(intent: &CreepIntent, kind: ObjectKind) -> bool {
     match intent {
+        CreepIntent::UsePower { power, .. } => {
+            matches!(power, PowerType::OperateExtension) && matches!(kind, ObjectKind::Container)
+        }
         CreepIntent::Harvest { .. } => matches!(kind, ObjectKind::Source | ObjectKind::Mineral),
         CreepIntent::Build { .. } => matches!(kind, ObjectKind::Site(_)),
         CreepIntent::Pickup { .. } => {
@@ -1700,6 +1761,49 @@ mod tests {
             | CreepIntent::Move { .. }
             | CreepIntent::Say { .. }
             | CreepIntent::Suicide => (None, 0),
+            // P9.7: the world has no power spawn, tower, terminal or factory, so only a controller
+            // (for `enableRoom`) or a container (for the extension power) is a target the game takes.
+            CreepIntent::UsePower { power, target } => {
+                let ranged = matches!(power, PowerType::OperateExtension | PowerType::OperateTower);
+                let known = ranged || power == PowerType::GenerateOps;
+                if ranged != target.is_some() && known {
+                    return Err(Rejected::WrongTarget);
+                }
+                match target {
+                    None if known => (None, 0),
+                    None => return Err(Rejected::WrongTarget),
+                    Some(Target::Structure(t)) => {
+                        if !structures.iter().any(|s| s.0 == t) {
+                            return Err(Rejected::GoneTarget);
+                        }
+                        return Err(Rejected::WrongTarget);
+                    }
+                    Some(Target::Object(t)) => {
+                        let Some(&(_, at, kind)) = w.objects.iter().find(|o| o.0 == t) else {
+                            return Err(Rejected::GoneTarget);
+                        };
+                        if power != PowerType::OperateExtension || kind != ObjectKind::Container {
+                            return Err(Rejected::WrongTarget);
+                        }
+                        (Some(at), 3)
+                    }
+                    Some(Target::Creep(_)) => return Err(Rejected::WrongTarget),
+                }
+            }
+            CreepIntent::Renew { target } | CreepIntent::EnableRoom { target } => {
+                let Some(&(_, at, kind)) = structures.iter().find(|s| s.0 == target) else {
+                    return Err(Rejected::GoneTarget);
+                };
+                let want = if matches!(intent, CreepIntent::Renew { .. }) {
+                    "power spawn"
+                } else {
+                    "controller"
+                };
+                if kind != want {
+                    return Err(Rejected::WrongTarget);
+                }
+                (Some(at), 1)
+            }
         };
         if at.is_some_and(|at| !near(at, range)) {
             return Err(Rejected::NotInRange);

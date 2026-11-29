@@ -44,6 +44,7 @@ mod labs;
 mod minerals;
 mod mining;
 mod opening;
+mod operators;
 pub mod placement;
 mod power;
 mod remote;
@@ -85,6 +86,11 @@ pub use power::{
     ProcessOrder, Stop as PowerStop, Task as PowerTask, Why as PowerWhy,
 };
 
+pub use operators::{
+    AccountOrder, Operator, OperatorEvent, OperatorReads, OperatorStats, Operators,
+    Task as OperatorTask, UPGRADE_ORDER, extension_fill, info as power_info, next_upgrade,
+    ops_yield, order_done, used_levels,
+};
 pub use remote::{
     RemoteCrew, RemoteHome, RemotePlan, RemoteProfit, RemoteRoom, RemoteSource, RemoteWay,
     RoadTiles, SourceCrew, best_plan, intent_ucpu, remote_container_hits, remote_crew,
@@ -118,6 +124,8 @@ mod factory_tests;
 mod labs_tests;
 #[cfg(test)]
 mod minerals_tests;
+#[cfg(test)]
+mod operators_tests;
 #[cfg(test)]
 mod power_tests;
 #[cfg(test)]

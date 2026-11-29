@@ -112,6 +112,20 @@ extern "C" {
     /// `signController(controller, text)` (ADR-030, V275, V277): the text crosses as a JS string.
     #[wasm_bindgen(method, catch, js_name = signController)]
     fn sign_controller(this: &Actor, target: &JsValue, text: &str) -> Result<f64, JsValue>;
+
+    /// A power creep's `usePower(power, target)` (P9.7, V475): the power's id, and the target or
+    /// `undefined` for a power with no range. The crate's `use_power` panics on a code it does not
+    /// list (V485).
+    #[wasm_bindgen(method, catch, js_name = usePower)]
+    fn use_power(this: &Actor, power: u32, target: &JsValue) -> Result<f64, JsValue>;
+
+    /// A power creep's `renew(target)` (P9.7, V471).
+    #[wasm_bindgen(method, catch, js_name = renew)]
+    fn renew(this: &Actor, target: &JsValue) -> Result<f64, JsValue>;
+
+    /// A power creep's `enableRoom(controller)` (P9.7, V474).
+    #[wasm_bindgen(method, catch, js_name = enableRoom)]
+    fn enable_room(this: &Actor, target: &JsValue) -> Result<f64, JsValue>;
 }
 
 /// The job name act faults are logged under.
@@ -303,6 +317,16 @@ fn call(actor: &Actor, issue: &Issue, js: &JsWorld) -> Option<Result<f64, JsValu
         CreepIntent::SignController { .. } => {
             actor.sign_controller(target()?, rustedscreep_core::signing::SIGN_TEXT)
         }
+        CreepIntent::UsePower { power, target: t } => {
+            let undefined = JsValue::UNDEFINED;
+            let target = match t {
+                Some(_) => target()?,
+                None => &undefined,
+            };
+            actor.use_power(power as u32, target)
+        }
+        CreepIntent::Renew { .. } => actor.renew(target()?),
+        CreepIntent::EnableRoom { .. } => actor.enable_room(target()?),
     })
 }
 
@@ -330,6 +354,9 @@ const fn threw(intent: &CreepIntent) -> &'static str {
         CreepIntent::ClaimController { .. } => "the claimController call threw",
         CreepIntent::Suicide => "the suicide call threw",
         CreepIntent::SignController { .. } => "the signController call threw",
+        CreepIntent::UsePower { .. } => "the usePower call threw",
+        CreepIntent::Renew { .. } => "the renew call threw",
+        CreepIntent::EnableRoom { .. } => "the enableRoom call threw",
     }
 }
 

@@ -14,7 +14,10 @@
 //! V239 for attack, V296 for heal). Its damage on a creep lands in the creep's own tick with the
 //! tick's other damage, through the creep's boosted TOUGH parts, and the tick's heal after it (V278,
 //! V287). Power effects (PWR_OPERATE_TOWER, PWR_DISRUPT_TOWER) scale the amount (V299); the bot reads
-//! no effects, so it models every tower at its plain power.
+//! no effects, so it models every tower at its plain power, even one its own operator boosts
+//! (`economy::Operators`, ADR-050): while that boost is on, the sim's kill times, and the safe-mode
+//! and defender decisions built on them, overestimate how long the towers take, which errs toward
+//! safety.
 //!
 //! # The combat sim
 //!
