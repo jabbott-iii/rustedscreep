@@ -116,7 +116,8 @@ fn console_role(role: Role) -> bool {
         | Role::MineralMiner
         | Role::MineralHauler
         | Role::LabHauler
-        | Role::FactoryHauler => false,
+        | Role::FactoryHauler
+        | Role::PowerHauler => false,
     }
 }
 
@@ -190,7 +191,8 @@ impl SpawnGlue {
                 | Role::MineralMiner
                 | Role::MineralHauler
                 | Role::LabHauler
-                | Role::FactoryHauler => return None,
+                | Role::FactoryHauler
+                | Role::PowerHauler => return None,
             };
             self.spawner.request(SpawnRequest {
                 home: c.home,

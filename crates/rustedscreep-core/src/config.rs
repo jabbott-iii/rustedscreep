@@ -24,8 +24,8 @@ use rustedscreep_consts::{
     CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME, CREEP_SPAWN_TIME,
     LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES,
     MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE,
-    RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, TERMINAL_CAPACITY,
-    TERMINAL_COOLDOWN, TOWER_CAPACITY,
+    POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2,
+    ROOM_SIZE, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -683,7 +683,7 @@ pub struct PlannerConfig {
     /// Places the ramparts (when ramparts are built is P7's, ADR-007; on since P7.3, ADR-032, whose
     /// workers keep them at [`UpkeepConfig::rampart_permille`] of their level's hits).
     pub ramparts: bool,
-    /// Places the power spawn and the nuker (nothing uses them yet; P9's later items and P10 do).
+    /// Places the nuker (nothing uses it yet; P10 does).
     pub late: bool,
     /// Places the observer (at RCL8, the only level that allows one), which the atlas's observer
     /// loop uses (P8.1, ADR-039). Split from [`Self::late`].
@@ -705,6 +705,12 @@ pub struct PlannerConfig {
     /// (`economy::factory::Factories::wants_factory`; the user's choice, ADR-046: build the
     /// factory once it has work). Split from [`Self::late`].
     pub factory: bool,
+    /// Places the power spawn (1 at RCL8, `CONTROLLER_STRUCTURES`), which processes the power a
+    /// room's terminal holds into the account's global power level (P9.6, ADR-049), but only in
+    /// a room that wants it: one where an own power spawn stands, or whose terminal holds at
+    /// least [`PowerConfig::build_min`] power (`economy::power::Powers::wants_power`; the user's
+    /// choice, ADR-049: build the power spawn once it has work). Split from [`Self::late`].
+    pub power: bool,
     /// The most own construction sites a room may hold before the placement waits: one site a
     /// tick goes out, first the economy's containers and links on the plan's tiles (ADR-023 to
     /// ADR-025's timing), then the plan's items by type (spawns, extensions, ... roads). Unit:
@@ -736,6 +742,7 @@ pub const PLANNER_MMO: PlannerConfig = PlannerConfig {
     minerals: true,
     labs: true,
     factory: true,
+    power: true,
     max_sites: 10,
     verify_ticks: 500,
     hub_clearance: 3,
@@ -1339,6 +1346,46 @@ pub const MARKET_MMO: MarketConfig = MarketConfig {
     sell_keep: 30_000,
 };
 
+/// Power processing (ROADMAP P9.6, ADR-049): in each owned room with an own power spawn and an own
+/// terminal at RCL8, a power hauler carries the terminal's power to the power spawn, the source
+/// haulers bring it the energy the controller container has no room for, and the power spawn
+/// processes 1 power and `POWER_SPAWN_ENERGY_RATIO` energy a tick while it holds both, which
+/// raises the account's global power level (`economy::power`; the user's choices: only the power
+/// the terminal holds, only the energy the upgraders cannot spend, the source haulers and a power
+/// hauler, the power spawn built once it has work). `docs/TUNING.md` gives each one's rationale
+/// and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerConfig {
+    /// Orders `processPower`, requests the power hauler and opens the power spawn to the source
+    /// haulers' spare energy. Off, nothing is processed or requested, a room is read only while
+    /// its power hauler carries something (which it then takes to the terminal), and no room
+    /// wants a power spawn built ([`PlannerConfig::power`]).
+    pub enabled: bool,
+    /// The least power a room's terminal holds before the room wants a power spawn built
+    /// (100000 energy, `CONSTRUCTION_COST`), so a few stray units do not start the build. A room
+    /// where an own power spawn stands wants it whatever it holds. Unit: units of power.
+    pub build_min: u32,
+    /// The most CARRY parts of the power hauler; below it the room's energy capacity sets the
+    /// count. The body has a MOVE part for every `MOVE_POWER / MOVE_COST_ROAD` CARRY parts. Two
+    /// parts carry `POWER_SPAWN_POWER_CAPACITY` (100), a full power spawn's load. Unit: CARRY
+    /// parts.
+    pub hauler_carry: u32,
+    /// A room with an own power spawn (or an own terminal at RCL8) is read again after this many
+    /// ticks (the power spawn's energy and power, the terminal's power and free room) when
+    /// nothing is due sooner: it is read on the tick after a hauler's transfer into the power
+    /// spawn, and every tick the Standard tier runs while its power hauler has work. It is also
+    /// how long a room's power spawn waits after a refused `processPower`. Unit: ticks.
+    pub read_ticks: u32,
+}
+
+/// Power-processing values for the official MMO.
+pub const POWER_MMO: PowerConfig = PowerConfig {
+    enabled: true,
+    build_min: POWER_SPAWN_POWER_CAPACITY,
+    hauler_carry: 2,
+    read_ticks: 100,
+};
+
 /// Every subsystem's thresholds: one server profile's values, or those values with the runtime
 /// overrides applied ([`overrides::Store::config`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1369,6 +1416,7 @@ pub struct Config {
     pub factory: FactoryConfig,
     pub terminals: TerminalsConfig,
     pub market: MarketConfig,
+    pub power: PowerConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1408,6 +1456,7 @@ pub const MMO: Profile = Profile {
         factory: FACTORY_MMO,
         terminals: TERMINALS_MMO,
         market: MARKET_MMO,
+        power: POWER_MMO,
     },
 };
 
@@ -1568,7 +1617,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 217;
+pub const FIELD_COUNT: usize = 222;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -1853,6 +1902,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     flag!(planner, "PlannerConfig", minerals, true),
     flag!(planner, "PlannerConfig", labs, true),
     flag!(planner, "PlannerConfig", factory, true),
+    flag!(planner, "PlannerConfig", power, true),
     number!(
         planner,
         "PlannerConfig",
@@ -2228,6 +2278,17 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         TERMINAL_CAPACITY,
         true
     ),
+    flag!(power, "PowerConfig", enabled, true),
+    number!(power, "PowerConfig", build_min, 1, TERMINAL_CAPACITY, true),
+    number!(
+        power,
+        "PowerConfig",
+        hauler_carry,
+        1,
+        MAX_CREEP_SIZE - 1,
+        true
+    ),
+    number!(power, "PowerConfig", read_ticks, 1, 10_000, true),
 ];
 
 /// The field with runtime key `key`, and its index in [`FIELDS`].
@@ -2516,6 +2577,7 @@ mod tests {
             factory: _,
             terminals: _,
             market: _,
+            power: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -2577,6 +2639,7 @@ mod tests {
             minerals: _,
             labs: _,
             factory: _,
+            power: _,
             max_sites: _,
             verify_ticks: _,
             hub_clearance: _,
@@ -2716,7 +2779,13 @@ mod tests {
             buy_target: _,
             sell_keep: _,
         } = MARKET_MMO;
-        let expected: [(&str, &[&str]); 26] = [
+        let PowerConfig {
+            enabled: _,
+            build_min: _,
+            hauler_carry: _,
+            read_ticks: _,
+        } = POWER_MMO;
+        let expected: [(&str, &[&str]); 27] = [
             (
                 "loader",
                 &[
@@ -2869,6 +2938,7 @@ mod tests {
                     "minerals",
                     "labs",
                     "factory",
+                    "power",
                     "max_sites",
                     "verify_ticks",
                     "hub_clearance",
@@ -3035,6 +3105,10 @@ mod tests {
                     "buy_target",
                     "sell_keep",
                 ],
+            ),
+            (
+                "power",
+                &["enabled", "build_min", "hauler_carry", "read_ticks"],
             ),
         ];
         let mut total = 0;

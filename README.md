@@ -107,6 +107,7 @@ the console to see the build, the loader's phase, and any incidents.
 | `rustedscreep.minerals()` | Each owned room's mineral mining: whether it mines (or why not), its mineral, container and terminal as last read, its miner's and haulers' plan, and its counters |
 | `rustedscreep.labs()` | Lab reactions: the target compounds and their goals, then each owned room's labs (what they do or why not, whether the room wants labs built), its terminal's stock and labs as last read, its source labs and outputs, its job, its lab hauler, and its counters |
 | `rustedscreep.factory()` | The factory: its settings and the pace of a batch, then each owned room's factory (what it does or why not, whether the room wants one built), its terminal's and factory's stocks as last read, its job with its batches and next batch, whether the terminal takes the haulers' energy, its factory hauler, and its counters |
+| `rustedscreep.power()` | Power processing: its settings and the account's global power level (GPL), then each owned room's power spawn (what it does or why not, whether the room wants one built), its terminal's power and its power spawn's power and energy as last read, the calls since power came, whether the power spawn takes spare energy, its power hauler, and its counters |
 | `rustedscreep.movement()` | Movement's rooms, grids, flow fields, and traffic |
 | `rustedscreep.consts()` | The constants self-check: this build's game constants against the server's |
 | `rustedscreep.persist()` | The RawMemory segments it uses |

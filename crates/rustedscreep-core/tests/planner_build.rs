@@ -36,6 +36,7 @@ const ALL: Gates = Gates {
     minerals: true,
     labs: true,
     factory: true,
+    power: true,
 };
 
 /// The ground from a list of what stands (the plan's first spawn among it).
@@ -893,8 +894,9 @@ fn needed(gates: &Gates, from: &[u8; GATES], level: u8) -> bool {
 /// level; with any gates, a road is due at a level exactly when a gate that is on needs it by
 /// then, so one only gates that are off need is never due. The tally's MMO gates are those of a
 /// room that wants no labs (P9.2, ADR-045: every room until a second mineral reaches its
-/// terminal) and no factory (P9.3, ADR-046: every room until its terminal holds a surplus), so
-/// the labs' and the factory's roads count as left out, as before they had gates of their own.
+/// terminal), no factory (P9.3, ADR-046: every room until its terminal holds a surplus) and no
+/// power spawn (P9.6, ADR-049: every room until its terminal holds power), so the labs', the
+/// factory's and the power spawn's roads count as left out, as before they had gates of their own.
 ///
 /// Uses: `CONTROLLER_STRUCTURES` (through `earliest_level`: the first level that allows a road),
 /// `PLANNER_MMO` (the gates), `MAX_LEVEL`.
@@ -902,8 +904,9 @@ fn needed(gates: &Gates, from: &[u8; GATES], level: u8) -> bool {
 fn every_road_is_due_from_the_least_level_a_gate_that_is_on_needs_it() {
     let mmo = Gates::from_config(&PLANNER_MMO)
         .with_labs(false)
-        .with_factory(false);
-    let combos: Vec<Gates> = (0u16..256)
+        .with_factory(false)
+        .with_power(false);
+    let combos: Vec<Gates> = (0u16..512)
         .map(|b| Gates {
             storage: b & 1 != 0,
             towers: b & 2 != 0,
@@ -913,6 +916,7 @@ fn every_road_is_due_from_the_least_level_a_gate_that_is_on_needs_it() {
             minerals: b & 32 != 0,
             labs: b & 64 != 0,
             factory: b & 128 != 0,
+            power: b & 256 != 0,
         })
         .collect();
     assert!(combos.contains(&mmo) && combos.contains(&ALL));
@@ -1010,6 +1014,7 @@ fn every_road_is_due_from_the_least_level_a_gate_that_is_on_needs_it() {
                     Gate::Minerals => mmo.minerals,
                     Gate::Labs => mmo.labs,
                     Gate::Factory => mmo.factory,
+                    Gate::Power => mmo.power,
                 };
                 let unneeded = Gate::ALL
                     .iter()
@@ -1044,8 +1049,8 @@ fn every_road_is_due_from_the_least_level_a_gate_that_is_on_needs_it() {
 /// The types the MMO's gates never place in a room that wants no labs (`PLANNER_MMO`: the storage
 /// and the late structures off; the towers are on since P7.2, the ramparts and walls since P7.3,
 /// the observer since P8.1, the terminal, the extractor and the mineral container since P9.1,
-/// ADR-044; the labs only where wanted since P9.2, ADR-045, and the factory since P9.3, ADR-046;
-/// the links are the
+/// ADR-044; the labs only where wanted since P9.2, ADR-045, the factory since P9.3, ADR-046, and
+/// the power spawn since P9.6, ADR-049; the links are the
 /// economy's or the hub link, which the storage gate holds; the containers are the economy's but
 /// for the mineral container, checked on its own).
 const NOT_UNDER_MMO: [StructureType; 6] = [
@@ -1062,7 +1067,8 @@ const NOT_UNDER_MMO: [StructureType; 6] = [
 /// offers only spawns, extensions, towers (on since P7.2), ramparts and walls (on since P7.3), the
 /// observer (on since P8.1), the terminal, the extractor and the mineral container (on since
 /// P9.1, ADR-044) and the roads due for them (C14), in a room that wants no labs (P9.2, ADR-045,
-/// `Gates::with_labs`) and no factory (P9.3, ADR-046, `Gates::with_factory`): no destroy, no site of a gated type or of the economy's, every item it
+/// `Gates::with_labs`), no factory (P9.3, ADR-046, `Gates::with_factory`) and no power spawn
+/// (P9.6, ADR-049, `Gates::with_power`): no destroy, no site of a gated type or of the economy's, every item it
 /// places built at each level, and at the top the room holds exactly those, the economy's and the
 /// first spawn.
 ///
@@ -1072,7 +1078,8 @@ const NOT_UNDER_MMO: [StructureType; 6] = [
 fn the_mmo_gates_place_only_spawns_extensions_towers_ramparts_observers_minerals_and_roads() {
     let gates = Gates::from_config(&PLANNER_MMO)
         .with_labs(false)
-        .with_factory(false);
+        .with_factory(false)
+        .with_power(false);
     assert!(
         !gates.storage
             && gates.towers

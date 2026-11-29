@@ -31,6 +31,9 @@
 //!   factory hauler.
 //! - [`Terminals`]: terminal balancing (P9.4, ADR-047): the owned rooms' terminals send each
 //!   other the base minerals up to a keep, paying the fees from energy the haulers bring.
+//! - [`Powers`]: power processing (P9.6, ADR-049): each room's power spawn processes the power
+//!   its terminal holds with the energy the controller container has no room for, and its power
+//!   hauler carries the power.
 //! - [`Remotes`]: remote mining's manager and creeps (P6.2, ADR-029): each home's candidate rooms,
 //!   what the bot saw of them, their ways and prices, the rooms it mines, and the scouts,
 //!   reservers, remote miners and remote haulers.
@@ -42,6 +45,7 @@ mod minerals;
 mod mining;
 mod opening;
 pub mod placement;
+mod power;
 mod remote;
 mod remotes;
 pub mod sizing;
@@ -75,6 +79,10 @@ pub use mining::{
     CONTROLLER_LINK_RANGE, ContainerNeed, LIFE_CYCLES, LINK_MARGIN, LinkNeed, LinkOrder,
     LinkTotals, MinePlan, MineSource, MineStats, Mined, Mining, PRIORITY_MINER, RECEIVER_RANGE,
     Receiver, SourceHarvest, link_loss, permille,
+};
+pub use power::{
+    Member as PowerMember, PRIORITY_POWER_HAULER, PowerEvent, PowerRoom, PowerStats, Powers,
+    ProcessOrder, Stop as PowerStop, Task as PowerTask, Why as PowerWhy,
 };
 
 pub use remote::{
@@ -110,6 +118,8 @@ mod factory_tests;
 mod labs_tests;
 #[cfg(test)]
 mod minerals_tests;
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod remote_tests;
 // Its two-room world is also the remote defenders' (P7.6, `defense::remote`).

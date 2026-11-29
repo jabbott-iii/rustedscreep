@@ -265,6 +265,10 @@ pub struct Placement {
     /// factory, `economy::factory::Factories::wants_factory`), sorted by packed name
     /// ([`Self::set_factory_rooms`]).
     factory_rooms: Vec<RoomName>,
+    /// The rooms whose power spawn's gate is on this tick (P9.6, ADR-049: the rooms that want a
+    /// power spawn, `economy::power::Powers::wants_power`), sorted by packed name
+    /// ([`Self::set_power_rooms`]).
+    power_rooms: Vec<RoomName>,
     field: FlowField,
     dial: Dial,
     occupied: Vec<(Tile, bool)>,
@@ -346,9 +350,20 @@ impl Placement {
         self.factory_rooms.dedup();
     }
 
+    /// Sets the rooms that want a power spawn this tick (P9.6, ADR-049): in every other room the
+    /// plan's power spawn, and the roads only it needs, are not placed
+    /// ([`build::Gates::with_power`]). Call before the job; none set, no room places one.
+    pub fn set_power_rooms(&mut self, rooms: &[RoomName]) {
+        self.power_rooms.clear();
+        self.power_rooms.extend_from_slice(rooms);
+        self.power_rooms.sort_unstable_by_key(|r| r.packed_repr());
+        self.power_rooms.dedup();
+    }
+
     /// The gates room `name` places with under `pcfg`: the config's, with the labs' gate only
-    /// where the room wants labs ([`Self::set_lab_rooms`]) and the factory's only where it wants
-    /// a factory ([`Self::set_factory_rooms`]).
+    /// where the room wants labs ([`Self::set_lab_rooms`]), the factory's only where it wants a
+    /// factory ([`Self::set_factory_rooms`]) and the power spawn's only where it wants a power
+    /// spawn ([`Self::set_power_rooms`]).
     fn gates_for(&self, name: RoomName, pcfg: &PlannerConfig) -> Gates {
         let listed = |rooms: &[RoomName]| {
             rooms
@@ -358,6 +373,7 @@ impl Placement {
         Gates::from_config(pcfg)
             .with_labs(listed(&self.lab_rooms))
             .with_factory(listed(&self.factory_rooms))
+            .with_power(listed(&self.power_rooms))
     }
 
     /// The name of room `unit`.

@@ -71,9 +71,9 @@ use rustedscreep_consts::{
     CONTAINER_DECAY_TIME_OWNED, CONTAINER_HITS, CONTROLLER_DOWNGRADE_RESTORE,
     CONTROLLER_MAX_UPGRADE_PER_TICK, CREEP_LIFE_TIME, CREEP_SPAWN_TIME, ENERGY_DECAY,
     ENERGY_REGEN_TIME, ErrorCode, HARVEST_POWER, LINK_CAPACITY, LINK_COOLDOWN, MAX_CREEP_SIZE,
-    MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, MOVE_POWER, Part, Position,
-    RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS, REPAIR_COST, REPAIR_POWER,
-    ROAD_DECAY_AMOUNT, ROAD_DECAY_TIME, ROAD_HITS, RoomCoordinate, RoomName,
+    MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, MOVE_POWER, POWER_SPAWN_ENERGY_CAPACITY,
+    Part, Position, RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS, REPAIR_COST,
+    REPAIR_POWER, ROAD_DECAY_AMOUNT, ROAD_DECAY_TIME, ROAD_HITS, RoomCoordinate, RoomName,
     SOURCE_ENERGY_CAPACITY, SOURCE_ENERGY_KEEPER_CAPACITY, SOURCE_ENERGY_NEUTRAL_CAPACITY,
     SPAWN_ENERGY_CAPACITY, SPAWN_ENERGY_START, StructureType, TERMINAL_CAPACITY,
     TOMBSTONE_DECAY_PER_PART, TOWER_CAPACITY, Terrain, UPGRADE_CONTROLLER_POWER, WALL_HITS,
@@ -1634,6 +1634,10 @@ struct World {
     /// P9.3: while above 0, the terminal store (if any) takes the haulers' energy up to this
     /// much (`Hauling::set_banks`, as `economy::Factories::banks` would set it).
     bank_keep: u32,
+    /// P9.6: while above 0, the power spawn store (if any) takes the energy the controller
+    /// container has no room for, up to this much (`Hauling::set_overflows`, as
+    /// `economy::Powers::overflows` would set it).
+    overflow_keep: u32,
     /// The processor drops every site the game side accepted (V204's silent checks).
     drop_sites: bool,
     /// Walls built after the start (as structures: movement learns them on a rescan).
@@ -1773,6 +1777,7 @@ impl World {
             refused_sites: 0,
             standard: true,
             bank_keep: 0,
+            overflow_keep: 0,
             drop_sites: false,
             extra_walls: Vec::new(),
             events: Vec::new(),
@@ -2187,6 +2192,23 @@ impl World {
                 .map(|((&h, _), &p)| (self.room, h, p, self.bank_keep.saturating_sub(energy)))
                 .collect();
             self.hauling.set_banks(&banks);
+        }
+        if self.overflow_keep > 0 {
+            let st = &self.snap.structures;
+            let energy = self
+                .stores
+                .iter()
+                .find(|s| s.kind == StructureType::PowerSpawn)
+                .map_or(0, |s| s.energy);
+            let overflows: Vec<_> = st
+                .handles()
+                .iter()
+                .zip(st.kinds())
+                .zip(st.positions())
+                .filter(|((_, k), _)| **k == StructureType::PowerSpawn)
+                .map(|((&h, _), &p)| (self.room, h, p, self.overflow_keep.saturating_sub(energy)))
+                .collect();
+            self.hauling.set_overflows(&overflows);
         }
         for unit in 0..self.hauling.room_count() {
             let room = self.hauling.room_name(unit).expect("room");
@@ -2619,6 +2641,7 @@ impl World {
             (
                 CreepIntent::Transfer {
                     target: Target::Structure(_),
+                    amount: asked,
                     ..
                 },
                 Some(TargetRow::Structure(row)),
@@ -2634,7 +2657,14 @@ impl World {
                 if free == 0 {
                     return Outcome::Failed(ErrorCode::Full);
                 }
-                let amount = c.energy.min(free);
+                // An explicit amount above the creep's energy or the free room is refused (V399).
+                if asked.is_some_and(|a| a > c.energy) {
+                    return Outcome::Failed(ErrorCode::NotEnough);
+                }
+                if asked.is_some_and(|a| a > free) {
+                    return Outcome::Failed(ErrorCode::Full);
+                }
+                let amount = c.energy.min(free).min(asked.unwrap_or(u32::MAX));
                 s.energy += amount;
                 self.creeps[actor].energy -= amount;
                 Outcome::Ok
@@ -6751,6 +6781,139 @@ fn a_banked_terminal_is_filled_after_the_spawns_up_to_its_mark() {
         let most_load = MAX_CREEP_SIZE * CARRY_CAPACITY;
         assert!(terminal(&w) >= keep, "{}", terminal(&w));
         assert!(terminal(&w) < keep + most_load, "{}", terminal(&w));
+    }
+}
+
+/// P9.6 (ADR-049, the user's choice: only the energy the upgraders cannot spend): a power spawn
+/// set as the overflow takes the haulers' energy only once the controller container has no room
+/// for it. On every tick it gains energy, the spawns and extensions were full and the container's
+/// free room at the tick's start was less than what the haulers then held (a hauler goes there
+/// only when the container's room left after the other haulers' claims is below its load or a
+/// CARRY part's worth); never above its mark (each transfer carries its claim as the amount),
+/// never on a tick the Standard tier does not run, never while no controller container stands,
+/// and never with no overflow set. A hauler bound there is not turned back to the container
+/// while the power spawn still has room for the haulers' loads. The test tops the container up
+/// every 10 ticks in every other window of 500 ticks, as upgraders capped at RCL8 leave it full
+/// with a little room growing between deliveries (the workers here would drain it), lets the
+/// workers drain it in the others, and takes the container away for the last 500 ticks. The mark
+/// is below the spawn's capacity, as the power on hand sets it.
+///
+/// Uses: CARRY_CAPACITY, CONTAINER_CAPACITY, MAX_CREEP_SIZE, POWER_SPAWN_ENERGY_CAPACITY,
+/// SPAWN_ENERGY_CAPACITY.
+#[test]
+fn the_power_spawn_takes_only_what_the_controller_container_cannot() {
+    // A mark below the spawn's capacity, as the power on hand sets it, so a load past it would
+    // show.
+    let mark = POWER_SPAWN_ENERGY_CAPACITY * 4 / 5;
+    for (keep, standard) in [(0, true), (mark, true), (mark, false)] {
+        let mut w = World::new(4, SPAWN_ENERGY_CAPACITY);
+        w.overflow_keep = keep;
+        let key = w.key();
+        w.stores.push(SimStore {
+            key,
+            kind: StructureType::PowerSpawn,
+            at: tile(27, 22),
+            energy: 0,
+            capacity: POWER_SPAWN_ENERGY_CAPACITY,
+            cooldown: 0,
+        });
+        let spawn_store = |w: &World| {
+            w.stores
+                .iter()
+                .find(|s| s.kind == StructureType::PowerSpawn)
+                .map_or(0, |s| s.energy)
+        };
+        // Grown first with the Standard tier, so the container stands and haulers work.
+        w.run(3000);
+        w.standard = standard;
+        let cc = tile_of(
+            mine_plan(&w)
+                .controller_container
+                .expect("a controller container tile"),
+        );
+        let container = |w: &World| {
+            w.loose.iter().find_map(|l| match *l {
+                Loose::Container { at, energy, .. } if at == cc => Some(energy),
+                _ => None,
+            })
+        };
+        let mut fills = 0;
+        let mut bound: Vec<u128> = Vec::new();
+        for t in 0..4500u32 {
+            if t >= 4000 {
+                w.loose
+                    .retain(|l| !matches!(*l, Loose::Container { at, .. } if at == cc));
+                w.sites.retain(|s| s.at != cc);
+            } else if (t / 500) % 2 == 0 && t % 10 == 0 {
+                for l in &mut w.loose {
+                    if let Loose::Container { at, energy, .. } = l
+                        && *at == cc
+                    {
+                        *energy = CONTAINER_CAPACITY;
+                    }
+                }
+            }
+            let spawn_room: u32 = w
+                .stores
+                .iter()
+                .filter(|s| s.spawn_energy())
+                .map(|s| s.capacity - s.energy)
+                .sum();
+            let held: u32 = w
+                .creeps
+                .iter()
+                .filter(|c| c.identity.role == Role::Hauler)
+                .map(|c| c.energy)
+                .sum();
+            let free = container(&w).map(|e| CONTAINER_CAPACITY - e);
+            let before = spawn_store(&w);
+            w.step();
+            if spawn_store(&w) > before {
+                fills += 1;
+                assert_eq!(spawn_room, 0, "never while a spawn or extension has room");
+                let free = free.expect("never while no controller container stands");
+                assert!(
+                    free < held,
+                    "the container had room for it all: {free} < {held}"
+                );
+            }
+            assert!(
+                spawn_store(&w) <= keep,
+                "past the mark: {}",
+                spawn_store(&w)
+            );
+            // A hauler bound for the power spawn last tick, still loaded, is not sent to the
+            // container unless the spawn's room at this tick's start was short of the loads.
+            let room_left = keep.saturating_sub(before);
+            for c in w
+                .creeps
+                .iter()
+                .filter(|c| c.identity.role == Role::Hauler && c.energy > 0)
+            {
+                let Some(h) = w.snap.creeps.handle_of(ObjectKey(c.key)) else {
+                    continue;
+                };
+                if bound.contains(&c.key) && matches!(w.hauling.task(h), Some(HaulTask::Store(_))) {
+                    assert!(
+                        room_left < held + CARRY_CAPACITY,
+                        "turned back with {room_left} room for {held}"
+                    );
+                }
+            }
+            bound.clear();
+            for c in w.creeps.iter().filter(|c| c.identity.role == Role::Hauler) {
+                if let Some(h) = w.snap.creeps.handle_of(ObjectKey(c.key))
+                    && matches!(w.hauling.task(h), Some(HaulTask::Overflow(..)))
+                {
+                    bound.push(c.key);
+                }
+            }
+        }
+        if keep == 0 || !standard {
+            assert_eq!(fills, 0, "keep {keep}, standard {standard}: nothing taken");
+            continue;
+        }
+        assert!(fills > 0, "the power spawn takes the overflow");
     }
 }
 

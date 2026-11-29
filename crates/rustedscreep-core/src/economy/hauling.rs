@@ -33,8 +33,12 @@
 //! tick; last tick's fillers first), else, once they are full, the towers with at least
 //! `hauling.tower_refill_min` room (P7.2), else the terminal while the room's factory wants energy
 //! (P9.3, ADR-046's "the haulers fill the terminal": [`Hauling::set_banks`], up to
-//! `factory.energy_keep`), else the controller container while it has room. Its intent
-//! goes out on the tick it starts next to the target; its task is chosen again next tick.
+//! `factory.energy_keep`), else the controller container while it has room, else, with a load the
+//! controller container gave for no one, the power spawn while it processes and the container
+//! stands with no room for the load (P9.6, ADR-049's "only the energy the upgraders cannot
+//! spend": [`Hauling::set_overflows`], a Standard task with the amount claimed, kept while the
+//! power spawn takes the load). Its intent goes out on the tick it starts next to the target; its
+//! task is chosen again next tick.
 //!
 //! The opening reads [`Hauling::view`]: the sources whose haulers work this tick (its workers take
 //! that energy at the controller container, sized with no walk, as at a linked source), whether a
@@ -91,6 +95,10 @@ pub enum HaulTask {
     Store(ObjectHandle),
     /// Nothing to do: it makes way.
     Idle,
+    /// `transfer` to the power spawn of energy the controller container has no room for (P9.6,
+    /// ADR-049, [`Hauling::set_overflows`]): the power spawn, and the amount claimed (at most what
+    /// the power on hand can use; the rest of the load stays in the hauler).
+    Overflow(StructureHandle, u32),
 }
 
 impl HaulTask {
@@ -99,7 +107,7 @@ impl HaulTask {
     pub const fn tier(self) -> Tier {
         match self {
             Self::Take(_) | Self::Wait(_) | Self::Fill(_) | Self::Idle => Tier::Critical,
-            Self::Store(_) => Tier::Standard,
+            Self::Store(_) | Self::Overflow(..) => Tier::Standard,
         }
     }
 
@@ -110,11 +118,12 @@ impl HaulTask {
             Self::Fill(_) => "fill",
             Self::Store(_) => "store",
             Self::Idle => "idle",
+            Self::Overflow(..) => "overflow",
         }
     }
 
     /// Every kind, in a fixed order (the order of [`HaulStats::tasks`]).
-    pub const KINDS: [&'static str; 5] = ["take", "wait", "fill", "store", "idle"];
+    pub const KINDS: [&'static str; 6] = ["take", "wait", "fill", "store", "idle", "overflow"];
 
     const fn kind_index(self) -> usize {
         match self {
@@ -123,6 +132,7 @@ impl HaulTask {
             Self::Fill(_) => 2,
             Self::Store(_) => 3,
             Self::Idle => 4,
+            Self::Overflow(..) => 5,
         }
     }
 
@@ -130,7 +140,7 @@ impl HaulTask {
     /// that wait or take at the container (2), below a miner (4).
     const fn move_priority(self) -> u8 {
         match self {
-            Self::Fill(_) | Self::Store(_) => 3,
+            Self::Fill(_) | Self::Store(_) | Self::Overflow(..) => 3,
             Self::Take(_) | Self::Wait(_) => 2,
             Self::Idle => 0,
         }
@@ -321,6 +331,13 @@ pub struct Hauling {
     /// The terminals that take the haulers' energy this tick (P9.3, ADR-046, [`Self::set_banks`]):
     /// room, terminal, its place, and how much more it takes. Sorted by packed room name.
     banks: Vec<(RoomName, StructureHandle, Position, u32)>,
+    /// The power spawns that take the energy the controller container has no room for this tick
+    /// (P9.6, ADR-049, [`Self::set_overflows`]): room, power spawn, its place, and how much more
+    /// it takes. Sorted by packed room name.
+    overflows: Vec<(RoomName, StructureHandle, Position, u32)>,
+    /// The room being run's power spawn from [`Self::overflows`] (handle, place, room left to
+    /// reserve), scratch.
+    overflow: Option<(StructureHandle, Position, u32)>,
     sources: Vec<(Position, u32)>,
     loose: Vec<(ObjectHandle, Position, ObjectKind, u32)>,
     container: Option<(ObjectHandle, Position, u32)>,
@@ -472,6 +489,22 @@ impl Hauling {
         self.banks
             .sort_unstable_by_key(|b| (b.0.packed_repr(), core::cmp::Reverse(b.3)));
         self.banks.dedup_by_key(|b| b.0.packed_repr());
+    }
+
+    /// Sets the power spawns the haulers deliver energy to this tick once the controller container
+    /// has no room for a hauler's load (P9.6, ADR-049, the user's choice: only the energy the
+    /// upgraders cannot spend; `economy::Powers::overflows`): room, power spawn, its place, and
+    /// how much more energy it takes. Such a delivery is a Standard task ([`HaulTask::Overflow`]),
+    /// and a load the controller container gave is never taken there. A room named twice keeps
+    /// the larger amount. Call before the `hauling` job; none set, no hauler delivers to a power
+    /// spawn.
+    pub fn set_overflows(&mut self, overflows: &[(RoomName, StructureHandle, Position, u32)]) {
+        self.overflows.clear();
+        self.overflows
+            .extend(overflows.iter().copied().filter(|o| o.3 > 0));
+        self.overflows
+            .sort_unstable_by_key(|o| (o.0.packed_repr(), core::cmp::Reverse(o.3)));
+        self.overflows.dedup_by_key(|o| o.0.packed_repr());
     }
 
     /// The banks [`Self::set_banks`] kept, for the tests.
@@ -791,6 +824,13 @@ impl Hauling {
             self.fills.push((h, pos, want));
             self.tower_fills = true;
         }
+        // P9.6: the power spawn, after the controller container.
+        self.overflow = self
+            .overflows
+            .binary_search_by_key(&name.packed_repr(), |o| o.0.packed_repr())
+            .ok()
+            .and_then(|i| self.overflows.get(i))
+            .map(|&(_, h, pos, want)| (h, pos, want));
         let tile_of =
             |p: Position| mine.is_some_and(|m| m.sources.iter().any(|s| s.tile == Some(p)));
         let container_at = mine.and_then(|m| m.controller_container);
@@ -1222,15 +1262,53 @@ impl Hauling {
                 // a few energy (a billed transfer).
                 // A load the controller container gave for the spawns waits for their room instead.
                 None if from_store => HaulTask::Idle,
-                None => match self.container.as_mut() {
-                    Some(c)
-                        if c.2 >= energy.clamp(1, CARRY_CAPACITY) && !blocked.contains(&c.1) =>
-                    {
-                        c.2 = c.2.saturating_sub(energy);
-                        HaulTask::Store(c.0)
+                None => {
+                    let floor = energy.clamp(1, CARRY_CAPACITY);
+                    let open = |o: &(StructureHandle, Position, u32)| {
+                        o.2 >= floor && !blocked.contains(&o.1)
+                    };
+                    // P9.6: a hauler bound for the power spawn keeps going while it still takes
+                    // the load (the hot-path review, 2026-11-28: the container's room grows by the
+                    // upgraders' draw a tick, which turned it back and forth), so the container's
+                    // next room goes to another hauler.
+                    let bound = matches!(prev, HaulTask::Overflow(h, _)
+                        if self.overflow.as_ref().is_some_and(|o| o.0 == h && open(o)));
+                    match self.container.as_mut() {
+                        Some(c) if !blocked.contains(&c.1) => {
+                            if !bound && c.2 >= floor {
+                                c.2 = c.2.saturating_sub(energy);
+                                HaulTask::Store(c.0)
+                            } else {
+                                // P9.6: what the standing controller container has no room for, to
+                                // the power spawn, with the same floor; never with no container to
+                                // measure it (the review: a siege's or a decay's loss would empty
+                                // the haulers' loads there).
+                                match self.overflow.as_mut() {
+                                    Some(o) if open(o) => {
+                                        // Exactly the claim, so a load beyond what the power on
+                                        // hand can use stays in the hauler (the review).
+                                        let claim = energy.min(o.2);
+                                        o.2 = o.2.saturating_sub(claim);
+                                        let h = o.0;
+                                        let now = range(at, o.1) <= NEAR;
+                                        if let Some(r) = self.rooms.get_mut(ri) {
+                                            match r.filled.iter_mut().find(|x| x.0 == h) {
+                                                Some(x) => {
+                                                    x.1 = x.1.saturating_add(claim);
+                                                    x.2 |= now;
+                                                }
+                                                None => r.filled.push((h, claim, now)),
+                                            }
+                                        }
+                                        HaulTask::Overflow(h, claim)
+                                    }
+                                    _ => HaulTask::Idle,
+                                }
+                            }
+                        }
+                        _ => HaulTask::Idle,
                     }
-                    _ => HaulTask::Idle,
-                },
+                }
             };
             self.set_task(i, snap, Mode::Deliver, task);
         }
@@ -1306,6 +1384,15 @@ impl Hauling {
                     target: Target::Structure(h),
                     resource: energy,
                     amount: None,
+                };
+                (pos, Some(intent))
+            }),
+            // The claim as the amount (P9.6): the spawn takes no more than the power can use.
+            HaulTask::Overflow(h, claim) => structure(h).map(|pos| {
+                let intent = CreepIntent::Transfer {
+                    target: Target::Structure(h),
+                    resource: energy,
+                    amount: Some(claim),
                 };
                 (pos, Some(intent))
             }),

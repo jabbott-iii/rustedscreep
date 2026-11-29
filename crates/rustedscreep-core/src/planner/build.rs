@@ -6,8 +6,9 @@
 //!   link, the towers, the ramparts and walls, the mineral structures (terminal, extractor and
 //!   mineral container, P9.1, ADR-044), the observer, the labs (P9.2, ADR-045: only in a room
 //!   that wants them, [`Gates::with_labs`]), the factory (P9.3, ADR-046: likewise,
-//!   [`Gates::with_factory`]), and the late structures (power spawn, nuker) only when their gate
-//!   is on (the user's choice, 2026-11-18: only what the bot uses); a
+//!   [`Gates::with_factory`]), the power spawn (P9.6, ADR-049: likewise, [`Gates::with_power`]),
+//!   and the late structure (the nuker) only when their gate is on (the user's choice,
+//!   2026-11-18: only what the bot uses); a
 //!   road from the earliest level a structure it serves is placed
 //!   ([`Gates::due_level`], `layout::RoadNeed`), so the mineral's road waits with the extractor. The mining tiles' containers, the controller container and
 //!   the controller and source links come from `economy::mining`, which keeps ADR-023 to
@@ -63,6 +64,7 @@ pub struct Gates {
     pub minerals: bool,
     pub labs: bool,
     pub factory: bool,
+    pub power: bool,
 }
 
 impl Gates {
@@ -76,6 +78,7 @@ impl Gates {
             minerals: cfg.minerals,
             labs: cfg.labs,
             factory: cfg.factory,
+            power: cfg.power,
         }
     }
 
@@ -99,6 +102,16 @@ impl Gates {
         }
     }
 
+    /// These gates in a room that wants a power spawn or not (`wants`,
+    /// `economy::power::Powers::wants_power`): the power spawn's gate stays on only while the
+    /// room wants one (ADR-049, the user's choice: build the power spawn once it has work).
+    pub const fn with_power(self, wants: bool) -> Self {
+        Self {
+            power: self.power && wants,
+            ..self
+        }
+    }
+
     /// Whether the structures of `gate` are built.
     pub const fn on(&self, gate: Gate) -> bool {
         match gate {
@@ -111,6 +124,7 @@ impl Gates {
             Gate::Minerals => self.minerals,
             Gate::Labs => self.labs,
             Gate::Factory => self.factory,
+            Gate::Power => self.power,
         }
     }
 
@@ -1043,6 +1057,7 @@ mod tests {
                 minerals: true,
                 labs: true,
                 factory: true,
+                power: true,
             },
         ] {
             a.gates = gates;
@@ -1249,8 +1264,9 @@ mod tests {
         earliest_level(kind, 0).expect("allowed at some level")
     }
 
-    /// Gates from eight bits: storage, towers, ramparts, late, observer, minerals, labs, factory.
-    fn gates(bits: u8) -> Gates {
+    /// Gates from nine bits: storage, towers, ramparts, late, observer, minerals, labs, factory,
+    /// power.
+    fn gates(bits: u16) -> Gates {
         Gates {
             storage: bits & 1 != 0,
             towers: bits & 2 != 0,
@@ -1260,11 +1276,12 @@ mod tests {
             minerals: bits & 32 != 0,
             labs: bits & 64 != 0,
             factory: bits & 128 != 0,
+            power: bits & 256 != 0,
         }
     }
 
     /// Every gate on.
-    const ALL_ON: u8 = 0b1111_1111;
+    const ALL_ON: u16 = 0b1_1111_1111;
 
     /// The bit of `kind` in [`Ask::full`].
     fn full_bit(kind: StructureType) -> u32 {
@@ -1371,7 +1388,7 @@ mod tests {
     }
 
     /// C14: the economy's containers and links (the mining tiles', the controller's and the
-    /// sources') never come out of [`next`], under any of the 256 gate combinations at any level;
+    /// sources') never come out of [`next`], under any of the 512 gate combinations at any level;
     /// the hub link only with the storage gate on, the mineral container only with the minerals
     /// gate on (P9.1, ADR-044), each from its level.
     ///
@@ -1468,14 +1485,15 @@ mod tests {
         }
     }
 
-    /// C14: under the MMO profile's gates no storage or late structure (power spawn, nuker) is
-    /// due at any level, so none is counted or offered; the tower, the rampart, the wall, the
-    /// observer, the mineral structures (terminal, extractor and mineral container), and in a room
-    /// that wants them the labs and the factory are due from the first level that allows each
+    /// C14: under the MMO profile's gates no storage or late structure (the nuker) is due at any
+    /// level, so none is counted or offered; the tower, the rampart, the wall, the observer, the
+    /// mineral structures (terminal, extractor and mineral container), and in a room that wants
+    /// them the labs, the factory and the power spawn are due from the first level that allows each
     /// (P7.2 turned the towers' gate on, P7.3 the ramparts' and with it the walls', ADR-026,
     /// ADR-032, P8.1 the observer's, ADR-039, P9.1 the minerals', ADR-044, P9.2 the labs',
-    /// ADR-045, through [`Gates::with_labs`], and P9.3 the factory's, ADR-046, through
-    /// [`Gates::with_factory`]; the mineral container from the extractor's level), and the
+    /// ADR-045, through [`Gates::with_labs`], P9.3 the factory's, ADR-046, through
+    /// [`Gates::with_factory`], and P9.6 the power spawn's, ADR-049, through
+    /// [`Gates::with_power`]; the mineral container from the extractor's level), and the
     /// one of them first in the planner's kind order is offered; with every gate on, each is due
     /// at the top level.
     ///
@@ -1523,12 +1541,14 @@ mod tests {
             let mut a = ask(&l, &t, level);
             a.gates = Gates::from_config(&PLANNER_MMO)
                 .with_labs(wants)
-                .with_factory(wants);
+                .with_factory(wants)
+                .with_power(wants);
             let (n, c) = next(&a, &g, &mut s);
             let extractor = first(StructureType::Extractor);
             let wanted = |k: StructureType| if wants { first(k) } else { u8::MAX };
             let lab = wanted(StructureType::Lab);
             let factory = wanted(StructureType::Factory);
+            let power = wanted(StructureType::PowerSpawn);
             let due: Vec<StructureType> = [
                 (StructureType::Tower, first(StructureType::Tower)),
                 (StructureType::Rampart, first(StructureType::Rampart)),
@@ -1539,6 +1559,7 @@ mod tests {
                 (StructureType::Container, extractor),
                 (StructureType::Lab, lab),
                 (StructureType::Factory, factory),
+                (StructureType::PowerSpawn, power),
             ]
             .into_iter()
             .filter(|&(_, from)| level >= from)
@@ -1547,7 +1568,7 @@ mod tests {
             assert_eq!(
                 c.due as usize,
                 due.len(),
-                "level {level}, labs and factory {wants}: {c:?}"
+                "level {level}, labs, factory and power spawn {wants}: {c:?}"
             );
             match due.iter().copied().min_by_key(|&k| kind_rank(k)) {
                 Some(want) => assert!(

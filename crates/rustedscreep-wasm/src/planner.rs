@@ -206,7 +206,7 @@ impl PlannerGlue {
         let _ = write!(
             text,
             " (replace {}, storage {}, towers {}, ramparts {}, late {}, observer {}, minerals {}, \
-             labs {}, factory {}, max sites {});",
+             labs {}, factory {}, power {}, max sites {});",
             cfg.replace,
             cfg.storage,
             cfg.towers,
@@ -216,6 +216,7 @@ impl PlannerGlue {
             cfg.minerals,
             cfg.labs,
             cfg.factory,
+            cfg.power,
             cfg.max_sites
         );
         match self.core.load_state() {

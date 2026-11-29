@@ -105,10 +105,10 @@ use rustedscreep_core::snapshot::{
     BALANCED_RESOURCES, BalancedStock, BodyPartRead, BodyRead, Combat, Controller, ControllerState,
     CreepRow, CreepStore, FACTORY_RESOURCES, FactoryState, FactoryStock, FactoryTerminal,
     IntelRead, LabState, LabTerminal, MineralContainer, MineralRead, MineralSite, MineralTerminal,
-    ObjectKey, ObjectKind, ObjectRow, ObjectStatic, RemoteRead, Reservation, RoomEnergy,
-    RoomStatus, SafeModeState, SignRead, SignSeen, SkipCounts, SkipLog, SkipReason, SkipReport,
-    Snapshot, StructureHandle, StructureStatic, TerminalRead, TickContext, factory_resource,
-    known_structure_type, lab_resource, parse_room_name, position_from_packed,
+    ObjectKey, ObjectKind, ObjectRow, ObjectStatic, PowerSpawnState, PowerTerminal, RemoteRead,
+    Reservation, RoomEnergy, RoomStatus, SafeModeState, SignRead, SignSeen, SkipCounts, SkipLog,
+    SkipReason, SkipReport, Snapshot, StructureHandle, StructureStatic, TerminalRead, TickContext,
+    factory_resource, known_structure_type, lab_resource, parse_room_name, position_from_packed,
 };
 use rustedscreep_core::spawning::{CreepName, Identity, Role};
 use screeps::{
@@ -303,6 +303,9 @@ pub struct JsWorld {
     /// The owned rooms whose terminal's energy alone the next snapshot reads for a send's fee,
     /// sorted (P9.4, `Terminals::reads`).
     terminal_energy_rooms: Vec<RoomName>,
+    /// The owned rooms whose terminal and power spawn the next snapshot reads, sorted (P9.6,
+    /// ADR-049, `Powers::reads`).
+    power_rooms: Vec<RoomName>,
 }
 
 impl JsWorld {
@@ -370,6 +373,15 @@ impl JsWorld {
         self.terminal_energy_rooms
             .sort_unstable_by_key(|n| n.packed_repr());
         self.terminal_energy_rooms.dedup();
+    }
+
+    /// Sets the owned rooms whose terminal and power spawn the next snapshot reads (P9.6,
+    /// ADR-049, `Powers::reads`).
+    pub fn set_power_reads(&mut self, rooms: &[RoomName]) {
+        self.power_rooms.clear();
+        self.power_rooms.extend_from_slice(rooms);
+        self.power_rooms.sort_unstable_by_key(|n| n.packed_repr());
+        self.power_rooms.dedup();
     }
 
     fn clear(&mut self) {
@@ -722,6 +734,10 @@ fn push_room(
         if listed(&js.factory_rooms, name) {
             snapshot.factory.push(name);
         }
+        // P9.6: likewise for a room the power module asked for.
+        if listed(&js.power_rooms, name) {
+            snapshot.power.push(name);
+        }
         if upkeep_tick {
             push_roads(snapshot, js, room.unchecked_ref::<Findable>());
             push_walls(snapshot, js, room.unchecked_ref::<Findable>());
@@ -1049,6 +1065,25 @@ fn read_balance(
     }
     let cooldown = structure.unchecked_ref::<StructureTerminal>().cooldown();
     (stock, cooldown)
+}
+
+/// An own power spawn in a room read for its power (P9.6, ADR-049): its `store`, then
+/// `getUsedCapacity` for energy and for power (V459, V464: a missing value reads 0): 3 calls.
+fn read_power_spawn(
+    snapshot: &mut Snapshot,
+    structure: &Structure,
+    handle: StructureHandle,
+    at: Position,
+) {
+    let store = structure.unchecked_ref::<Stored>().store_of();
+    let energy = store.get_used_capacity(Some(ResourceType::Energy));
+    let power = store.get_used_capacity(Some(ResourceType::Power));
+    snapshot.power.set_spawn(PowerSpawnState {
+        handle,
+        at,
+        energy,
+        power,
+    });
 }
 
 /// An own lab in a room read for its labs (P9.2, ADR-045): `mineralType` as a plain value (V413;
@@ -1519,9 +1554,16 @@ fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool)
                     // carries nothing but its room's mineral. P9.2: a lab hauler's too, and the
                     // type when it holds some (the first key of its store other than energy; it
                     // takes one type at a time). P9.3: a factory hauler's likewise.
+                    // P9.6: a power hauler's too; it carries nothing but power, so its type is
+                    // never read.
                     let hauls = matches!(
                         role,
-                        Some(Role::MineralHauler | Role::LabHauler | Role::FactoryHauler)
+                        Some(
+                            Role::MineralHauler
+                                | Role::LabHauler
+                                | Role::FactoryHauler
+                                | Role::PowerHauler
+                        )
                     );
                     let other = if hauls {
                         store.get_used_capacity(None).saturating_sub(held)
@@ -1709,7 +1751,10 @@ fn push_structure(
             // ([`read_factory`]); in a room with a bank read, the terminal's energy alone.
             // P9.4: in a room read for balancing, the terminal's cooldown, free room, energy and
             // base minerals ([`read_balance`]); in a room read for a send's fee, its energy alone.
-            // Only these four kinds look up their room's mineral, lab and factory reads.
+            // P9.6: in a room read for its power, the terminal's power and free room (1 call
+            // past the store and free room other reads share), and the power spawn
+            // ([`read_power_spawn`]).
+            // Only these five kinds look up their room's mineral, lab, factory and power reads.
             let lab_kinds = matches!(
                 kind,
                 Some(
@@ -1717,6 +1762,7 @@ fn push_structure(
                         | StructureType::Terminal
                         | StructureType::Lab
                         | StructureType::Factory
+                        | StructureType::PowerSpawn
                 )
             );
             let at = lab_kinds
@@ -1729,6 +1775,7 @@ fn push_structure(
             let balanced = at.is_some_and(|at| listed(&js.terminal_rooms, at.room_name()));
             let fee_read =
                 !balanced && at.is_some_and(|at| listed(&js.terminal_energy_rooms, at.room_name()));
+            let power = at.is_some_and(|at| snapshot.power.wants(at.room_name()));
             if kind == Some(StructureType::Extractor)
                 && let (Some(at), Some(site)) = (at, site)
                 && site.at == at
@@ -1737,12 +1784,12 @@ fn push_structure(
                 snapshot.minerals.set_extractor(at, handle, cooldown);
             }
             if kind == Some(StructureType::Terminal)
-                && (site.is_some() || labs || factory || banked || balanced || fee_read)
+                && (site.is_some() || labs || factory || banked || balanced || fee_read || power)
                 && let Some(at) = at
             {
                 let store = structure.unchecked_ref::<Stored>().store_of();
                 // A bank read alone needs only the energy (the hot-path review, 2026-11-26).
-                let free = if site.is_some() || labs || factory || balanced {
+                let free = if site.is_some() || labs || factory || balanced || power {
                     u32::try_from(store.get_free_capacity(None)).unwrap_or(0)
                 } else {
                     0
@@ -1753,6 +1800,14 @@ fn push_structure(
                         handle,
                         at,
                         stock,
+                        free,
+                    });
+                }
+                if power {
+                    snapshot.power.set_terminal(PowerTerminal {
+                        handle,
+                        at,
+                        power: store.get_used_capacity(Some(ResourceType::Power)),
                         free,
                     });
                 }
@@ -1815,6 +1870,12 @@ fn push_structure(
                 && let Some(at) = at
             {
                 read_lab(snapshot, &structure, handle, row, at);
+            }
+            if kind == Some(StructureType::PowerSpawn)
+                && power
+                && let Some(at) = at
+            {
+                read_power_spawn(snapshot, &structure, handle, at);
             }
             let structures = &snapshot.structures;
             if kind == Some(StructureType::Link) {

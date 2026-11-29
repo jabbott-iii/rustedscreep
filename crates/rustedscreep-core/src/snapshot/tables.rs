@@ -1867,6 +1867,113 @@ impl FactorySites {
     }
 }
 
+/// An owned room's own power spawn, as a power read gives it (P9.6, ADR-049).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerSpawnState {
+    pub handle: StructureHandle,
+    pub at: Position,
+    /// Its energy (`store.getUsedCapacity("energy")`; at most `POWER_SPAWN_ENERGY_CAPACITY`,
+    /// V459). Unit: energy.
+    pub energy: u32,
+    /// Its power (`store.getUsedCapacity("power")`; at most `POWER_SPAWN_POWER_CAPACITY`).
+    /// Unit: units.
+    pub power: u32,
+}
+
+/// An owned room's own terminal, as a power read gives it (P9.6, ADR-049).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerTerminal {
+    pub handle: StructureHandle,
+    pub at: Position,
+    /// Its power (`store.getUsedCapacity("power")`). Unit: units.
+    pub power: u32,
+    /// Its free room for anything (`store.getFreeCapacity()`; one pool, V401). Unit: units.
+    pub free: u32,
+}
+
+/// One owned room's power read (P9.6, ADR-049): its own terminal and its own power spawn. The
+/// snapshot reads it only in the rooms the power module asks for, and the two structures only
+/// while the room's row exists, since own structures come after the rooms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerRead {
+    pub room: RoomName,
+    pub terminal: Option<PowerTerminal>,
+    pub spawn: Option<PowerSpawnState>,
+}
+
+/// The owned rooms' power reads this tick (P9.6), one row a read room in the order the rooms were
+/// read.
+#[derive(Default)]
+pub struct PowerSites {
+    rows: Vec<PowerRead>,
+}
+
+impl PowerSites {
+    pub(super) fn begin(&mut self) {
+        self.rows.clear();
+    }
+
+    /// Adds `room`'s read, with no terminal and no power spawn yet ([`Self::set_terminal`],
+    /// [`Self::set_spawn`]). A second read of the same room is ignored.
+    pub fn push(&mut self, room: RoomName) {
+        if self.get(room).is_none() {
+            self.rows.push(PowerRead {
+                room,
+                terminal: None,
+                spawn: None,
+            });
+        }
+    }
+
+    /// Whether `room` has a read row this tick (its structures are read for it).
+    pub fn wants(&self, room: RoomName) -> bool {
+        self.get(room).is_some()
+    }
+
+    /// Records the own terminal of `terminal.at`'s room, if that room has a row. Returns whether
+    /// it was taken.
+    pub fn set_terminal(&mut self, terminal: PowerTerminal) -> bool {
+        let room = terminal.at.room_name();
+        match self.rows.iter_mut().find(|r| r.room == room) {
+            Some(r) => {
+                r.terminal = Some(terminal);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Records the own power spawn of `spawn.at`'s room, if that room has a row. Returns whether
+    /// it was taken.
+    pub fn set_spawn(&mut self, spawn: PowerSpawnState) -> bool {
+        let room = spawn.at.room_name();
+        match self.rows.iter_mut().find(|r| r.room == room) {
+            Some(r) => {
+                r.spawn = Some(spawn);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `room`'s read this tick, if it was read.
+    pub fn get(&self, room: RoomName) -> Option<&PowerRead> {
+        self.rows.iter().find(|r| r.room == room)
+    }
+
+    pub fn rows(&self) -> &[PowerRead] {
+        &self.rows
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
 /// The resources terminal balancing moves (P9.4, ADR-047, the user's choice: the base minerals):
 /// the 7 minerals a room's mineral can be (`MINERAL_DENSITY`'s types; each has no
 /// `REACTIONS` entry of its own, so `ResourceType::reaction_components` is `None`), the first 7 of

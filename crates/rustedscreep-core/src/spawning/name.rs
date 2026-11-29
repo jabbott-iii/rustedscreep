@@ -83,11 +83,15 @@ pub enum Role {
     /// a batch's mineral and energy from the terminal and takes the bars and leftovers back. At
     /// most one a room.
     FactoryHauler,
+    /// A power hauler (P9.6, ADR-049): CARRY and MOVE parts; it carries power from its room's
+    /// terminal to the power spawn whenever the power spawn has room for a whole load. At most
+    /// one a room.
+    PowerHauler,
 }
 
 impl Role {
     /// Every role, in a fixed order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Worker,
         Self::Miner,
         Self::Hauler,
@@ -105,6 +109,7 @@ impl Role {
         Self::MineralHauler,
         Self::LabHauler,
         Self::FactoryHauler,
+        Self::PowerHauler,
     ];
 
     /// The first byte of the role's creep names. Never change or reuse one (see the module docs).
@@ -127,6 +132,7 @@ impl Role {
             Self::MineralHauler => b't',
             Self::LabHauler => b'l',
             Self::FactoryHauler => b'f',
+            Self::PowerHauler => b'o',
         }
     }
 
@@ -166,6 +172,7 @@ impl Role {
             Self::MineralHauler => "mineral hauler",
             Self::LabHauler => "lab hauler",
             Self::FactoryHauler => "factory hauler",
+            Self::PowerHauler => "power hauler",
         }
     }
 
@@ -558,7 +565,7 @@ mod tests {
             Role::ALL.map(Role::code),
             [
                 b'w', b'm', b'h', b'u', b's', b'r', b'n', b'c', b'g', b'd', b'p', b'x', b'k', b'e',
-                b't', b'l', b'f'
+                b't', b'l', b'f', b'o'
             ],
             "never change or reuse a code"
         );

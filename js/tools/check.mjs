@@ -100,6 +100,7 @@ const ROWS = [
   ['29 Factory (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'factory-sim.mjs')], true],
   ['30 Terminal balancing (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'terminal-sim.mjs')], true],
   ['31 Market (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'market-sim.mjs')], true],
+  ['32 Power (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'power-sim.mjs')], true],
 ];
 
 function main() {

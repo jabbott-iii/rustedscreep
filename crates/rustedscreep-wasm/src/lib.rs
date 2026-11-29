@@ -48,6 +48,7 @@ mod movement;
 mod opening;
 mod persist;
 mod planner;
+mod power;
 mod profiler;
 mod remote;
 mod route;
@@ -100,6 +101,9 @@ struct State {
     /// Terminal balancing (P9.4, ADR-047): the base minerals sent between the rooms' terminals.
     terminals: terminals::TerminalsGlue,
     market: market::Market,
+    /// Power processing (P9.6, ADR-049): each room's power spawn, its calls, its spare energy from
+    /// the haulers, and its power hauler.
+    power: power::PowerGlue,
     /// Defense (P7): the threat assessment of hostile creeps in owned rooms (P7.1), the towers
     /// (P7.2), the safe-mode triggers (P7.4), the defenders (P7.5) and the remote defenders (P7.6).
     defense: defense::DefenseGlue,
@@ -164,6 +168,7 @@ pub fn game_loop() {
                     factory,
                     terminals,
                     market,
+                    power,
                     defense,
                     persist,
                     consts,
@@ -198,6 +203,7 @@ pub fn game_loop() {
                 minerals.begin(snapshot, &cfg.minerals);
                 labs.begin(snapshot, &cfg.labs);
                 factory.begin(snapshot);
+                power.begin(snapshot);
                 terminals.begin(snapshot, &cfg.terminals);
                 sign.begin(snapshot, &cfg.sign);
                 scout.begin(snapshot, &cfg.scout);
@@ -337,6 +343,21 @@ pub fn game_loop() {
                     let banks = terminals.banks(hauling, factory.banks(), standard, &cfg.terminals);
                     opening.set_banks(banks);
                 }
+                // Critical: power processing's jobs and the power hauler's request (P9.6, ADR-049;
+                // the request and the overflow only while the Standard tier runs), before the spawn
+                // plan, its upkeep for the upgraders' budget, before the upgrading job, and the
+                // power spawns that take the spare energy, before the hauling job.
+                {
+                    let (_, upgrading) = opening.haul_parts();
+                    power.plan(
+                        &mut tick,
+                        snapshot,
+                        spawn.spawner_mut(),
+                        upgrading,
+                        &cfg.power,
+                    );
+                }
+                opening.set_overflows(power.overflows());
                 // Critical: the static miners (P3.1), the haulers (P3.3), the upgraders' plan
                 // (P3.4), the opening's workers and their spawn requests (P2.4), then the spawn
                 // plan, after the Critical jobs that request creeps (P2.3).
@@ -418,6 +439,15 @@ pub fn game_loop() {
                     &cfg.factory,
                     &cfg.movement,
                 );
+                // Standard: the power spawns' calls and the power hauler's work (P9.6).
+                power.work(
+                    &mut tick,
+                    snapshot,
+                    &mut movement.core,
+                    &mut act.buffer,
+                    &cfg.power,
+                    &cfg.movement,
+                );
                 // Standard: terminal balancing's plan and the waiting fees (P9.4).
                 terminals.work(&mut tick, &act.buffer, &cfg.terminals);
                 // Standard: the claimer's walk and claim (P8.3).
@@ -449,6 +479,8 @@ pub fn game_loop() {
                 opening.set_lab_rooms(labs.wants_labs());
                 // P9.3 (ADR-046): the plan's factory only in the rooms that want one.
                 opening.set_factory_rooms(factory.wants_factory());
+                // P9.6 (ADR-049): the plan's power spawn only in the rooms that want one.
+                opening.set_power_rooms(power.wants_power());
                 opening.place(
                     &mut tick,
                     snapshot,
@@ -529,10 +561,13 @@ pub fn game_loop() {
                 factory.set_reads(js, &cfg.factory);
                 // P9.4: the terminals the next snapshot reads for balancing, or for a fee.
                 terminals.set_reads(js, &cfg.terminals);
+                // P9.6: the rooms the next snapshot reads for their power.
+                power.set_reads(js, opening.hauling(), &cfg.power);
                 opening.log_events();
                 minerals.log_events();
                 labs.log_events();
                 factory.log_events(&cfg.factory);
+                power.log_events();
                 remote.log_events(snapshot, js);
                 sign.log_events(&cfg.sign);
                 scout.log_events(&cfg.scout);
@@ -618,6 +653,15 @@ pub fn game_loop() {
                     sched,
                     &cfg.scheduler,
                     &cfg.terminals,
+                );
+                // The power spawns' calls (P9.6, ADR-049).
+                power.issue(
+                    snapshot,
+                    js,
+                    act.log_mut(),
+                    sched,
+                    &cfg.scheduler,
+                    &cfg.power,
                 );
                 market.issue(snapshot.tick.time, act.log_mut(), sched, &cfg.scheduler);
                 act::issue(act, snapshot, js, sched, &cfg.scheduler);
@@ -880,6 +924,21 @@ pub fn terminals_summary() -> String {
             Err(_) => String::from("rustedscreep terminals: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep terminals: state unavailable"))
+}
+
+/// Exported to JS as `powerSummary`, for the `rustedscreep.power()` console command: one line
+/// with the settings and the account's power level, then each room's power spawn state, its last
+/// read, its hauler and its counters (P9.6, ADR-049).
+#[wasm_bindgen(js_name = "powerSummary")]
+pub fn power_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state
+                .power
+                .summary(&state.snapshot, &state.config.get().power),
+            Err(_) => String::from("rustedscreep power: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep power: state unavailable"))
 }
 
 /// The Optional market job's counters for the `rustedscreep.market()` console command.

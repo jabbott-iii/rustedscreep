@@ -549,6 +549,23 @@ impl OpeningGlue {
         self.hauling.set_banks(banks);
     }
 
+    /// Sets the power spawns the haulers deliver the energy the controller container has no room
+    /// for this tick (P9.6, ADR-049, `Powers::overflows`), before the hauling job.
+    pub fn set_overflows(&mut self, overflows: &[(RoomName, StructureHandle, Position, u32)]) {
+        self.hauling.set_overflows(overflows);
+    }
+
+    /// Sets the rooms whose plan's power spawn the placement places this tick (P9.6, ADR-049,
+    /// `Powers::wants_power`).
+    pub fn set_power_rooms(&mut self, rooms: &[RoomName]) {
+        self.placement.set_power_rooms(rooms);
+    }
+
+    /// This tick's hauling (P9.6: the power glue reads which power spawns a hauler filled).
+    pub fn hauling(&self) -> &Hauling {
+        &self.hauling
+    }
+
     /// The placement (P4.3's console summary reads its census and totals).
     pub fn placement(&self) -> &Placement {
         &self.placement

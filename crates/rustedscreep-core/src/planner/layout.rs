@@ -63,7 +63,7 @@ pub enum Gate {
     Towers,
     /// Ramparts and walls.
     Ramparts,
-    /// The power spawn and the nuker.
+    /// The nuker.
     Late,
     /// The observer (P8.1, ADR-039: split from [`Gate::Late`], since the atlas uses it).
     Observer,
@@ -76,10 +76,13 @@ pub enum Gate {
     /// The factory (P9.3, ADR-046: split from [`Gate::Late`], since the factory module uses it;
     /// placed only in a room that wants it, `economy::factory::Factories::wants_factory`).
     Factory,
+    /// The power spawn (P9.6, ADR-049: split from [`Gate::Late`], since power processing uses it;
+    /// placed only in a room that wants it, `economy::power::Powers::wants_power`).
+    Power,
 }
 
 /// How many [`Gate`]s there are.
-pub const GATES: usize = 9;
+pub const GATES: usize = 10;
 
 impl Gate {
     /// Every gate, in index order.
@@ -93,6 +96,7 @@ impl Gate {
         Self::Minerals,
         Self::Labs,
         Self::Factory,
+        Self::Power,
     ];
 
     /// The gate of the plan's `kind` on `tile` (a container or a link is the economy's but for the
@@ -111,6 +115,7 @@ impl Gate {
             StructureType::Terminal | StructureType::Extractor => Self::Minerals,
             StructureType::Lab => Self::Labs,
             StructureType::Factory => Self::Factory,
+            StructureType::PowerSpawn => Self::Power,
             _ => Self::Late,
         }
     }

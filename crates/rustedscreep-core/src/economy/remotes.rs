@@ -2075,7 +2075,8 @@ impl Remotes {
             | Role::MineralMiner
             | Role::MineralHauler
             | Role::LabHauler
-            | Role::FactoryHauler => {}
+            | Role::FactoryHauler
+            | Role::PowerHauler => {}
         }
         Ok(())
     }

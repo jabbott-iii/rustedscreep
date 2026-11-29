@@ -30,10 +30,11 @@ pub use tables::{
     FactoryRead, FactorySites, FactoryState, FactoryStock, FactoryTerminal, INTEL_SOURCES,
     IntelRead, LAB_RESOURCES, LabRead, LabSites, LabState, LabTerminal, Links, MineralContainer,
     MineralRead, MineralSite, MineralSites, MineralTerminal, ObjectClass, ObjectHandle, ObjectKind,
-    ObjectRow, ObjectStatic, RemoteRead, Reservation, RoomEnergy, RoomObjects, RoomStatus, Rooms,
-    SIGN_TOWERS, SafeModeState, SignRead, SignSeen, Spawns, StructureClass, StructureHandle,
-    StructureStatic, Structures, TerminalRead, TerminalSites, Towers, balanced_resource,
-    factory_resource, known_structure_type, lab_resource, position_from_packed,
+    ObjectRow, ObjectStatic, PowerRead, PowerSites, PowerSpawnState, PowerTerminal, RemoteRead,
+    Reservation, RoomEnergy, RoomObjects, RoomStatus, Rooms, SIGN_TOWERS, SafeModeState, SignRead,
+    SignSeen, Spawns, StructureClass, StructureHandle, StructureStatic, Structures, TerminalRead,
+    TerminalSites, Towers, balanced_resource, factory_resource, known_structure_type, lab_resource,
+    position_from_packed,
 };
 pub use tick::TickContext;
 
@@ -199,6 +200,8 @@ pub struct Snapshot {
     pub factory: FactorySites,
     /// The owned rooms' terminal-balancing reads (P9.4, ADR-047).
     pub terminals: TerminalSites,
+    /// The owned rooms' power reads (P9.6, ADR-049).
+    pub power: PowerSites,
     pub skipped: SkipCounts,
 }
 
@@ -217,6 +220,7 @@ impl Snapshot {
         self.labs.begin();
         self.factory.begin();
         self.terminals.begin();
+        self.power.begin();
         self.skipped = SkipCounts::default();
     }
 
