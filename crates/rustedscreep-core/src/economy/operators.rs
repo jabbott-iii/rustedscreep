@@ -19,7 +19,10 @@
 //!   that applies:
 //!   1. *Renew* once its `ticksToLive` is at most its walk to the power spawn plus
 //!      `power_creeps.renew_ticks`: it walks next to the power spawn and calls `renew`, which resets
-//!      its life to `POWER_CREEP_LIFE_TIME` (V471).
+//!      its life to `POWER_CREEP_LIFE_TIME` (V471). The Critical job takes this step first
+//!      ([`Operators::renew_operator`], ADR-050 amendment 1), so a critical bucket that stops the
+//!      Standard tier does not let the operator die, which would cost 8 real hours before it could
+//!      spawn again. On such a tick the Standard step only adds PWR_GENERATE_OPS.
 //!   2. *Enable* its room's controller once, at range 1 (`enableRoom`, V474): no power works in a
 //!      room before (V475).
 //!   3. *A tower cast* while the towers fight a dangerous hostile they need more than a tick to
@@ -277,6 +280,9 @@ pub struct Operator {
     /// The towers it cast on in this global, each with the tick its effect ends.
     towers: [Option<(StructureHandle, u32)>; TOWERS_TRACKED],
     seen: u32,
+    /// The last tick its renew step ran (a walk or a `renew`), so the Standard job leaves it to the
+    /// Critical one on that tick.
+    renew_tick: Option<u32>,
 }
 
 impl Operator {
@@ -444,6 +450,7 @@ impl Operators {
                             stats: OperatorStats::default(),
                             towers: [None; TOWERS_TRACKED],
                             seen: now,
+                            renew_tick: None,
                         },
                     );
                     // A created operator has shown: another may be created.
@@ -769,12 +776,134 @@ impl Operators {
                     mcfg,
                     commit,
                     cast: false,
+                    tier: Tier::Standard,
                 };
                 self.world_step(i, w, firing, cfg, &mut step)
             }
         };
         self.set_task(i, task);
         Ok(())
+    }
+
+    /// One operator's renew step (the Critical `operators renew` job, ADR-050: the user's choice,
+    /// so an operator outlives a critical bucket that stops the Standard tier; an operator that
+    /// dies cannot spawn again for 8 real hours, V471). Only an operator in the world whose renew
+    /// is due ([`Operators::renew_units`]) walks or renews; the Standard job's step then leaves the
+    /// renew to it on this tick and casts PWR_GENERATE_OPS alone.
+    #[allow(clippy::too_many_arguments)]
+    pub fn renew_operator(
+        &mut self,
+        unit: u32,
+        snap: &Snapshot,
+        movement: &mut Movement,
+        buffer: &mut IntentBuffer,
+        cfg: &PowerCreepsConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<(), Fault> {
+        let i = usize::try_from(unit).map_err(|_| Fault::new("unit out of range", unit))?;
+        let op = self
+            .operators
+            .get(i)
+            .copied()
+            .ok_or(Fault::new("no operator for the unit", unit))?;
+        let Some(w) = op.world else {
+            return Ok(());
+        };
+        if !cfg.enabled {
+            return Ok(());
+        }
+        let mut step = Step {
+            now: self.time,
+            snap,
+            movement,
+            buffer,
+            mcfg,
+            commit,
+            cast: false,
+            tier: Tier::Critical,
+        };
+        if self.renew_step(i, w, cfg, &mut step) {
+            self.set_task(i, Task::Renewing);
+        }
+        Ok(())
+    }
+
+    /// One unit per operator for the Critical `operators renew` job on a tick one in the world is
+    /// due to renew, else none (the job does not run).
+    pub fn renew_units(&self, cfg: &PowerCreepsConfig) -> u32 {
+        if !self.read_now || !cfg.enabled {
+            return 0;
+        }
+        if self
+            .operators
+            .iter()
+            .any(|o| self.renew_due(o, cfg).is_some())
+        {
+            u32::try_from(self.operators.len()).unwrap_or(u32::MAX)
+        } else {
+            0
+        }
+    }
+
+    /// The power spawn an operator in the world renews at, with its range and the operator's
+    /// ticks left, once its `ticksToLive` is at most its walk there plus `power_creeps.renew_ticks`
+    /// (module docs). Power creeps have no fatigue (V482), so the walk is one tick a tile.
+    fn renew_due(
+        &self,
+        op: &Operator,
+        cfg: &PowerCreepsConfig,
+    ) -> Option<(StructureHandle, Position, u32, u32)> {
+        let w = op.world?;
+        let death = op.death?;
+        let room = w.pos.room_name();
+        let (spawn, at) = self.sites.iter().find(|s| s.room == room)?.power_spawn?;
+        let range = if at.room_name() == room {
+            u32::from(Tile::of(w.pos).range(Tile::of(at)))
+        } else {
+            u32::MAX
+        };
+        let left = death.saturating_sub(self.time);
+        (left <= range.saturating_add(cfg.renew_ticks)).then_some((spawn, at, range, left))
+    }
+
+    /// The renew step of operator `i` (in the world as `w`), at most once a tick: true when it
+    /// walks to its power spawn or renews this tick, or already did in this tick's other job.
+    fn renew_step(
+        &mut self,
+        i: usize,
+        w: OperatorWorld,
+        cfg: &PowerCreepsConfig,
+        step: &mut Step<'_, '_>,
+    ) -> bool {
+        let now = step.now;
+        let Some(op) = self.operators.get(i).copied() else {
+            return false;
+        };
+        if op.renew_tick == Some(now) {
+            return true;
+        }
+        let Some((spawn, at, range, left)) = self.renew_due(&op, cfg) else {
+            return false;
+        };
+        if range <= u32::from(NEAR) {
+            if step.push(w.creep, CreepIntent::Renew { target: spawn }) {
+                self.events.push(OperatorEvent::Renew {
+                    operator: op.row,
+                    ticks_left: left,
+                });
+                if let Some(o) = self.operators.get_mut(i) {
+                    o.death = None;
+                    o.stats.renews = o.stats.renews.saturating_add(1);
+                }
+            }
+        } else {
+            step.go(w.creep, at, NEAR);
+        }
+        if let Some(o) = self.operators.get_mut(i) {
+            o.renew_tick = Some(now);
+        }
+        true
     }
 
     fn set_task(&mut self, i: usize, task: Task) {
@@ -860,27 +989,10 @@ impl Operators {
         // PWR_GENERATE_OPS goes out on any tick no other cast takes (module docs).
         let gen_yield = ops_yield(op.level_of(PowerType::GenerateOps));
         let gen_ready = op.ready(PowerType::GenerateOps, now) && gen_yield > 0;
-        // 1. Renew.
-        if let (Some(death), Some((spawn, at))) = (op.death, site.power_spawn) {
-            let left = death.saturating_sub(now);
-            if left <= dist(at).saturating_add(cfg.renew_ticks) {
-                if dist(at) <= u32::from(NEAR) {
-                    if step.push(w.creep, CreepIntent::Renew { target: spawn }) {
-                        self.events.push(OperatorEvent::Renew {
-                            operator: op.row,
-                            ticks_left: left,
-                        });
-                        if let Some(o) = self.operators.get_mut(i) {
-                            o.death = None;
-                            o.stats.renews = o.stats.renews.saturating_add(1);
-                        }
-                    }
-                } else {
-                    step.go(w.creep, at, NEAR);
-                }
-                self.generate(i, w, gen_ready, gen_yield, room, step);
-                return Task::Renewing;
-            }
+        // 1. Renew: the Critical job's step this tick, or here should that job not have reached it.
+        if self.renew_step(i, w, cfg, step) {
+            self.generate(i, w, gen_ready, gen_yield, room, step);
+            return Task::Renewing;
         }
         // 2. Enable the room's power.
         if !self.enabled.contains(&room) {
@@ -1225,6 +1337,8 @@ struct Step<'a, 'b> {
     commit: &'b mut Commit,
     /// A `usePower` went out this tick (one a tick, V475).
     cast: bool,
+    /// The tier of the job taking the step, whose CPU pays for its moves.
+    tier: Tier,
 }
 
 impl Step<'_, '_> {
@@ -1249,7 +1363,7 @@ impl Step<'_, '_> {
             target,
             range,
             priority: MOVE_PRIORITY,
-            tier: Tier::Standard,
+            tier: self.tier,
         };
         let _ = self
             .movement

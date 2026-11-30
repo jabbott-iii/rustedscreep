@@ -393,6 +393,16 @@ pub fn game_loop() {
                 // Optional tier, with the GCL read when due), before the spawn plan.
                 claim.plan(&mut tick, spawn.spawner_mut(), &cfg.claim, &cfg.spawn);
                 spawn.plan(&mut tick, snapshot);
+                // Critical: an operator's walk to its power spawn and its renew, only on a tick one
+                // is due (P9.7, ADR-050: a death waits 8 real hours to spawn again).
+                operators.renew(
+                    &mut tick,
+                    snapshot,
+                    &mut movement.core,
+                    &mut act.buffer,
+                    &cfg.power_creeps,
+                    &cfg.movement,
+                );
                 // Standard: the persistence loads, then the opening's repairing, building and
                 // upgrading, then the haulers' transfers into the controller container (P3.3), then
                 // the upgraders' withdraws and upgrades (P3.4).
@@ -454,8 +464,8 @@ pub fn game_loop() {
                     &cfg.power,
                     &cfg.movement,
                 );
-                // Standard: the operators' spawns, renews, casts and ops trips (P9.7, ADR-050), after
-                // the towers' plan, which says where the towers fight.
+                // Standard: the operators' spawns, casts and ops trips (P9.7, ADR-050), after the
+                // towers' plan, which says where the towers fight.
                 operators.work(
                     &mut tick,
                     snapshot,

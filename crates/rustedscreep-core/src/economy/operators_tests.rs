@@ -11,7 +11,7 @@ use rustedscreep_consts::extra::{
 };
 use rustedscreep_consts::{
     POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_LEVEL_MULTIPLY, POWER_LEVEL_POW, Position,
-    PowerType, ROOM_AREA, ResourceType, RoomCoordinate, RoomName, SPAWN_ENERGY_CAPACITY,
+    PowerType, ROOM_AREA, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, SPAWN_ENERGY_CAPACITY,
     StructureType, TERMINAL_CAPACITY, extension_energy_capacity,
 };
 
@@ -133,6 +133,8 @@ struct World {
     /// much a tick.
     drain: u32,
     refill: u32,
+    /// The Standard and Optional tiers run (false: a critical bucket, only the Critical job).
+    standard: bool,
     snap: Snapshot,
     movement: Movement,
     buffer: IntentBuffer,
@@ -198,6 +200,7 @@ impl World {
             only: None,
             drain: 0,
             refill: 0,
+            standard: true,
             snap: Snapshot::default(),
             movement: Movement::default(),
             buffer: IntentBuffer::default(),
@@ -449,7 +452,38 @@ impl World {
 
     fn work(&mut self) {
         let mut commit = Commit::default();
-        self.module.plan_account(&self.snap, &self.cfg, &mut commit);
+        // The Critical renew job first, as the glue runs it.
+        for u in 0..self.module.renew_units(&self.cfg) {
+            self.module
+                .renew_operator(
+                    u,
+                    &self.snap,
+                    &mut self.movement,
+                    &mut self.buffer,
+                    &self.cfg,
+                    &MOVEMENT_MMO,
+                    &mut commit,
+                )
+                .expect("renew");
+        }
+        if self.standard {
+            self.standard_work(&mut commit);
+        }
+        let caps = ShoveCaps::from_cpu_left([100.0; 3]);
+        self.movement.resolve(
+            &self.snap,
+            &mut self.buffer,
+            &MOVEMENT_MMO,
+            caps,
+            &mut commit,
+        );
+        self.buffer.resolve();
+        self.reads = self.module.reads(&self.cfg).clone();
+    }
+
+    /// The Standard job's steps and the Optional job's account plan.
+    fn standard_work(&mut self, commit: &mut Commit) {
+        self.module.plan_account(&self.snap, &self.cfg, commit);
         // A fight: both towers ordered to attack (the glue's `firing`).
         let firing: Vec<StructureHandle> = if self.fighting {
             match self.only {
@@ -469,20 +503,10 @@ impl World {
                     &mut self.buffer,
                     &self.cfg,
                     &MOVEMENT_MMO,
-                    &mut commit,
+                    commit,
                 )
                 .expect("work");
         }
-        let caps = ShoveCaps::from_cpu_left([100.0; 3]);
-        self.movement.resolve(
-            &self.snap,
-            &mut self.buffer,
-            &MOVEMENT_MMO,
-            caps,
-            &mut commit,
-        );
-        self.buffer.resolve();
-        self.reads = self.module.reads(&self.cfg).clone();
     }
 
     /// The operator at index `i` of `ops`, from this tick's row in `Snapshot::operators.rows()`.
@@ -889,15 +913,46 @@ fn an_operator_renews_in_time_for_many_lives() {
     assert_eq!(w.log.deaths, 0, "it never dies of age");
     assert!(w.log.renews.len() as u32 >= lives - 1, "{:?}", w.log.renews);
     // It turns back once its life is its walk plus the margin, so it renews with the margin left
-    // or more, and no more than a walk across the room besides.
+    // or more, and no more than a walk across the room (`ROOM_SIZE` tiles) besides.
     for &(_, left) in &w.log.renews {
         assert!(left >= w.cfg.renew_ticks, "renewed with {left} ticks left");
         assert!(
-            left <= 50 + w.cfg.renew_ticks,
+            left <= u32::from(ROOM_SIZE) + w.cfg.renew_ticks,
             "renewed with {left} ticks left"
         );
     }
     assert_eq!(w.log.spawns.len(), 1, "one spawn for every life");
+}
+
+#[test]
+fn an_operator_renews_while_only_the_critical_tier_runs() {
+    let mut w = World::with_operator(power_for(2), after(1));
+    // Spawned, its room enabled and a first cast made with every tier running (as above).
+    w.run(65);
+    assert_eq!(w.log.spawns.len(), 1);
+    assert_eq!(w.log.enables.len(), 1);
+    // Then a critical bucket stops the Standard and Optional tiers for several lives (ADR-050:
+    // the renew is Critical, since a death waits 8 real hours to spawn again, V471).
+    w.standard = false;
+    let casts = w.log.casts.len();
+    let lives = 3;
+    w.run(lives * POWER_CREEP_LIFE_TIME);
+    assert_eq!(w.log.deaths, 0, "it never dies of age");
+    assert!(w.log.renews.len() as u32 >= lives, "{:?}", w.log.renews);
+    for &(_, left) in &w.log.renews {
+        assert!(left >= w.cfg.renew_ticks, "renewed with {left} ticks left");
+        assert!(
+            left <= u32::from(ROOM_SIZE) + w.cfg.renew_ticks,
+            "renewed with {left} ticks left"
+        );
+    }
+    // The Critical job only walks and renews: no cast, no trip.
+    assert_eq!(w.log.casts.len(), casts);
+    assert_eq!(w.log.deposits + w.log.withdraws, 0);
+    // With every tier back, the Standard step casts again.
+    w.standard = true;
+    w.run(2 * POWER_INFO_GENERATE_OPS.cooldown);
+    assert!(w.log.casts.len() > casts);
 }
 
 #[test]

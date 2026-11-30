@@ -12,7 +12,8 @@
 // `power_creeps.renew_ticks` RENEW_TICKS. The record loads on the global's second loop, so the first reads run with
 // the profile's values. The harness gives a spawned operator a short life (LIFE ticks instead of
 // POWER_CREEP_LIFE_TIME) so a renew comes within the run, and empties the extensions DRAIN loops after the room is
-// enabled, so an extension cast comes too.
+// enabled, so an extension cast comes too. For the last CRITICAL_FOR loops of that life, until the renew, the bucket
+// is LOW, below the Standard tier's gate, so only the Critical tier runs (ADR-050: the renew is Critical).
 // The power spawn stands only from loop BUILT: before it, no operator can act, so the bot reads `Game.powerCreeps` on
 // its global's first loop only (the module's idle path).
 // The harness plays the engine's part as far as the bot can see it:
@@ -37,7 +38,9 @@
 //   READ_TICKS loops once the overrides load, and `ticksToLive` only 2 loops after a spawn and 1 after a renew;
 // - `enableRoom(controller)` next to it, once, before any `usePower`; `usePower(1)` with no target, a cooldown apart
 //   and only with room in the store; `usePower(6, terminal)` within range 3 once the extensions miss energy;
-//   `renew(powerSpawn)` next to it, with at most its walk plus RENEW_TICKS left;
+//   `renew(powerSpawn)` next to it, with at most its walk plus RENEW_TICKS left, on a loop of the low bucket, with no
+//   `usePower` on those loops (CRITICAL_FOR is longer than GENERATE_OPS's cooldown, so a Standard tier would have
+//   cast) and one within 3 loops after;
 // - the log lines (create, learn, spawn, enable, renew), `Memory.powerCreeps` holding only the game side's entry and
 //   `Memory.creeps` nothing, and `rustedscreep.operators()` at the end;
 // - no fault, error or trap line, no model error, no halt, one global.
@@ -74,6 +77,10 @@ const READ_TICKS = 5;
 const RENEW_TICKS = 5;
 const LIFE = 120;
 const DRAIN = 5;
+// Below SCHEDULER_MMO.standard_bucket_min (2000, crates/rustedscreep-core/src/config.rs), so only the Critical tier
+// runs, for CRITICAL_FOR loops: GENERATE_OPS's cooldown and room for the renew's walk and margin.
+const LOW = 1000;
+const CRITICAL_FOR = C.POWER_INFO[C.PWR_GENERATE_OPS].cooldown + 4 * RENEW_TICKS;
 /** The power spawn stands from this loop: before it nothing can act, so nothing is read but on the first loop. */
 const BUILT = 12;
 const RUN = 260;
@@ -421,11 +428,23 @@ function advance(state, offset) {
   }
 }
 
+/** The first loop of the low bucket: CRITICAL_FOR loops before the first life ends; `null` before the spawn. */
+function lowFrom(state) {
+  const spawn = state.calls.find((c) => c.method === 'spawn');
+  return spawn ? spawn.offset + LIFE - CRITICAL_FOR : null;
+}
+
 export function operatorSim(dir = join(ROOT, 'dist')) {
   const state = makeWorld();
   let finished = false;
   const world = simulate(dir, {
     ticks: RUN,
+    // LOW from lowFrom until the loop after the renew.
+    bucket: (offset) => {
+      const from = lowFrom(state);
+      const renewed = state.calls.some((c) => c.method === 'renew');
+      return from !== null && offset >= from && !renewed ? LOW : 10000;
+    },
     setup: (context, w) => {
       w.segments[CONFIG_SEGMENT] ??= configRecord(CONFIG_LINES);
       state.context = context;
@@ -534,6 +553,13 @@ export function operatorSim(dir = join(ROOT, 'dist')) {
   // The renew: next to the power spawn, with at most its walk plus RENEW_TICKS left.
   const renews = state.calls.filter((c) => c.method === 'renew');
   if (renews.length !== 1 || renews[0].target !== state.powerSpawn.id) problems.push(`renew calls ${JSON.stringify(renews)}`);
+  // Under the low bucket: the renew, and no cast until it; with the Standard tier back, a cast within 3 loops.
+  const from = lowFrom(state) ?? Infinity;
+  const renewAt = renews[0]?.offset ?? -1;
+  if (renewAt < from) problems.push(`the renew at ${renewAt}, before the low bucket from ${from}`);
+  const lowCasts = casts.filter((c) => c.offset >= from && c.offset <= renewAt);
+  if (lowCasts.length) problems.push(`usePower under the low bucket: ${JSON.stringify(lowCasts.slice(0, 3))}`);
+  if (!casts.some((c) => c.offset > renewAt && c.offset <= renewAt + 3)) problems.push(`no usePower within 3 loops after the renew at ${renewAt}`);
   const unexpected = state.calls.filter((c) => !['create', 'upgrade', 'spawn', 'move', 'enableRoom', 'usePower', 'renew'].includes(c.method));
   if (unexpected.length) problems.push(`unexpected calls ${JSON.stringify(unexpected.slice(0, 3))}`);
   // The lines.
@@ -566,7 +592,7 @@ export function operatorSim(dir = join(ROOT, 'dist')) {
   if (problems.length) throw new Error(`operator-sim:\n  ${problems.slice(0, 25).join('\n  ')}${problems.length > 25 ? `\n  ... ${problems.length - 25} more` : ''}`);
   return {
     ticks: world.ticksRun, byMethod, accountLoops: accountLoops.length, created: firstOp, spawned: spawns[0]?.offset,
-    enabled: enables[0]?.offset, renewed: renews[0]?.offset, fills: (state.fills ?? []).map((f) => f.sent), summary,
+    enabled: enables[0]?.offset, renewed: renews[0]?.offset, lowFrom: from, fills: (state.fills ?? []).map((f) => f.sent), summary,
   };
 }
 
@@ -574,7 +600,7 @@ if (isMain(import.meta.url)) {
   try {
     const r = operatorSim(process.argv[2]);
     console.log(`operator-sim ok: ${r.ticks} ticks; ${r.accountLoops} account read loops; created at ${r.created}, spawned at ${r.spawned}, ` +
-      `enabled at ${r.enabled}, renewed at ${r.renewed}; fills ${JSON.stringify(r.fills)}; calls ${JSON.stringify(r.byMethod)} | ${r.summary}`);
+      `enabled at ${r.enabled}, renewed at ${r.renewed} (bucket ${LOW} from ${r.lowFrom}); fills ${JSON.stringify(r.fills)}; calls ${JSON.stringify(r.byMethod)} | ${r.summary}`);
   } catch (e) {
     fail(e.message);
   }

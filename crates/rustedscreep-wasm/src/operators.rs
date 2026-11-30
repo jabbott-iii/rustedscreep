@@ -1,12 +1,16 @@
 //! Power creeps' glue (ROADMAP P9.7, ADR-050, over `rustedscreep_core::economy::Operators`): its
-//! two jobs, the account calls, the reads the next snapshot makes, the log lines, and the
+//! three jobs, the account calls, the reads the next snapshot makes, the log lines, and the
 //! `rustedscreep.operators()` console summary.
 //!
+//! - `operators renew` (Critical, the user's choice): only on a tick a spawned operator's renew is
+//!   due, its walk to the power spawn or its `renew`, so a critical bucket that stops the Standard
+//!   tier does not let it die (a death waits 8 real hours to spawn again, V471).
 //! - `operators` (Standard): one unit per operator of the account: an unspawned one's spawn order,
-//!   a spawned one's step (renew, enable, a tower or extension cast, an ops trip, idle) and its
-//!   PWR_GENERATE_OPS. Its intents go through the intent buffer with the creeps' (`act::issue`);
-//!   the towers' plan this tick says which towers fire on a dangerous hostile they need more than a
-//!   tick to kill, the only ones a tower cast goes to.
+//!   a spawned one's step (renew unless the Critical job took it this tick, enable, a tower or
+//!   extension cast, an ops trip, idle) and its PWR_GENERATE_OPS. Its intents go through the
+//!   intent buffer with the creeps' (`act::issue`); the towers' plan this tick says which towers
+//!   fire on a dangerous hostile they need more than a tick to kill, the only ones a tower cast
+//!   goes to.
 //! - `operators account` (Optional): on a tick the account was read, one `create` or `upgrade`
 //!   while a level is free (`Operators::plan_account`).
 //! - In the act step, before the creep intents, `PowerCreep.create`, `upgrade` and `spawn` for each
@@ -33,6 +37,12 @@ use wasm_bindgen::{JsCast, JsValue};
 use crate::consts_check::GLOBAL_THIS;
 use crate::snapshot::JsWorld;
 
+/// The operators' renews: Critical (ADR-050).
+const RENEW_JOB: Job = Job {
+    name: "operators renew",
+    tier: Tier::Critical,
+};
+
 /// The operators' steps: Standard (hauling's tier).
 const OPERATORS_JOB: Job = Job {
     name: "operators",
@@ -56,6 +66,7 @@ const NAME_PREFIX: &str = "rso-";
 #[derive(Default)]
 pub struct OperatorsGlue {
     core: Operators,
+    renew_job: JobState,
     job: JobState,
     account_job: JobState,
     /// Scratch: the towers worth a cast this tick (see [`OperatorsGlue::work`]).
@@ -68,6 +79,29 @@ impl OperatorsGlue {
     /// Starts the tick: the operators from the snapshot, matched to last tick's.
     pub fn begin(&mut self, snapshot: &Snapshot) {
         self.core.begin(snapshot);
+    }
+
+    /// The Critical `operators renew` job, only on a tick a spawned operator's renew is due. Call
+    /// with the other subsystems' Critical jobs, before any Standard one.
+    pub fn renew<C: Clock>(
+        &mut self,
+        tick: &mut TickCpu<'_, C>,
+        snapshot: &Snapshot,
+        movement: &mut Movement,
+        buffer: &mut IntentBuffer,
+        cfg: &PowerCreepsConfig,
+        mcfg: &MovementConfig,
+    ) {
+        let units = self.core.renew_units(cfg);
+        if units == 0 {
+            return;
+        }
+        let Self {
+            core, renew_job, ..
+        } = self;
+        tick.run_units(&RENEW_JOB, renew_job, units, |unit, commit| {
+            core.renew_operator(unit, snapshot, movement, buffer, cfg, mcfg, commit)
+        });
     }
 
     /// The Standard `operators` job (not run with no operator). Call after the towers' plan: a
