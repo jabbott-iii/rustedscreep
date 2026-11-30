@@ -129,7 +129,8 @@ export function partFiles(dir) {
  * in console commands or the end-of-tick save. `constants` ([name, JSON text] pairs, the engine's by default) are
  * set on the global at the start of every tick, as the engine does (V129); `[]` gives a global without them.
  * `setup(context, world)` runs once per new global, before the bundle is evaluated (to instrument the realm).
- * `bucket` is Game.cpu.bucket: a number, or `bucket(offset)` for one per tick.
+ * `bucket` is Game.cpu.bucket: a number, or `bucket(offset)` for one per tick. `cpuExtra` adds Game.cpu fields: an
+ * object, or `cpuExtra(offset, world)` for one per tick (js/tools/pixel-sim.mjs's `generatePixel`).
  * `wasmForm` is how require('rustedscreep_wasm') answers: 'binary', the module's bytes (an API upload, V31), or
  * 'base64', the text modules the GitHub link delivers (ADR-015, ADR-028): `rustedscreep_wasm` and any
  * `rustedscreep_wasm_<k>`, read from their files in `dir` (or made from `wasmBytes`, or given as `textModules`,
@@ -139,7 +140,7 @@ export function partFiles(dir) {
 export function simulate(dir, {
   ticks = 6, bucket = 10000, command = null, until = null, memoryJson = '{}', withHalt = true, wasmBytes = null,
   scene = sceneAt, rawMemory = driverRawMemory, constants = ENGINE_CONSTANTS, setup = null, wasmForm = 'binary',
-  textModules = null,
+  textModules = null, cpuExtra = null,
 } = {}) {
   if (wasmForm !== 'binary' && wasmForm !== 'base64') throw new Error(`unknown wasm form ${wasmForm}`);
   const code = readFileSync(join(dir, 'main.js'), 'utf8');
@@ -231,6 +232,7 @@ export function simulate(dir, {
           return performance.now() - start;
         },
         ...(withHalt ? { halt: () => { halted = true; world.halts += 1; } } : {}),
+        ...(typeof cpuExtra === 'function' ? cpuExtra(offset, world) : cpuExtra ?? {}),
       },
       notify: (message) => world.notifies.push(String(message)),
     };
@@ -505,7 +507,8 @@ export function smoke(dir = join(ROOT, 'dist'), { features = [], wasmForm = 'bin
   // room with a hauler to store, and here none), the remote manager's Critical job (P6.2), one unit for W1N1
   // on every loop, two more (was 0 before it; its Standard job has no unit with no remote creep), and from the
   // second loop the site placement's Optional job (ADR-020) and the remote placement's (P6.2), one unit each
-  // for W1N1, two more each (was 0 before them).
+  // for W1N1, two more each (was 0 before them). The pixels' job (P9.8, ADR-051) reads no clock here: it finds no
+  // generatePixel in the sandbox before its one reading, and stops for the global.
   const OPENING_SAMPLES = 4;
   const MINING_SAMPLES = 2;
   const HAULING_SAMPLES = 2;

@@ -48,6 +48,7 @@ mod movement;
 mod opening;
 mod operators;
 mod persist;
+mod pixels;
 mod planner;
 mod power;
 mod profiler;
@@ -108,6 +109,8 @@ struct State {
     /// Power creeps (P9.7, ADR-050): the account's operators, their levels, spawns, renews, casts
     /// and ops.
     operators: operators::OperatorsGlue,
+    /// Pixels (P9.8, ADR-051): the calls from a full bucket and the Standard waiver after one.
+    pixels: pixels::PixelsGlue,
     /// Defense (P7): the threat assessment of hostile creeps in owned rooms (P7.1), the towers
     /// (P7.2), the safe-mode triggers (P7.4), the defenders (P7.5) and the remote defenders (P7.6).
     defense: defense::DefenseGlue,
@@ -174,6 +177,7 @@ pub fn game_loop() {
                     market,
                     power,
                     operators,
+                    pixels,
                     defense,
                     persist,
                     consts,
@@ -244,7 +248,15 @@ pub fn game_loop() {
                     planner.no_record();
                 }
                 planner.begin(snapshot, &movement.core, &cfg.planner);
-                let mut tick = sched.begin(&snapshot.tick, &cfg.scheduler, scheduler::GameClock);
+                // P9.8 (ADR-051): after the bot's own pixel, Standard's bucket gate is waived while
+                // the bucket refills (no JS call), except while an owned room has an open threat
+                // (this tick's assessment, above). A pixel waits for the overrides to be in force
+                // at a tick's start, so `pixels.enabled=false` in the record holds after a reset.
+                let threat = defense.threats().open() > 0;
+                let waive = pixels.begin(snapshot, &cfg.scheduler, &cfg.pixels, threat);
+                let overrides_in_force = runtime.overrides_loaded();
+                let mut tick =
+                    sched.begin_with(&snapshot.tick, &cfg.scheduler, scheduler::GameClock, waive);
                 // Critical: the rooms movement needs before anything in them can move, first.
                 movement.read_first(&mut tick, snapshot, js, &cfg.movement);
                 // Critical: the towers' plan (P7.2), only in a room with a tower and a hostile or a
@@ -581,6 +593,9 @@ pub fn game_loop() {
                     terminals.has_sends(),
                     &cfg,
                 );
+                // Optional: a pixel from a full bucket (P9.8, ADR-051), held while an owned room
+                // has an open threat or a naive span runs; last, so it spends only what is left.
+                pixels.work(&mut tick, snapshot, overrides_in_force, threat, &cfg);
                 tick.finish();
                 // P9.1: the rooms the next snapshot reads for their minerals.
                 js.set_mineral_reads(minerals.reads(&cfg.minerals));
@@ -706,6 +721,8 @@ pub fn game_loop() {
                     &cfg.power_creeps,
                 );
                 market.issue(snapshot.tick.time, act.log_mut(), sched, &cfg.scheduler);
+                // The pixel call (P9.8, ADR-051), then its log lines.
+                pixels.issue(snapshot.tick.time, act.log_mut(), sched, &cfg.scheduler);
                 act::issue(act, snapshot, js, sched, &cfg.scheduler);
                 movement.after_act(snapshot, act.refused_moves(), &cfg.movement);
                 probe.act();
@@ -998,6 +1015,21 @@ pub fn power_summary() -> String {
             Err(_) => String::from("rustedscreep power: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep power: state unavailable"))
+}
+
+/// Exported to JS as `pixelsSummary`, for the `rustedscreep.pixels()` console command (P9.8,
+/// ADR-051): one line with the settings, the bucket, the account's pixels, the calls since boot
+/// and the Standard waiver.
+#[wasm_bindgen(js_name = "pixelsSummary")]
+pub fn pixels_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state
+                .pixels
+                .summary(&state.snapshot, &state.config.get().pixels),
+            Err(_) => String::from("rustedscreep pixels: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep pixels: state unavailable"))
 }
 
 /// The Optional market job's counters for the `rustedscreep.market()` console command.

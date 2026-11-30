@@ -46,12 +46,14 @@
 mod budget;
 mod fault;
 mod load;
+mod pixels;
 mod slice;
 mod wheel;
 
 pub use budget::{Budget, Cap, Off, Tier};
 pub use fault::{Fault, FaultLog, FaultRecord, SUPPRESSED_JOBS, Suppressed};
 pub use load::CpuLoad;
+pub use pixels::{PixelEvent, PixelStats, Pixels, Waiver};
 pub use slice::{Clock, Commit, Job, JobState, Report, Step, Stop, TickCpu, TickStats};
 pub use wheel::{RING, SleepWheel};
 
@@ -114,9 +116,21 @@ impl Scheduler {
         cfg: &'a SchedulerConfig,
         clock: C,
     ) -> TickCpu<'a, C> {
+        self.begin_with(ctx, cfg, clock, false)
+    }
+
+    /// [`Self::begin`], with Standard's bucket gate waived when `waive_standard` is true
+    /// ([`Budget::compute_with`]): the bot's game loop passes [`Pixels::begin`]'s answer.
+    pub fn begin_with<'a, C: Clock>(
+        &'a mut self,
+        ctx: &TickContext,
+        cfg: &'a SchedulerConfig,
+        clock: C,
+        waive_standard: bool,
+    ) -> TickCpu<'a, C> {
         let loop_index = self.loops;
         self.loops = self.loops.saturating_add(1);
-        let budget = Budget::compute(ctx, cfg, loop_index);
+        let budget = Budget::compute_with(ctx, cfg, loop_index, waive_standard);
         self.faults.begin_tick(ctx.time, cfg);
         TickCpu::new(self, cfg, clock, ctx.time, loop_index, budget)
     }

@@ -8,7 +8,7 @@
 
 use std::fmt::{self, Write as _};
 
-use rustedscreep_core::scheduler::{Cap, Clock, Scheduler, Suppressed};
+use rustedscreep_core::scheduler::{Budget, Cap, Clock, Scheduler, Suppressed};
 use rustedscreep_core::snapshot::TickContext;
 use screeps::game;
 
@@ -96,6 +96,16 @@ fn cap_text(cap: Cap) -> String {
     }
 }
 
+/// Standard's cap, marked when only the pixel waiver lets it run below its bucket gate (ADR-051).
+fn standard_text(budget: &Budget) -> String {
+    match budget.standard {
+        Cap::On(v) if budget.standard_waived => {
+            format!("on (cap {}, pixel waiver)", Cpu(v, Decimals::One))
+        }
+        cap => cap_text(cap),
+    }
+}
+
 /// One line for `rustedscreep.scheduler()`: this tick's caps, what the scheduler did, faults, and one
 /// clock reading taken now (so the console exercises the same `getUsed` binding the jobs use).
 pub fn summary(sched: &Scheduler, ctx: &TickContext) -> String {
@@ -113,7 +123,7 @@ pub fn summary(sched: &Scheduler, ctx: &TickContext) -> String {
         ctx.tick_limit,
         ctx.bucket,
         Cpu(rec.budget.ceiling, Decimals::One),
-        cap_text(rec.budget.standard),
+        standard_text(&rec.budget),
         cap_text(rec.budget.optional),
         s.samples,
         s.bad_samples,

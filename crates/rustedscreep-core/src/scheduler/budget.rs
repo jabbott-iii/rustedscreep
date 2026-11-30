@@ -73,6 +73,10 @@ pub struct Budget {
     pub reserve: f64,
     pub standard: Cap,
     pub optional: Cap,
+    /// Standard runs only because its bucket gate is waived: the bucket is below
+    /// `standard_bucket_min` while it refills from the bot's own pixel ([`super::Pixels`],
+    /// ADR-051).
+    pub standard_waived: bool,
 }
 
 impl Budget {
@@ -83,7 +87,8 @@ impl Budget {
     /// and refills `bucket = min(CPU_BUCKET_MAX, bucket + limit − billed)` after it, where billed is
     /// `ceil(CPU + 0.2 × intents)` (VERIFICATION_LOG V37, V106).
     /// - `ceiling = tick_limit × (100 − tick_reserve_pct) / 100`, and `reserve = tick_limit − ceiling`.
-    /// - Standard: on when `bucket ≥ standard_bucket_min`, capped at the ceiling.
+    /// - Standard: on when `bucket ≥ standard_bucket_min`, capped at the ceiling. The gate is
+    ///   waived (on below it too, [`Self::standard_waived`]) only through [`Self::compute_with`].
     /// - Optional: on when `bucket ≥ optional_bucket_min` and `loops_before ≥ optional_warmup_loops`,
     ///   capped at `min(ceiling, limit + (bucket − bucket_target) / surplus_spread_ticks)`, and off
     ///   when that is not above 0. At the target the cap is `limit`; below it the cap is lower, so the
@@ -101,12 +106,31 @@ impl Budget {
     /// is deterministic. A zero `surplus_spread_ticks` (no profile has one; module 10 clamps
     /// overrides) is read as 1 rather than dividing by zero.
     pub fn compute(ctx: &TickContext, cfg: &SchedulerConfig, loops_before: u32) -> Self {
+        Self::compute_with(ctx, cfg, loops_before, false)
+    }
+
+    /// [`Self::compute`], with Standard's bucket gate waived when `waive_standard` is true: while
+    /// the bucket refills from the bot's own pixel ([`super::Pixels::begin`], ADR-051), Standard
+    /// runs below its gate, capped at `min(ceiling, limit × (100 − tick_reserve_pct) / 100)`, so its
+    /// work never takes the tick past the CPU limit and never draws the bucket down. The gate's
+    /// other purpose, keeping the bucket at or above the loader's boot gate after a Standard tick
+    /// ([`crate::config::RULES`]), cannot hold once a pixel has taken the bucket below it. Optional
+    /// is unchanged: it follows the real bucket.
+    pub fn compute_with(
+        ctx: &TickContext,
+        cfg: &SchedulerConfig,
+        loops_before: u32,
+        waive_standard: bool,
+    ) -> Self {
         let tick_limit = f64::from(ctx.tick_limit);
         let kept = f64::from(100u32.saturating_sub(cfg.tick_reserve_pct.min(100)));
         let ceiling = tick_limit * kept / 100.0;
 
-        let standard = if ctx.bucket >= cfg.standard_bucket_min {
+        let gate = ctx.bucket >= cfg.standard_bucket_min;
+        let standard = if gate {
             Cap::On(ceiling)
+        } else if waive_standard {
+            Cap::On(ceiling.min(f64::from(ctx.cpu_limit) * kept / 100.0))
         } else {
             Cap::Off(Off::BucketLow)
         };
@@ -131,6 +155,7 @@ impl Budget {
             reserve: tick_limit - ceiling,
             standard,
             optional,
+            standard_waived: waive_standard && !gate,
         }
     }
 
@@ -222,6 +247,47 @@ mod tests {
         let at = Budget::compute(&tick(20, cfg.standard_bucket_min), &cfg, 10);
         assert_eq!(below.standard, Cap::Off(Off::BucketLow));
         assert_eq!(at.standard, Cap::On(at.ceiling));
+        assert!(!below.standard_waived && !at.standard_waived);
+    }
+
+    /// Uses: CPU_TICK_LIMIT_MAX. A waived gate (a pixel's refill, ADR-051) runs Standard at any
+    /// bucket below the gate, empty included, capped at the CPU limit less the reserve (within the
+    /// ceiling), and marks it; Optional still follows the real bucket. At or above the gate the
+    /// waiver changes nothing.
+    #[test]
+    fn a_waived_gate_runs_standard_below_it() {
+        let cfg = SCHEDULER_MMO;
+        let limit = 20;
+        for bucket in [
+            0,
+            1,
+            cfg.standard_bucket_min / 2,
+            cfg.standard_bucket_min - 1,
+        ] {
+            let ctx = tick(limit, bucket);
+            let plain = Budget::compute(&ctx, &cfg, 10);
+            let waived = Budget::compute_with(&ctx, &cfg, 10, true);
+            let below_limit = ceiling_of(limit, &cfg);
+            assert_eq!(
+                waived.standard,
+                Cap::On(waived.ceiling.min(below_limit)),
+                "{bucket}"
+            );
+            assert!(below_limit < f64::from(limit));
+            assert_eq!(waived.ceiling, plain.ceiling);
+            assert!(waived.ceiling <= f64::from(ctx.tick_limit));
+            assert!(waived.standard_waived);
+            assert_eq!(waived.optional, plain.optional);
+            assert_eq!(waived.optional, Cap::Off(Off::BucketLow));
+        }
+        for bucket in [cfg.standard_bucket_min, CPU_BUCKET_MAX] {
+            let ctx = tick(limit, bucket);
+            assert_eq!(
+                Budget::compute_with(&ctx, &cfg, 10, true),
+                Budget::compute(&ctx, &cfg, 10),
+                "{bucket}"
+            );
+        }
     }
 
     /// The first loops of a global never run Optional work, even with a full bucket.

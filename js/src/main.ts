@@ -8,6 +8,7 @@ import {
   claimsSummary as wasmClaimsSummary, configSummary as wasmConfigSummary, configUnset as wasmConfigUnset, constsSummary as wasmConstsSummary, initSync,
   factorySummary as wasmFactorySummary, labsSummary as wasmLabsSummary, loop as wasmLoop, mineralsSummary as wasmMineralsSummary, moveTo as wasmMoveTo, movementSummary as wasmMovementSummary,
   openingSummary as wasmOpeningSummary, operatorsSummary as wasmOperatorsSummary,
+  pixelsSummary as wasmPixelsSummary,
   persistSummary as wasmPersistSummary, persistTest as wasmPersistTest, plannerSummary as wasmPlannerSummary,
   powerSummary as wasmPowerSummary,
   profilerSummary as wasmProfilerSummary, remoteSummary as wasmRemoteSummary, signSummary as wasmSignSummary,
@@ -125,6 +126,7 @@ const glue: Glue = {
   marketSummary: wasmMarketSummary,
   powerSummary: wasmPowerSummary,
   operatorsSummary: wasmOperatorsSummary,
+  pixelsSummary: wasmPixelsSummary,
 };
 
 const loader = new Loader(env, glue, CONFIG, BUILD);
@@ -161,7 +163,7 @@ function routeConsole(): void {
 // (`rustedscreep.spawn()` cancels), `rustedscreep.opening()`, `rustedscreep.planner()`, `rustedscreep.remote()`,
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
-// `rustedscreep.power()`, `rustedscreep.operators()`.
+// `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`.
 g.rustedscreep = {
   trapTest: (n: unknown = 1) => loader.scheduleTraps(Number(n)),
   status: () => loader.status(),
@@ -195,6 +197,7 @@ g.rustedscreep = {
   market: () => loader.market(),
   power: () => loader.power(),
   operators: () => loader.operators(),
+  pixels: () => loader.pixels(),
 };
 
 export function loop(): void {

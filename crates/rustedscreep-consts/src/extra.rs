@@ -154,3 +154,13 @@ pub const POWER_CREEP_STORE_PER_LEVEL: u32 = 100;
 /// (<https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/processor/global-intents/power/createPowerCreep.js#L21>),
 /// VERIFICATION_LOG V468. Last verified: 2026-11-29.
 pub const POWER_CREEP_NAME_MAX_LENGTH: usize = 50;
+
+/// CPU a pixel takes from the bucket on an account with the Pixelization Deluxe Upgrade: the docs
+/// say the cost "is reduced to 9000 CPU" with it (the base cost is the API's `PIXEL_CPU_COST`,
+/// 10000). The API has no constant for it, and a bot cannot read whether the account has the
+/// upgrade. Unit: CPU.
+///
+/// Source: docs.screeps.com, `Game.cpu.generatePixel`
+/// (<https://docs.screeps.com/api/#Game.cpu.generatePixel>), VERIFICATION_LOG V38 and V493.
+/// Last verified: 2026-11-30.
+pub const PIXEL_CPU_COST_UPGRADED: u32 = 9_000;

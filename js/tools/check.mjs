@@ -102,6 +102,7 @@ const ROWS = [
   ['31 Market (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'market-sim.mjs')], true],
   ['32 Power (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'power-sim.mjs')], true],
   ['33 Power creeps (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'operator-sim.mjs')], true],
+  ['34 Pixels (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'pixel-sim.mjs')], true],
 ];
 
 function main() {

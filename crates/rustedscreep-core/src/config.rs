@@ -21,12 +21,12 @@ pub mod overrides;
 use core::fmt;
 
 use rustedscreep_consts::{
-    CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME, CREEP_SPAWN_TIME,
-    LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES,
-    MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE,
-    POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT,
-    RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, TERMINAL_CAPACITY, TERMINAL_COOLDOWN,
-    TOWER_CAPACITY, extra,
+    CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_BUCKET_MAX, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME,
+    CREEP_SPAWN_TIME, LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY,
+    MAX_CONSTRUCTION_SITES, MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP,
+    OBSERVER_RANGE, POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY,
+    RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, TERMINAL_CAPACITY,
+    TERMINAL_COOLDOWN, TOWER_CAPACITY, extra,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -1438,6 +1438,41 @@ pub const POWER_CREEPS_MMO: PowerCreepsConfig = PowerCreepsConfig {
     extension_pct: 50,
 };
 
+/// Pixels (ROADMAP P9.8, ADR-051): with a full bucket, the Optional job `pixels` calls
+/// `Game.cpu.generatePixel`, which turns `PIXEL_CPU_COST` (10000) CPU of the bucket into one pixel,
+/// an account resource the market trades. No pixel while an owned room has an open threat, a naive
+/// span runs, or the tick's CPU leaves no room for the charge, and after the bot's own pixel the
+/// Standard tier's bucket gate is waived (Standard capped below the CPU limit, the waiver suspended
+/// while an owned room has an open threat) until the bucket refills (`scheduler::Pixels`; the user's choices: on by default, Standard kept running,
+/// a threat holds a pixel). `docs/TUNING.md` gives each one's rationale and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelsConfig {
+    /// Generates pixels. Off, the job calls nothing; a waiver already running still ends as it
+    /// would. Default on (the user's choice). Unit: flag.
+    pub enabled: bool,
+    /// Lowest bucket, read at the tick's start, at which the job calls `generatePixel`. The bucket
+    /// holds at most `CPU_BUCKET_MAX` (10000), and a pixel costs `PIXEL_CPU_COST` (10000), or
+    /// `extra::PIXEL_CPU_COST_UPGRADED` (9000) with the Pixelization Deluxe Upgrade (V493), so the
+    /// default is a full bucket; 9000 suits only an account with the upgrade. Without it the game
+    /// refuses a call below 10000, and after the first such refusal the bot waits for a full bucket
+    /// for the rest of the global. Unit: CPU. Safe range `extra::PIXEL_CPU_COST_UPGRADED` to
+    /// `CPU_BUCKET_MAX`.
+    pub bucket_min: u32,
+    /// Ticks after a call before the next. An accepted call also waits this long for the drop, the
+    /// bucket reading more than `CPU_TICK_LIMIT_MAX` below the call's (the sign the pixel was
+    /// taken), and with no drop by then the next call waits this long again. The drop is inferred
+    /// to show on the next tick (V489) and a second call in a tick is undocumented (V490), so the
+    /// wait keeps one call to one pixel. Unit: ticks. Safe range 1 to 1000.
+    pub settle_ticks: u32,
+}
+
+/// The MMO's pixel settings.
+pub const PIXELS_MMO: PixelsConfig = PixelsConfig {
+    enabled: true,
+    bucket_min: CPU_BUCKET_MAX,
+    settle_ticks: 10,
+};
+
 /// Every subsystem's thresholds: one server profile's values, or those values with the runtime
 /// overrides applied ([`overrides::Store::config`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1470,6 +1505,7 @@ pub struct Config {
     pub market: MarketConfig,
     pub power: PowerConfig,
     pub power_creeps: PowerCreepsConfig,
+    pub pixels: PixelsConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1511,6 +1547,7 @@ pub const MMO: Profile = Profile {
         market: MARKET_MMO,
         power: POWER_MMO,
         power_creeps: POWER_CREEPS_MMO,
+        pixels: PIXELS_MMO,
     },
 };
 
@@ -1671,7 +1708,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 229;
+pub const FIELD_COUNT: usize = 232;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2385,6 +2422,16 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         100,
         true
     ),
+    flag!(pixels, "PixelsConfig", enabled, true),
+    number!(
+        pixels,
+        "PixelsConfig",
+        bucket_min,
+        extra::PIXEL_CPU_COST_UPGRADED,
+        CPU_BUCKET_MAX,
+        true
+    ),
+    number!(pixels, "PixelsConfig", settle_ticks, 1, 1_000, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -2681,6 +2728,7 @@ mod tests {
             market: _,
             power: _,
             power_creeps: _,
+            pixels: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -2897,7 +2945,12 @@ mod tests {
             tower_reserve: _,
             extension_pct: _,
         } = POWER_CREEPS_MMO;
-        let expected: [(&str, &[&str]); 28] = [
+        let PixelsConfig {
+            enabled: _,
+            bucket_min: _,
+            settle_ticks: _,
+        } = PIXELS_MMO;
+        let expected: [(&str, &[&str]); 29] = [
             (
                 "loader",
                 &[
@@ -3234,6 +3287,7 @@ mod tests {
                     "extension_pct",
                 ],
             ),
+            ("pixels", &["enabled", "bucket_min", "settle_ticks"]),
         ];
         let mut total = 0;
         for (group, names) in expected {
