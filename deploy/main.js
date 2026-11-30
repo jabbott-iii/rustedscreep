@@ -367,6 +367,50 @@ function constsSummary() {
 }
 
 /**
+ * Exported to JS as `factorySummary`, for the `rustedscreep.factory()` console command: one line
+ * with the settings and the pace, then each room's factory state, its last read, its job, its
+ * hauler and its counters (P9.3, ADR-046).
+ * @returns {string}
+ */
+function factorySummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.factorySummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `labsSummary`, for the `rustedscreep.labs()` console command: one line with
+ * the targets and their goals, then each room's lab state, its last read, its roles, its job, its
+ * hauler and its counters (P9.2, ADR-045).
+ * @returns {string}
+ */
+function labsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.labsSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `loop`; the loader calls it once per tick: the snapshot, then the scheduler's
  * tick (its budget from the snapshot's tick context), in which the persistence loads run and jobs
  * queue intents (P2 onward; the console's `say` until then), then the act step, which issues them
@@ -384,6 +428,48 @@ function constsSummary() {
 function loop$1() {
     __wbg_call_guard();
     wasm.loop();
+}
+
+/**
+ * The Optional market job's counters for the `rustedscreep.market()` console command.
+ * @returns {string}
+ */
+function marketSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.marketSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `mineralsSummary`, for the `rustedscreep.minerals()` console command: one line
+ * with each room's mining state, its last read, its plan, its creeps and its counters (P9.1,
+ * ADR-044).
+ * @returns {string}
+ */
+function mineralsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.mineralsSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
 }
 
 /**
@@ -472,6 +558,28 @@ function openingSummary() {
 }
 
 /**
+ * Exported to JS as `operatorsSummary`, for the `rustedscreep.operators()` console command (P9.7,
+ * ADR-050): one line with the settings, the GPL and the free levels, then each operator's level,
+ * powers, task, place, life, ops and counters.
+ * @returns {string}
+ */
+function operatorsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.operatorsSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `persistSummary`, for the `rustedscreep.persist()` console command: one line
  * with the active set, wanted loads, dirty records, the counts since boot and the self-test.
  * @returns {string}
@@ -516,6 +624,28 @@ function persistTest(bytes) {
 }
 
 /**
+ * Exported to JS as `pixelsSummary`, for the `rustedscreep.pixels()` console command (P9.8,
+ * ADR-051): one line with the settings, the bucket, the account's pixels, the calls since boot
+ * and the Standard waiver.
+ * @returns {string}
+ */
+function pixelsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pixelsSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `plannerSummary`, for the `rustedscreep.planner()` console command: one line
  * with each owned room's plan and its placement's last look, the totals since boot and the CPU
  * per planner phase (P4.3).
@@ -528,6 +658,28 @@ function plannerSummary() {
         let ret;
         __wbg_call_guard();
         ret = wasm.plannerSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `powerSummary`, for the `rustedscreep.power()` console command: one line
+ * with the settings and the account's power level, then each room's power spawn state, its last
+ * read, its hauler and its counters (P9.6, ADR-049).
+ * @returns {string}
+ */
+function powerSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.powerSummary();
         deferred1_0 = ret[0];
         deferred1_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -750,6 +902,28 @@ function spawnerSummary() {
 }
 
 /**
+ * Exported to JS as `terminalsSummary`, for the `rustedscreep.terminals()` console command: one
+ * line with the settings and the next plan, then each member's last read, the send it waits to
+ * make and its counters (P9.4, ADR-047).
+ * @returns {string}
+ */
+function terminalsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.terminalsSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Debug export for the loader's trap-recovery test (ADR-003; the P1 gate forces 10 traps in a row).
  * With `npm run build -- --features trap-test` it panics; otherwise it does nothing. It exists in every
  * build so the loader can import it statically, and the loader calls it only in a trap-test build.
@@ -774,8 +948,16 @@ function __wbg_get_imports() {
             const ret = typeof(val) === 'object' && val !== null;
             return ret;
         },
+        __wbg___wbindgen_is_string_fc456fee5d3317de: function(arg0) {
+            const ret = typeof(arg0) === 'string';
+            return ret;
+        },
         __wbg___wbindgen_is_undefined_be5b34249ff1fc15: function(arg0) {
             const ret = arg0 === undefined;
+            return ret;
+        },
+        __wbg___wbindgen_jsval_eq_38d7bfbe4cc84039: function(arg0, arg1) {
+            const ret = arg0 === arg1;
             return ret;
         },
         __wbg___wbindgen_number_get_934b640d0889af78: function(arg0, arg1) {
@@ -826,6 +1008,22 @@ function __wbg_get_imports() {
             const ret = arg0.build(arg1);
             return ret;
         }, arguments); },
+        __wbg_calcTransactionCost_3f453f0623b5bfba: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.calcTransactionCost(arg1 >>> 0, arg2, arg3);
+            return ret;
+        }, arguments); },
+        __wbg_call_40b008ba32f73991: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.call(arg1);
+            return ret;
+        }, arguments); },
+        __wbg_call_a410eb4b59ed5965: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.call(arg1, arg2);
+            return ret;
+        }, arguments); },
+        __wbg_call_fc92fee6137d452d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.call(arg1, arg2, arg3);
+            return ret;
+        }, arguments); },
         __wbg_claimController_c2fb18ec5950abed: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.claimController(arg1);
             return ret;
@@ -834,7 +1032,27 @@ function __wbg_get_imports() {
             const ret = arg0.controller;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
+        __wbg_cooldown_657f3cf96bd6bee3: function(arg0) {
+            const ret = arg0.cooldown;
+            return ret;
+        },
         __wbg_cooldown_8fda531aeb5efb9e: function(arg0) {
+            const ret = arg0.cooldown;
+            return ret;
+        },
+        __wbg_cooldown_c45eaf29abd23d7d: function(arg0) {
+            const ret = arg0.cooldown;
+            return ret;
+        },
+        __wbg_cooldown_cf4372cc37f279fb: function(arg0) {
+            const ret = arg0.cooldown;
+            return ret;
+        },
+        __wbg_cooldown_ff04c4c58e1d0c5e: function(arg0) {
+            const ret = arg0.cooldown;
+            return ret;
+        },
+        __wbg_cooldown_of_49c0e4b8ded914f9: function(arg0) {
             const ret = arg0.cooldown;
             return ret;
         },
@@ -850,10 +1068,18 @@ function __wbg_get_imports() {
             const ret = Game.creeps;
             return ret;
         },
+        __wbg_deal_be1b1737326c0c72: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.deal(arg1, arg2 >>> 0, arg3);
+            return ret;
+        }, arguments); },
         __wbg_deleteProperty_3ad7a085da623822: function() { return handleError(function (arg0, arg1) {
             const ret = Reflect.deleteProperty(arg0, arg1);
             return ret;
         }, arguments); },
+        __wbg_delete_time_value_daae43e9d3a7ebb5: function(arg0) {
+            const ret = arg0.deleteTime;
+            return ret;
+        },
         __wbg_density_value_09e962c57fe84da6: function(arg0) {
             const ret = arg0.density;
             return ret;
@@ -864,6 +1090,10 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_drop_2117aa4480fb3f7d: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.drop(__wbindgen_enum_ResourceType[arg1], arg2 === Number.MAX_SAFE_INTEGER ? undefined : arg2);
+            return ret;
+        }, arguments); },
+        __wbg_enableRoom_649497a47eb78258: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.enableRoom(arg1);
             return ret;
         }, arguments); },
         __wbg_energy_6bb0be1610992c84: function(arg0) {
@@ -910,6 +1140,10 @@ function __wbg_get_imports() {
             const ret = Creep.prototype.getActiveBodyparts.call(arg0, __wbindgen_enum_Part[arg1]);
             return ret;
         },
+        __wbg_getAllOrders_0fd3253fe442a162: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.getAllOrders(arg1);
+            return ret;
+        }, arguments); },
         __wbg_getCapacity_58e91c34604e6503: function(arg0, arg1) {
             const ret = arg0.getCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
@@ -918,6 +1152,10 @@ function __wbg_get_imports() {
             const ret = arg0.getFreeCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >> 0;
         },
+        __wbg_getFreeCapacity_e0b3edf5bb2b7fa3: function() { return handleError(function (arg0) {
+            const ret = arg0.getFreeCapacity();
+            return ret;
+        }, arguments); },
         __wbg_getObjectById_6ea41838c80a7662: function(arg0) {
             const ret = Game.getObjectById(arg0);
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
@@ -954,12 +1192,24 @@ function __wbg_get_imports() {
             const ret = arg0.getUsedCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
+        __wbg_getUsedCapacity_a5bdfae8bae0e9dc: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.getUsedCapacity(__wbindgen_enum_ResourceType[arg1]);
+            return ret;
+        }, arguments); },
         __wbg_getUsed_34824cf35c877f8d: function() {
             const ret = Game.cpu.getUsed();
             return ret;
         },
+        __wbg_get_1f9b1aac36b40749: function(arg0, arg1) {
+            const ret = arg0[__wbindgen_enum_ResourceType[arg1]];
+            return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
+        },
         __wbg_get_2080c49015e35254: function() { return handleError(function (arg0, arg1) {
             const ret = Reflect.get(arg0, arg1);
+            return ret;
+        }, arguments); },
+        __wbg_get_bb8b6b35041e00c9: function() { return handleError(function (arg0, arg1) {
+            const ret = Reflect.get(arg0, arg1 >>> 0);
             return ret;
         }, arguments); },
         __wbg_get_d7176cfb76d71114: function(arg0, arg1) {
@@ -968,6 +1218,10 @@ function __wbg_get_imports() {
         },
         __wbg_get_unchecked_e6325ad374eff861: function(arg0, arg1) {
             const ret = arg0[arg1 >>> 0];
+            return ret;
+        },
+        __wbg_gpl_value_655baee91383f042: function() {
+            const ret = Game.gpl;
             return ret;
         },
         __wbg_harvest_17d3aea7d5ff6b27: function() { return handleError(function (arg0, arg1) {
@@ -994,8 +1248,16 @@ function __wbg_get_imports() {
             const ret = arg0.hitsMax;
             return ret;
         },
+        __wbg_hits_max_of_5eadca559685f0c4: function(arg0) {
+            const ret = arg0.hitsMax;
+            return ret;
+        },
         __wbg_hits_max_value_cac2891262ceda34: function(arg0) {
             const ret = arg0.hitsMax;
+            return ret;
+        },
+        __wbg_hits_of_4b4d347020308fd6: function(arg0) {
+            const ret = arg0.hits;
             return ret;
         },
         __wbg_id_internal_579e500196cab6ff: function(arg0) {
@@ -1014,12 +1276,24 @@ function __wbg_get_imports() {
             const ret = arg0.incomplete;
             return ret;
         },
+        __wbg_isArray_bcf1376d0d732d08: function(arg0) {
+            const ret = Array.isArray(arg0);
+            return ret;
+        },
+        __wbg_is_power_enabled_af926a4957fcd219: function(arg0) {
+            const ret = arg0.isPowerEnabled;
+            return ret;
+        },
         __wbg_is_public_value_6e13bdae71ccf1e6: function(arg0) {
             const ret = arg0.isPublic;
             return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
         },
         __wbg_js_pos_41efd72dc63bca14: function(arg0) {
             const ret = arg0.pos;
+            return ret;
+        },
+        __wbg_keys_105f5c0857898f84: function(arg0) {
+            const ret = Object.keys(arg0);
             return ret;
         },
         __wbg_keys_ebebf2dd9d489a7e: function() { return handleError(function (arg0) {
@@ -1034,7 +1308,15 @@ function __wbg_get_imports() {
             const ret = arg0.length;
             return ret;
         },
+        __wbg_length_e83e819f48c774e4: function(arg0) {
+            const ret = arg0.length;
+            return ret;
+        },
         __wbg_level_0f781a43f083552f: function(arg0) {
+            const ret = arg0.level;
+            return ret;
+        },
+        __wbg_level_of_12fd0e07c1d77d2e: function(arg0) {
             const ret = arg0.level;
             return ret;
         },
@@ -1054,6 +1336,10 @@ function __wbg_get_imports() {
         },
         __wbg_max_rooms_664b8b593d1663b5: function(arg0, arg1) {
             arg0.maxRooms = arg1;
+        },
+        __wbg_mineral_amount_acc6b7265adb4c20: function(arg0) {
+            const ret = arg0.mineralAmount;
+            return ret;
         },
         __wbg_mineral_type_value_b2a53d82b31d6f85: function(arg0) {
             const ret = arg0.mineralType;
@@ -1102,10 +1388,18 @@ function __wbg_get_imports() {
             const ret = arg0.observeRoom(arg1);
             return ret;
         }, arguments); },
+        __wbg_operator_level_47afd3c8e9845b15: function(arg0) {
+            const ret = arg0.level;
+            return ret;
+        },
         __wbg_ops_ea9b5651a796f698: function(arg0) {
             const ret = arg0.ops;
             return ret;
         },
+        __wbg_ownKeys_c9890d5405932253: function() { return handleError(function (arg0) {
+            const ret = Reflect.ownKeys(arg0);
+            return ret;
+        }, arguments); },
         __wbg_owner_value_5b5a740859070f68: function(arg0) {
             const ret = arg0.owner;
             return ret;
@@ -1137,6 +1431,22 @@ function __wbg_get_imports() {
         __wbg_plain_cost_161242c6d041507b: function(arg0, arg1) {
             arg0.plainCost = arg1;
         },
+        __wbg_power_creeps_value_355ce73de8b8ce31: function() {
+            const ret = Game.powerCreeps;
+            return ret;
+        },
+        __wbg_powers_value_504c16d0227bc4b1: function(arg0) {
+            const ret = arg0.powers;
+            return ret;
+        },
+        __wbg_processPower_51e39ddc43ef5486: function() { return handleError(function (arg0) {
+            const ret = arg0.processPower();
+            return ret;
+        }, arguments); },
+        __wbg_produce_51c944aec1ec28c3: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.produce(__wbindgen_enum_ResourceType[arg1]);
+            return ret;
+        }, arguments); },
         __wbg_progress_72f0c05204157c60: function(arg0) {
             const ret = arg0.progress;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
@@ -1168,6 +1478,10 @@ function __wbg_get_imports() {
             const ret = arg0.rangedHeal(arg1);
             return ret;
         }, arguments); },
+        __wbg_renew_e30c6ef7243efadf: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.renew(arg1);
+            return ret;
+        }, arguments); },
         __wbg_repair_f7ba31b7ee0ca146: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.repair(arg1);
             return ret;
@@ -1187,10 +1501,18 @@ function __wbg_get_imports() {
         __wbg_room_callback_9a0c29bd82ef4976: function(arg0, arg1) {
             arg0.roomCallback = arg1;
         },
+        __wbg_room_value_691ab820702c2cb7: function(arg0) {
+            const ret = arg0.room;
+            return ret;
+        },
         __wbg_rooms_fb611d081330a50f: function() {
             const ret = Game.rooms;
             return ret;
         },
+        __wbg_runReaction_007f0c17f37a011a: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.runReaction(arg1, arg2);
+            return ret;
+        }, arguments); },
         __wbg_safe_mode_a82767e48895b6f5: function(arg0) {
             const ret = arg0.safeMode;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
@@ -1215,6 +1537,10 @@ function __wbg_get_imports() {
             const ret = RawMemory.segments;
             return ret;
         }, arguments); },
+        __wbg_send_0d6928fbe431bb95: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.send(__wbindgen_enum_ResourceType[arg1], arg2 >>> 0, arg3);
+            return ret;
+        }, arguments); },
         __wbg_setActiveSegments_79267fae4b5b6fe9: function() { return handleError(function (arg0) {
             RawMemory.setActiveSegments(arg0);
         }, arguments); },
@@ -1236,6 +1562,10 @@ function __wbg_get_imports() {
         },
         __wbg_set_range_38aca89a65a1a1de: function(arg0, arg1) {
             arg0.range = arg1 >>> 0;
+        },
+        __wbg_shard_value_29d3706da78338fd: function(arg0) {
+            const ret = arg0.shard;
+            return ret;
         },
         __wbg_signController_b0400be3679de84a: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.signController(arg1, getStringFromWasm0(arg2, arg3));
@@ -1265,6 +1595,10 @@ function __wbg_get_imports() {
             const ret = arg0.spawnCreep(v0, getStringFromWasm0(arg3, arg4));
             return ret;
         }, arguments); },
+        __wbg_spawn_cooldown_value_5254b688848b5455: function(arg0) {
+            const ret = arg0.spawnCooldownTime;
+            return ret;
+        },
         __wbg_spawning_e75e1cef272b29c0: function(arg0) {
             const ret = arg0.spawning;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
@@ -1355,6 +1689,14 @@ function __wbg_get_imports() {
             const ret = arg0.ticksToLive;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
+        __wbg_ticks_to_live_value_2f7feedacf0e842c: function(arg0) {
+            const ret = arg0.ticksToLive;
+            return ret;
+        },
+        __wbg_ticks_to_regeneration_3eda0061c73d8a67: function(arg0) {
+            const ret = arg0.ticksToRegeneration;
+            return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
+        },
         __wbg_time_a0ddfc3f3fde445c: function() {
             const ret = Game.time;
             return ret;
@@ -1375,6 +1717,10 @@ function __wbg_get_imports() {
             const ret = arg0.upgradeBlocked;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
+        __wbg_usePower_b568830db31ea0cc: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.usePower(arg1 >>> 0, arg2);
+            return ret;
+        }, arguments); },
         __wbg_username_value_2c7fa6f0f922f6d8: function(arg0) {
             const ret = arg0.username;
             return ret;
@@ -2587,6 +2933,38 @@ class Loader {
     claims() {
         return this.summary('claimsSummary', 'claims summary');
     }
+    /** Console command `rustedscreep.minerals()`: the wasm's mineral-mining summary (rooms, plans, creeps; ADR-044). */
+    minerals() {
+        return this.summary('mineralsSummary', 'minerals summary');
+    }
+    /** Console command `rustedscreep.labs()`: the wasm's lab-reactions summary (targets, rooms, jobs; ADR-045). */
+    labs() {
+        return this.summary('labsSummary', 'labs summary');
+    }
+    /** Console command `rustedscreep.factory()`: the wasm's factory summary (settings, pace, rooms, jobs; ADR-046). */
+    factory() {
+        return this.summary('factorySummary', 'factory summary');
+    }
+    /** Console command `rustedscreep.market()`: market scans and deal outcomes. */
+    market() {
+        return this.summary('marketSummary', 'market summary');
+    }
+    /** Console command `rustedscreep.power()`: the wasm's power summary (settings, GPL, rooms, calls; ADR-049). */
+    power() {
+        return this.summary('powerSummary', 'power summary');
+    }
+    /** Console command `rustedscreep.operators()`: the wasm's power creep summary (levels, operators, casts; ADR-050). */
+    operators() {
+        return this.summary('operatorsSummary', 'operators summary');
+    }
+    /** Console command `rustedscreep.pixels()`: the wasm's pixel summary (settings, calls, the Standard waiver; ADR-051). */
+    pixels() {
+        return this.summary('pixelsSummary', 'pixels summary');
+    }
+    /** Console command `rustedscreep.terminals()`: the wasm's terminal-balancing summary (settings, terminals, sends; ADR-047). */
+    terminals() {
+        return this.summary('terminalsSummary', 'terminals summary');
+    }
     /**
      * Console command `rustedscreep.spawn(room, role)`: a spawn of `room` spawns one creep of `role` (worker when
      * omitted) sized to the room's capacity, once the room holds its cost; `rustedscreep.spawn()` cancels. Only
@@ -2642,7 +3020,7 @@ class Loader {
 // recovers from traps and aborted ticks (ADR-003). The state machine is in loader.ts; this file wires it
 // to the Screeps runtime. No game logic. The polyfill import must stay first: once strings cross the
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
-const BUILD = ({"id":"cb78d29fe127-dirty-51708c84","wasmCrc32":"51708c84","features":[],"wasmParts":[750036],"inflatedBytes":1549904});
+const BUILD = ({"id":"8e3cb6a8828b-e77fe513","wasmCrc32":"e77fe513","features":[],"wasmParts":[874392],"inflatedBytes":1829415});
 const CONFIG = ({"bootBucketMin":480,"bootSplitTicks":true,"recoveryMode":"halt","backoffWindowTicks":1000,"backoffIncidents":3,"backoffBaseTicks":100,"backoffMaxTicks":3200,"notifyGroupMinutes":60,"trapTestMax":20});
 /** The open-source driver keeps the first 500 characters of a notification; the docs say 1000 (V96). */
 const NOTIFY_MAX = 500;
@@ -2734,6 +3112,14 @@ const glue = {
     signSummary: signSummary,
     scoutSummary: scoutSummary,
     claimsSummary: claimsSummary,
+    mineralsSummary: mineralsSummary,
+    labsSummary: labsSummary,
+    factorySummary: factorySummary,
+    terminalsSummary: terminalsSummary,
+    marketSummary: marketSummary,
+    powerSummary: powerSummary,
+    operatorsSummary: operatorsSummary,
+    pixelsSummary: pixelsSummary,
 };
 const loader = new Loader(env, glue, CONFIG, BUILD);
 const routedError = (...args) => {
@@ -2766,7 +3152,9 @@ function routeConsole() {
 // `rustedscreep.moveTo("W1N1", 25, 25, 1)` (from another room: `rustedscreep.moveTo("W2N1", 25, 25, 1, "W1N1")`;
 // `rustedscreep.moveTo()` cancels), `rustedscreep.spawner()` or `rustedscreep.spawn("W1N1", "worker")`
 // (`rustedscreep.spawn()` cancels), `rustedscreep.opening()`, `rustedscreep.planner()`, `rustedscreep.remote()`,
-// `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`.
+// `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
+// `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
+// `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`.
 g.rustedscreep = {
     trapTest: (n = 1) => loader.scheduleTraps(Number(n)),
     status: () => loader.status(),
@@ -2792,6 +3180,14 @@ g.rustedscreep = {
     sign: () => loader.sign(),
     scout: () => loader.scout(),
     claims: () => loader.claims(),
+    minerals: () => loader.minerals(),
+    labs: () => loader.labs(),
+    factory: () => loader.factory(),
+    terminals: () => loader.terminals(),
+    market: () => loader.market(),
+    power: () => loader.power(),
+    operators: () => loader.operators(),
+    pixels: () => loader.pixels(),
 };
 function loop() {
     try {
