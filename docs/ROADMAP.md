@@ -217,11 +217,11 @@ Modules:
 - [x] Power creeps (hero units tied to the player's account; ADR-050: the bot spends the account's power levels, one operator deepened first in the order GENERATE_OPS 1, OPERATE_EXTENSION 1, GENERATE_OPS 2, OPERATE_TOWER 1, OPERATE_EXTENSION 2, OPERATE_TOWER 2, which ends at operator level 6; the operator spawns at an RCL8 power spawn once it has a power, enables its room, renews before `renew_ticks` plus its walk, fills the extensions from the terminal or a container, boosts the firing towers in a fight with a dangerous hostile, and carries its ops to and from the terminal; `power_creeps.*` in TUNING).
 - [x] Pixels (a resource generated from the bucket, 10000 CPU each). These run only when the bucket is full, the scope allows them, and config enables them (ADR-051: on by default, `pixels.enabled`; one `generatePixel` call with the bucket at `pixels.bucket_min`, a full bucket, held while an owned room has an open threat, a naive span runs, or the tick's CPU leaves no room for the charge; after the bot's own pixel the Standard tier's bucket gate is waived, with Standard capped below the CPU limit, until the bucket refills; `pixels.*` in TUNING).
 
-**Gate:**
-- [ ] Per-feature tests pass.
-- [ ] Market sanity-limit tests pass.
-- [ ] Live runs never generate pixels below the configured bucket.
-- [ ] P8's carried claim (ADR-043): a live claim's lines are recorded (TEST_PLAN §8, "Claimers and pioneers"), with the home room's RCL progress at or above
+**Gate:** passed 2026-12-01 (P8's carried claim closed on the record that no claim was possible).
+- [x] Per-feature tests pass.
+- [x] Market sanity-limit tests pass.
+- [x] Live runs never generate pixels below the configured bucket.
+- [x] P8's carried claim (ADR-043): a live claim's lines are recorded (TEST_PLAN §8, "Claimers and pioneers"), with the home room's RCL progress at or above
   TUNING's threshold, or `rustedscreep.claims()` and `rustedscreep.scout()` during P9's live run show that no claim was possible (no reachable candidate,
   the GCL, or the CPU check).
 
