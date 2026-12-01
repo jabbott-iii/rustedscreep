@@ -840,11 +840,15 @@ pub struct SignConfig {
     /// replaced. Unit: ticks.
     pub recheck_ticks: u32,
     /// A room given up on (no route, no body that survives its towers, the server's own sign, too
-    /// many signers lost or signs replaced) is tried again after this long. Unit: ticks.
+    /// many signers lost or signs answered, `max_overwrites`) is tried again after this long.
+    /// Unit: ticks.
     pub retry_ticks: u32,
     /// Signers lost in one room before it waits `retry_ticks`. Unit: creeps.
     pub max_deaths: u32,
-    /// Times the text was found replaced in one room before it waits `retry_ticks`. Unit: signs.
+    /// Times the owner of one room answered the signer while it was there (a sign that did not
+    /// show on the next read, or the text replaced between two reads in a row) before the room
+    /// waits `retry_ticks`. A sign found replaced on a later visit is written over and starts the
+    /// count over. Unit: signs.
     pub max_overwrites: u32,
     /// Added to the modeled tower damage before a body is sized for a towered room. Unit: percent.
     pub damage_margin_pct: u32,

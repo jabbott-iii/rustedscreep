@@ -184,6 +184,12 @@ pub fn levels(
 /// structure under one is an obstacle) and stay ramparts. Without a hub or a standing spawn to
 /// reach from, each region gets the cut tile bordering it nearest a tower.
 pub fn gates(board: &Board, input: &PlanInput<'_>, ramparts: &Ramparts) -> Vec<Tile> {
+    gate_tiles(board, input, ramparts).0
+}
+
+/// [`gates`], and the hostile ground by region per tile (0 for none, else the region's number
+/// from 1), so [`apply`] can tell which gates open on it without a second flood.
+fn gate_tiles(board: &Board, input: &PlanInput<'_>, ramparts: &Ramparts) -> (Vec<Tile>, Vec<u16>) {
     let all = ramparts.tiles();
     let terrain = input.terrain;
     let natural =
@@ -256,7 +262,7 @@ pub fn gates(board: &Board, input: &PlanInput<'_>, ramparts: &Ramparts) -> Vec<T
         }
         out.sort_unstable();
         out.dedup();
-        return out;
+        return (out, region);
     };
     // Reach from the hub over the ground as the plan will stand.
     let mut reached = vec![false; ROOM_AREA];
@@ -324,22 +330,25 @@ pub fn gates(board: &Board, input: &PlanInput<'_>, ramparts: &Ramparts) -> Vec<T
             break;
         }
     }
-    out
+    (out, region)
 }
 
 /// Places `ramparts` on the board at their [`levels`], the line from `level` (or the first level
 /// ramparts are allowed): ramparts on the [`gates`] and over the protected structures, walls on the
 /// rest of the cut (ADR-033). A rampart already planned on a tile is moved down to its level and
-/// stays a rampart. Returns how many ramparts and walls it placed.
+/// stays a rampart.
+///
+/// Returns the exit gates, in index order: the gates next to ground hostile creeps reach from the
+/// exits past the line, which own creeps cross to leave the room (the caller routes a road to each,
+/// ADR-033 amendment 1). A gate that opens only on an inside pocket is not one.
 pub fn apply(
     board: &mut Board,
     input: &PlanInput<'_>,
     ramparts: &Ramparts,
     level: u8,
-) -> Result<u32, PlanError> {
+) -> Result<Vec<Tile>, PlanError> {
     let placed_at = levels(input, ramparts, level, |t| board.level_of(t));
-    let gates = gates(board, input, ramparts);
-    let mut placed = 0;
+    let (gates, region) = gate_tiles(board, input, ramparts);
     for (t, at) in placed_at {
         if board.has_rampart(t) {
             board.lower(StructureType::Rampart, t, at);
@@ -358,9 +367,12 @@ pub fn apply(
                 "rampart tile"
             }));
         }
-        placed += 1;
     }
-    Ok(placed)
+    let hostile = |t: Tile| region.get(t.index()).is_some_and(|&r| r != 0);
+    Ok(gates
+        .into_iter()
+        .filter(|g| g.neighbors().any(|(_, n)| hostile(n)))
+        .collect())
 }
 
 #[cfg(test)]

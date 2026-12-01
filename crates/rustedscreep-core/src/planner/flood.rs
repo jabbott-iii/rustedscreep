@@ -27,6 +27,12 @@
 //!    [`defence::levels`]: the line from the first level ramparts are allowed, the rest over a
 //!    structure from that structure's level. The line is constructed walls but for its gates
 //!    ([`defence::gates`], ADR-033): ramparts stay where own creeps must pass.
+//! 9. Gate roads (ADR-033 amendment 1, the user's request, 2026-12-01). A road from the hub to
+//!    each exit gate (a gate next to the ground hostile creeps reach from the exits) that has none
+//!    yet, from the line's level and served with the ramparts ([`Gate::Ramparts`]): routed by
+//!    [`roads::road`], it follows the planned roads as far as they go the gate's way, so own creeps
+//!    leaving the base walk on road up to the line. A gate already on a road (the way to a mining
+//!    tile, the controller or the mineral) keeps that road, and one no route reaches gets none.
 //!
 //! Every obstacle the run places stands next to ground that never takes one (a road, a
 //! container or the hub) joined to the hub through more such ground. No placement of the fill or
@@ -319,6 +325,7 @@ enum Phase {
     Fill,
     Labs,
     Ramparts,
+    GateRoads,
     Done,
 }
 
@@ -332,7 +339,8 @@ impl Phase {
             Self::Roads => Self::Fill,
             Self::Fill => Self::Labs,
             Self::Labs => Self::Ramparts,
-            Self::Ramparts | Self::Done => Self::Done,
+            Self::Ramparts => Self::GateRoads,
+            Self::GateRoads | Self::Done => Self::Done,
         }
     }
 }
@@ -586,6 +594,8 @@ pub struct Run {
     /// A standing spawn that breaks the spawn rule as given ([`Board::standing_spawn_free`]): the
     /// validator judges it, the fill's checks leave it out.
     exempt: Vec<Tile>,
+    /// The exit gates the ramparts phase left, for the gate roads ([`defence::apply`]).
+    gates: Vec<Tile>,
 }
 
 impl Run {
@@ -604,6 +614,7 @@ impl Run {
             sides: [false; 4],
             exits: 0,
             exempt: Vec::new(),
+            gates: Vec::new(),
         }
     }
 
@@ -627,6 +638,7 @@ impl Run {
             Phase::Fill => self.fill(input, s)?,
             Phase::Labs => self.labs(input, s)?,
             Phase::Ramparts => self.ramparts(input, s)?,
+            Phase::GateRoads => self.gate_roads(s)?,
             Phase::Done => return Ok(Step::Done),
         }
         self.phase = self.phase.next();
@@ -660,6 +672,7 @@ impl Run {
             Phase::Fill => "fill",
             Phase::Labs => "labs",
             Phase::Ramparts => "ramparts",
+            Phase::GateRoads => "gate roads",
             Phase::Done => "done",
         }
     }
@@ -1078,7 +1091,26 @@ impl Run {
         let plan = defence::plan(input, &protect, s)?;
         let level =
             earliest_level(StructureType::Rampart, 0).ok_or(PlanError::NoRoom("rampart level"))?;
-        defence::apply(&mut self.board, input, &plan, level)?;
+        self.gates = defence::apply(&mut self.board, input, &plan, level)?;
+        Ok(())
+    }
+
+    /// Phase 9: a road from the hub to each exit gate with none yet, from the line's level. A gate
+    /// no route reaches from the hub gets no road (the plan stands without it: creeps still pass
+    /// the gate), so one such gate does not cost the room its plan.
+    fn gate_roads(&mut self, s: &mut Scratch) -> Result<(), PlanError> {
+        let hub = self.core()?.hub;
+        let level =
+            earliest_level(StructureType::Rampart, 0).ok_or(PlanError::NoRoom("rampart level"))?;
+        for g in std::mem::take(&mut self.gates) {
+            if self.board.has_road(g) {
+                continue;
+            }
+            match roads::road(&mut self.board, hub, g, 0, level, Gate::Ramparts, s) {
+                Ok(_) | Err(PlanError::NoRoom("road")) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(())
     }
 }

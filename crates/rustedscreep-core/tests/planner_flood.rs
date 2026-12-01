@@ -9,8 +9,9 @@ mod common;
 use common::harness;
 use std::time::Instant;
 
-use rustedscreep_consts::{ROOM_AREA, StructureType};
+use rustedscreep_consts::{CONSTRUCTION_COST_ROAD_SWAMP_RATIO, ROOM_AREA, StructureType};
 use rustedscreep_core::movement::{TerrainKind, Tile};
+use rustedscreep_core::planner::layout::Gate;
 use rustedscreep_core::planner::rules::earliest_level;
 use rustedscreep_core::planner::{MAX_LEVEL, Scratch, flood, validate};
 use rustedscreep_core::scheduler::Step;
@@ -51,10 +52,18 @@ fn stepping_with_a_new_scratch_each_step_gives_the_same_plan() {
 /// ground, or a tile the plan keeps clear, which the layout does not record). Prints each plan's
 /// counts and the corpus' totals (2026-11-23: 214 plans, 1011 ramparts of which 338 gates off
 /// roads, 4635 walls, where every one of the 5646 was a rampart before).
+///
+/// ADR-033 amendment 1 (the user's request, 2026-12-01): every exit gate (a gate next to that
+/// ground) stands on a road, and a road only the gates need serves the ramparts from the line's
+/// level. Prints the road tiles only the gates need and their build cost (`CONSTRUCTION_COST` of a
+/// road, times `CONSTRUCTION_COST_ROAD_SWAMP_RATIO` on swamp). 2026-12-01: the same 214 plans,
+/// 1011 ramparts and 4635 walls, and 0 gates off roads.
 #[test]
 fn every_line_is_walls_but_its_gates() {
     let first = earliest_level(StructureType::Rampart, 0).expect("ramparts");
+    let road_cost = StructureType::Road.construction_cost().expect("road cost");
     let (mut plans, mut ramparts, mut walls, mut gates) = (0u32, 0u32, 0u32, 0u32);
+    let (mut exits, mut gate_tiles, mut gate_energy) = (0u32, 0u32, 0u32);
     harness::each(|room, mode, input| {
         let Ok(layout) = flood::plan(input, &mut Scratch::default()) else {
             return;
@@ -110,18 +119,45 @@ fn every_line_is_walls_but_its_gates() {
         }
         let mut off_road = 0u16;
         for r in layout.of(StructureType::Rampart) {
-            if under(r.tile) || has(r.tile, StructureType::Road) {
+            if under(r.tile) {
                 continue;
             }
-            assert!(
-                r.tile.neighbors().any(|(_, n)| region[n.index()] != 0),
-                "{what}: the rampart at {:?} is no gate",
-                r.tile
-            );
+            let exit = r.tile.neighbors().any(|(_, n)| region[n.index()] != 0);
+            if exit {
+                exits += 1;
+                assert!(
+                    has(r.tile, StructureType::Road),
+                    "{what}: the exit gate at {:?} has no road",
+                    r.tile
+                );
+            }
+            if has(r.tile, StructureType::Road) {
+                continue;
+            }
+            assert!(exit, "{what}: the rampart at {:?} is no gate", r.tile);
             off_road += 1;
         }
+        // The road tiles only the gates need: no other gate's structure is served by them.
+        let (mut own_tiles, mut own_energy) = (0u32, 0u32);
+        for need in &layout.needs {
+            let only_ramparts = Gate::ALL
+                .iter()
+                .all(|&g| (g == Gate::Ramparts) == (need.from[g.index()] != u8::MAX));
+            if !only_ramparts {
+                continue;
+            }
+            assert_eq!(need.from[Gate::Ramparts.index()], first, "{what}: {need:?}");
+            own_tiles += 1;
+            own_energy += match input.terrain.kind(need.tile) {
+                TerrainKind::Swamp => road_cost * CONSTRUCTION_COST_ROAD_SWAMP_RATIO,
+                _ => road_cost,
+            };
+        }
+        gate_tiles += own_tiles;
+        gate_energy += own_energy;
         println!(
-            "{what}: ramparts {}, walls {}, gates off roads {off_road}, regions {regions}",
+            "{what}: ramparts {}, walls {}, gates off roads {off_road}, regions {regions}, \
+             gate road tiles {own_tiles} ({own_energy} energy)",
             layout.count(StructureType::Rampart, MAX_LEVEL),
             layout.count(StructureType::Wall, MAX_LEVEL)
         );
@@ -131,6 +167,12 @@ fn every_line_is_walls_but_its_gates() {
     });
     assert!(plans > 0);
     println!("{plans} plans: {ramparts} ramparts ({gates} gates off roads), {walls} walls");
+    println!(
+        "{exits} exit gates, all on roads; {gate_tiles} road tiles only the gates need, \
+         {gate_energy} energy to build ({:.1} tiles and {:.0} energy a plan)",
+        f64::from(gate_tiles) / f64::from(plans),
+        f64::from(gate_energy) / f64::from(plans)
+    );
 }
 
 #[test]

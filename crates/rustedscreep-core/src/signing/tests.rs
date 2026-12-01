@@ -995,11 +995,21 @@ fn a_signer_lost_early_counts_a_death_there() {
     );
 }
 
+/// The user's request (2026-12-01, ADR-030 amendment 1): a sign found replaced on a later visit is
+/// written over, however often that owner replaced it before. One answer short of
+/// `max_overwrites`, the old count gave the room up and the signer stood next to the other text
+/// without signing.
 #[test]
-fn a_replaced_sign_counts_an_overwrite() {
+fn a_sign_replaced_since_the_last_visit_is_written_over() {
     let mut w = World::new();
+    w.all_signed(w.time);
     let r = room("E3N2");
-    w.signing.book.entry(r, 0).expect("entry").state = SignState::Signed;
+    {
+        let e = w.signing.book.entry(r, 0).expect("entry");
+        e.state = SignState::Signed;
+        e.seen = 0;
+        e.overwrites = (w.cfg.max_overwrites - 1) as u8;
+    }
     w.seen.push(Seen {
         name: r,
         controller: Controller::Foreign { level: 2 },
@@ -1007,10 +1017,18 @@ fn a_replaced_sign_counts_an_overwrite() {
         sign: SignSeen::Other,
         towers: Vec::new(),
     });
-    w.add_signer(pos(r, 10, 25));
+    w.add_signer(pos(r, 21, 21));
     w.begin();
     let e = w.signing.book().get(r).expect("entry");
-    assert_eq!((e.state, e.overwrites), (SignState::Unsigned, 1));
+    assert_eq!((e.state, e.overwrites), (SignState::Unsigned, 0));
+    let c = w.cfg;
+    assert!(w.signing.book().due_at(r, &c) <= w.time);
+    w.work();
+    assert!(
+        w.intents()
+            .iter()
+            .any(|i| matches!(i, CreepIntent::SignController { .. }))
+    );
     // The server's own sign: nothing a player writes shows.
     w.seen[0].sign = SignSeen::System;
     w.time += 1;
@@ -1019,6 +1037,52 @@ fn a_replaced_sign_counts_an_overwrite() {
         w.signing.book().get(r).map(|e| e.state),
         Some(SignState::System)
     );
+}
+
+/// The text read on one tick and another on the next: the owner answered while the signer stood
+/// there, which counts toward `max_overwrites`; at the cap the room waits `retry_ticks`, and the
+/// signer next to the controller does not sign it.
+#[test]
+fn a_sign_replaced_while_the_signer_is_there_counts_an_answer() {
+    let mut w = World::new();
+    w.all_signed(w.time);
+    let r = room("E3N2");
+    w.signing.book.entry(r, 0).expect("entry").state = SignState::Unsigned;
+    w.seen.push(Seen {
+        name: r,
+        controller: Controller::Foreign { level: 2 },
+        controller_at: Some(pos(r, 20, 20)),
+        sign: SignSeen::Ours,
+        towers: Vec::new(),
+    });
+    w.add_signer(pos(r, 21, 21));
+    let signs = |w: &World| {
+        w.intents()
+            .iter()
+            .filter(|i| matches!(i, CreepIntent::SignController { .. }))
+            .count()
+    };
+    for round in 1..=w.cfg.max_overwrites {
+        w.seen[0].sign = SignSeen::Ours;
+        w.begin();
+        assert_eq!(
+            w.signing.book().get(r).map(|e| e.state),
+            Some(SignState::Signed)
+        );
+        w.time += 1;
+        w.seen[0].sign = SignSeen::Other;
+        w.begin();
+        assert_eq!(
+            w.signing.book().get(r).map(|e| u32::from(e.overwrites)),
+            Some(round)
+        );
+        w.work();
+        let given_up = round == w.cfg.max_overwrites;
+        assert_eq!(signs(&w), usize::from(!given_up), "round {round}");
+        w.time += 1;
+    }
+    let c = w.cfg;
+    assert!(w.signing.book().due_at(r, &c) > w.time);
 }
 
 #[test]

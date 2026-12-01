@@ -100,7 +100,9 @@ pub struct Entry {
     pub towers: Vec<Tile>,
     /// Signers lost there since the last sign. Unit: creeps.
     pub deaths: u8,
-    /// Times the text was found replaced there. Unit: signs.
+    /// Times the owner answered the signer while one was there: a sign issued that did not show
+    /// on the next read, or the text read on one tick and replaced on the next. A replaced text
+    /// found on a later visit sets it back to 0. Unit: signs.
     pub overwrites: u8,
 }
 
@@ -118,7 +120,7 @@ impl Entry {
         }
     }
 
-    /// Whether a signer gave up on it for `retry_ticks`: too many signers lost or signs replaced.
+    /// Whether a signer gave up on it for `retry_ticks`: too many signers lost or signs answered.
     pub fn given_up(&self, cfg: &SignConfig) -> bool {
         u32::from(self.deaths) >= cfg.max_deaths || u32::from(self.overwrites) >= cfg.max_overwrites
     }

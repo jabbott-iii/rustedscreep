@@ -106,9 +106,11 @@ impl Board {
         }
     }
 
-    /// Whether the controller, a source or the mineral stands on `t`.
+    /// Whether the controller, a source or the mineral stands on `t`. The mineral's tile stays one
+    /// once the extractor is planned over it: the mineral still blocks creeps there, and no road or
+    /// rampart may go on it.
     pub fn natural(&self, t: Tile) -> bool {
-        self.what.get(t.index()) == Some(&NATURAL)
+        self.what.get(t.index()) == Some(&NATURAL) || self.mineral == Some(t)
     }
 
     pub fn has_road(&self, t: Tile) -> bool {
@@ -438,11 +440,13 @@ impl Board {
     }
 
     /// Fills `grid` with the room as planned so far: terrain at `profile`'s costs, planned roads
-    /// at road cost, planned obstacles blocked (movement's footprints, V235).
+    /// at road cost, planned obstacles and the natural objects blocked (movement's footprints,
+    /// V235). A natural object stands on a terrain wall in every generated room (V228), so this
+    /// changes nothing there; it keeps a road search off one that a test room puts on open ground.
     pub fn cost_grid(&self, grid: &mut CostGrid, profile: CostProfile) {
         let objects = (0..ROOM_AREA).filter_map(move |i| {
             let t = Tile::from_index(i)?;
-            if self.structure(t).is_some_and(blocks) {
+            if self.structure(t).is_some_and(blocks) || self.natural(t) {
                 Some((t, Footprint::Blocked))
             } else if self.has_road(t) {
                 Some((t, Footprint::Road))
@@ -621,5 +625,63 @@ mod tests {
             kind_rank(w[1].kind),
             w[1].tile.index()
         )));
+    }
+
+    /// A test room may put the mineral (or a source) on open ground, though every generated room
+    /// puts it on a wall (V228). Its tile stays natural once the extractor is planned over it, so
+    /// a road search walks around it and no road goes on it (the validator calls a road there a
+    /// bad tile, as the scout sim's W2N1 showed once a gate road crossed one).
+    #[test]
+    fn a_road_goes_around_a_mineral_on_open_ground() {
+        // A corridor along y = 10 from x = 6 to 14, walled above and below but for swamp at
+        // x = 10, with the mineral on open ground at (10, 10): the straight way through the
+        // mineral is the cheapest, so only the mineral's block sends the road round.
+        let mut raw = vec![0u8; ROOM_AREA];
+        let mut set = |x: u8, y: u8, v: Terrain| {
+            raw[usize::from(y) * usize::from(ROOM_SIZE) + usize::from(x)] = v as u8;
+        };
+        for x in 6..=14 {
+            let side = if x == 10 {
+                Terrain::Swamp
+            } else {
+                Terrain::Wall
+            };
+            set(x, 9, side);
+            set(x, 11, side);
+        }
+        set(30, 30, Terrain::Wall);
+        set(40, 40, Terrain::Wall);
+        let t = TerrainGrid::from_row_major(&raw).expect("length");
+        let sources = [tile(40, 40)];
+        let mineral = tile(10, 10);
+        let input = PlanInput {
+            terrain: &t,
+            controller: tile(30, 30),
+            sources: &sources,
+            mineral: Some(mineral),
+            spawn: None,
+        };
+        let mut b = Board::new(&input);
+        assert!(b.place(StructureType::Extractor, mineral).is_some());
+        assert!(b.natural(mineral) && !b.walkable(mineral));
+        assert!(!b.can_place(StructureType::Road, mineral));
+        let mut s = crate::planner::Scratch::default();
+        let (from, to) = (tile(5, 10), tile(15, 10));
+        crate::planner::roads::road(&mut b, from, to, 0, 2, Gate::Base, &mut s)
+            .expect("a way round");
+        assert!(!b.has_road(mineral));
+        assert!(b.has_road(from) && b.has_road(to));
+        // The road steps round the mineral, so it has no gap there: its tiles join `from` to `to`.
+        let mut seen = vec![from];
+        let mut stack = vec![from];
+        while let Some(t) = stack.pop() {
+            for (_, n) in t.neighbors() {
+                if b.has_road(n) && !seen.contains(&n) {
+                    seen.push(n);
+                    stack.push(n);
+                }
+            }
+        }
+        assert!(seen.contains(&to), "a gap in {seen:?}");
     }
 }

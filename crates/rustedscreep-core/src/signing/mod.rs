@@ -41,6 +41,10 @@
 //!
 //! The live signer walks its trip, signs when it stands next to a controller that does not show the
 //! text, and then takes the due room nearest it that it can reach and that no seen tower reaches.
+//! A sign whose text differs from [`SIGN_TEXT`] in any way counts as not showing it, so the signer
+//! writes over every other player's sign it reaches. The one exception is an owner who answers
+//! while a signer is there (`sign.max_overwrites` times, [`Entry::overwrites`]): that room waits
+//! `sign.retry_ticks`, so a sign war costs a few intents, not one every tick.
 //! A signer that walks into a room with another owner's towers it was not sized for stands on the
 //! entrance's edge tile, so the engine carries it back out (V151). One that dies before its life
 //! ends counts a death in the room it was in. One with nothing left it can reach ends its life
@@ -527,9 +531,14 @@ impl Signing {
 
     /// Updates each room read for the signer this tick (rooms that can have a controller only).
     ///
-    /// A sign issued last tick that does not show now counts as replaced, like a sign found
-    /// replaced: an owner whose code signs in the same tick would otherwise draw a sign every tick.
-    /// An unsigned room given up on keeps its retry clock while a signer passes through.
+    /// Any text but [`SIGN_TEXT`] reads as unsigned, so the room is due and the signer writes
+    /// over it. Only an owner who answers while a signer is there counts as replacing the sign
+    /// ([`Entry::overwrites`]): a sign issued last tick that does not show now (the owner's code
+    /// signed in the same tick), or the text seen on the last tick and gone on this one. Such an
+    /// owner would otherwise draw a sign every tick, or draw the signer back as soon as it leaves.
+    /// A sign found replaced on a later visit is no answer: the count starts over and the signer
+    /// writes over it. An unsigned room given up on keeps its retry clock while a signer passes
+    /// through.
     fn observe(&mut self, snap: &Snapshot, cfg: &SignConfig) {
         let rooms = &snap.rooms;
         let now = self.time;
@@ -555,10 +564,16 @@ impl Signing {
                 (_, SignSeen::None | SignSeen::Other) => SignState::Unsigned,
             };
             let tried = self.signing == Some(name);
+            // The text was read on the last tick: a signer has stood there since.
+            let watched = was_signed && before.seen.saturating_add(1) >= now;
             if e.state == SignState::Signed {
                 e.deaths = 0;
-            } else if (was_signed || tried) && e.state == SignState::Unsigned {
-                e.overwrites = e.overwrites.saturating_add(1);
+            } else if e.state == SignState::Unsigned {
+                if tried || watched {
+                    e.overwrites = e.overwrites.saturating_add(1);
+                } else if was_signed {
+                    e.overwrites = 0;
+                }
             }
             e.controller = tile.or(e.controller);
             e.towers.clear();
