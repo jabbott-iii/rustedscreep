@@ -54,7 +54,7 @@ pub use budget::{Budget, Cap, Off, Tier};
 pub use fault::{Fault, FaultLog, FaultRecord, SUPPRESSED_JOBS, Suppressed};
 pub use load::CpuLoad;
 pub use pixels::{PixelEvent, PixelStats, Pixels, Waiver};
-pub use slice::{Clock, Commit, Job, JobState, Report, Step, Stop, TickCpu, TickStats};
+pub use slice::{Clock, Commit, Job, JobState, Report, Share, Step, Stop, TickCpu, TickStats};
 pub use wheel::{RING, SleepWheel};
 
 use crate::config::SchedulerConfig;

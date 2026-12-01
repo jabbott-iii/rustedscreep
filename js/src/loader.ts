@@ -116,6 +116,8 @@ export interface Glue {
   operatorsSummary?: () => string;
   /** One line about pixels: the settings, the bucket, the account's pixels, the calls and the Standard waiver (P9.8, ADR-051). */
   pixelsSummary?: () => string;
+  /** One line about offense: the CPU share and launch cap, per home its yield, share, charges and first refusal (P10.1, ADR-053). */
+  offenseSummary?: () => string;
 }
 
 /** Loader state kept in Memory, so it survives a halt. Read at boot and written only on incidents. */
@@ -788,6 +790,11 @@ export class Loader {
     return this.summary('pixelsSummary', 'pixels summary');
   }
 
+  /** Console command `rustedscreep.offense()`: the wasm's offense budget summary (CPU share, launch cap, homes; ADR-053). */
+  offense(): string {
+    return this.summary('offenseSummary', 'offense summary');
+  }
+
   /** Console command `rustedscreep.terminals()`: the wasm's terminal-balancing summary (settings, terminals, sends; ADR-047). */
   terminals(): string {
     return this.summary('terminalsSummary', 'terminals summary');
@@ -815,7 +822,7 @@ export class Loader {
       | 'constsSummary' | 'movementSummary' | 'spawnerSummary' | 'openingSummary' | 'plannerSummary'
       | 'remoteSummary' | 'signSummary' | 'scoutSummary' | 'claimsSummary' | 'mineralsSummary'
       | 'labsSummary' | 'factorySummary' | 'terminalsSummary' | 'marketSummary' | 'powerSummary'
-      | 'operatorsSummary' | 'pixelsSummary',
+      | 'operatorsSummary' | 'pixelsSummary' | 'offenseSummary',
     noun: string,
   ): string {
     const call = this.glue[name];

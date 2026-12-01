@@ -45,6 +45,7 @@ mod logging;
 mod market;
 mod minerals;
 mod movement;
+mod offense;
 mod opening;
 mod operators;
 mod persist;
@@ -111,6 +112,8 @@ struct State {
     operators: operators::OperatorsGlue,
     /// Pixels (P9.8, ADR-051): the calls from a full bucket and the Standard waiver after one.
     pixels: pixels::PixelsGlue,
+    /// Offense (P10.1, ADR-053): the energy and CPU budgets every offense spend passes.
+    offense: offense::OffenseGlue,
     /// Defense (P7): the threat assessment of hostile creeps in owned rooms (P7.1), the towers
     /// (P7.2), the safe-mode triggers (P7.4), the defenders (P7.5) and the remote defenders (P7.6).
     defense: defense::DefenseGlue,
@@ -178,6 +181,7 @@ pub fn game_loop() {
                     power,
                     operators,
                     pixels,
+                    offense,
                     defense,
                     persist,
                     consts,
@@ -254,6 +258,14 @@ pub fn game_loop() {
                 // at a tick's start, so `pixels.enabled=false` in the record holds after a reset.
                 let threat = defense.threats().open() > 0;
                 let waive = pixels.begin(snapshot, &cfg.scheduler, &cfg.pixels, threat);
+                // P10.1 (ADR-053): the offense budgets' tick (no JS call): the homes, the CPU share,
+                // the last tick in the base load's mean, and the homes with an open threat.
+                offense.begin(
+                    snapshot,
+                    sched.last_tick(),
+                    defense.threats().open_rooms(),
+                    &cfg.offense,
+                );
                 let overrides_in_force = runtime.overrides_loaded();
                 let mut tick =
                     sched.begin_with(&snapshot.tick, &cfg.scheduler, scheduler::GameClock, waive);
@@ -376,6 +388,13 @@ pub fn game_loop() {
                     );
                 }
                 opening.set_overflows(power.overflows());
+                // P10.1 (ADR-053): each home's yield for its offense share, and the share the
+                // upgraders leave out while a sortie the home funded is out, before the upgrading
+                // job.
+                {
+                    let (_, upgrading) = opening.haul_parts();
+                    offense.plan(upgrading, &cfg.offense);
+                }
                 // Critical: the static miners (P3.1), the haulers (P3.3), the upgraders' plan
                 // (P3.4), the opening's workers and their spawn requests (P2.4), then the spawn
                 // plan, after the Critical jobs that request creeps (P2.3).
@@ -1030,6 +1049,19 @@ pub fn pixels_summary() -> String {
             Err(_) => String::from("rustedscreep pixels: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep pixels: state unavailable"))
+}
+
+/// Exported to JS as `offenseSummary`, for the `rustedscreep.offense()` console command (P10.1,
+/// ADR-053): one line with the switch, the CPU share and the launch cap, then per home its yield,
+/// share, charges, and the first refusal a sortie would get now.
+#[wasm_bindgen(js_name = "offenseSummary")]
+pub fn offense_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state.offense.summary(&state.config.get().offense),
+            Err(_) => String::from("rustedscreep offense: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep offense: state unavailable"))
 }
 
 /// The Optional market job's counters for the `rustedscreep.market()` console command.

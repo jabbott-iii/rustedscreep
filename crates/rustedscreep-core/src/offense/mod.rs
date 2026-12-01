@@ -1,0 +1,55 @@
+//! Offense (ROADMAP P10, SPEC §4a to §4c): the bot's attacks on other players' rooms.
+//!
+//! SPEC §4c asks that offense have "its own energy and CPU budget" and never starve the economy or
+//! defense. ROADMAP P10 builds that budget first (P10.1, ADR-053), before any offense creep exists,
+//! so that every later offense item (target selection, squads, boosts, the sortie's state machine,
+//! and P11's siege breaker) spends only through it.
+//!
+//! # The three limits
+//!
+//! - **Energy** ([`OffenseBudget::launch`]). A home room (an owned room that pays for a sortie)
+//!   may spend on offense at most `offense.income_pct` of its yield per creep life
+//!   ([`CREEP_LIFE_TIME`](rustedscreep_consts::CREEP_LIFE_TIME) ticks): the energy that reaches
+//!   its controller's stores, as the upgraders' plan counts it
+//!   ([`crate::economy::UpgradePlan::delivered`]). The limit is a rolling window: the charges of
+//!   the last creep life sum to at most that share. A sortie is charged its whole cost when it
+//!   launches, and the launch hands out a [`Grant`] that its creeps' spawns (and, from P10.4, its
+//!   boosts) draw from. While a sortie the home funded is staged or out, the upgraders' budget
+//!   leaves the same share out ([`OffenseBudget::upkeep`], `economy::Upgrading::set_offense`), so
+//!   the upgraders are sized to what offense leaves them.
+//! - **CPU a tick** ([`OffenseBudget::share_mut`]). Offense work may spend at most
+//!   `offense.cpu_pct` of `Game.cpu.limit` in one tick, on top of its tiers' caps, through
+//!   [`crate::scheduler::Share`]. Each squad is one unit of its job, so the cap stops work between
+//!   squads, never inside one: a squad moves whole or holds for the tick. The last squad run can
+//!   take the tick's offense CPU past the share by its own cost.
+//! - **CPU to launch** ([`OffenseBudget::check`]). A sortie launches only while the base load's
+//!   mean ([`crate::scheduler::CpuLoad`]: each loop's CPU less its Optional work's) plus the
+//!   sortie's estimated CPU a tick is at most `offense.launch_cpu_pct` of the limit, and the bucket
+//!   holds at least `offense.bucket_min`.
+//!
+//! # Who comes first
+//!
+//! Offense creeps spawn at [`PRIORITY_OFFENSE`], below every economy and defense role. The spawn
+//! queue never spends a room's energy around a request that waits for it
+//! ([`crate::spawning::Spawner`]), so an offense creep spawns only once every other request the
+//! room has is met. A home with an open threat funds nothing (defense first), and nothing is funded
+//! while `offense.enabled` is off, the default (the user's choice, ADR-053).
+//!
+//! # What a reset does
+//!
+//! Nothing here is persisted. A global reset (the game discarding the bot's JS heap) loses the
+//! charges, so each home counts as having spent its whole share at the reset: it funds no sortie
+//! for one creep life after the tick it is first seen ([`Refusal::Opens`]). That fails closed: a
+//! push to `main`, which resets the global, cannot hand out a fresh allowance. The base load's
+//! mean starts again too, so no sortie launches before it holds `offense.cpu_mean_loops` loops.
+
+mod budget;
+#[cfg(test)]
+mod budget_tests;
+
+pub use budget::{Grant, Home, OffenseBudget, Refusal};
+
+/// The spawn priority of every offense creep: below every economy and defense role, the lowest of
+/// which is the power hauler's 62 (`economy::PRIORITY_POWER_HAULER`), and below the signer's 70
+/// and the explorer's 72 (SPEC §4b: "below economy and defense").
+pub const PRIORITY_OFFENSE: u8 = 60;

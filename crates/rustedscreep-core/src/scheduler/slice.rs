@@ -138,6 +138,72 @@ impl Commit {
     }
 }
 
+/// CPU that a group of jobs shares within one tick, on top of their tiers' caps (P10.1, ADR-053:
+/// offense work's `offense.cpu_pct` of the CPU limit). A job call made through
+/// [`TickCpu::run_units_in`] or [`TickCpu::run_steps_in`] stops at the lower of its tier's cap and
+/// the tick's CPU when the call opened plus what the share has left. The call's CPU, from its first
+/// clock reading to its last with what its units committed, is then taken from the share.
+///
+/// Units stay whole: the slicer checks the cap between batches, never inside a unit, so a unit that
+/// holds one squad's whole tick runs whole or not at all. So a call with any share left runs at
+/// least one unit, and, as with a tier's cap, its last batch can pass the share's end by its
+/// overshoot (the module docs bound it): a group's CPU in a tick is at most its share plus the cost
+/// of the last batch it ran. That CPU is taken from the share too. A call whose clock reading went
+/// bad or broke takes the whole share, so a group cannot spend more than its share on readings the
+/// slicer could not trust.
+///
+/// It is neither `Clone` nor `Copy`, so a call cannot spend from a copy while the group's other
+/// calls see the whole share again.
+#[derive(Debug, Default, PartialEq)]
+pub struct Share {
+    cpu: f64,
+    spent: f64,
+    stops: u32,
+}
+
+impl Share {
+    /// A share of `cpu` for one tick. A NaN, infinite, or negative value reads as 0. Unit: CPU.
+    pub fn new(cpu: f64) -> Self {
+        Self {
+            cpu: if cpu.is_finite() && cpu > 0.0 {
+                cpu
+            } else {
+                0.0
+            },
+            spent: 0.0,
+            stops: 0,
+        }
+    }
+
+    /// The CPU the share holds this tick. Unit: CPU.
+    pub fn cpu(&self) -> f64 {
+        self.cpu
+    }
+
+    /// The CPU its calls took this tick, overshoot included. Unit: CPU.
+    pub fn spent(&self) -> f64 {
+        self.spent
+    }
+
+    /// The CPU left this tick, never below 0. Unit: CPU.
+    pub fn left(&self) -> f64 {
+        (self.cpu - self.spent).max(0.0)
+    }
+
+    /// Calls of the share that stopped at a cap this tick, its own or their tier's.
+    pub fn stops(&self) -> u32 {
+        self.stops
+    }
+
+    fn take(&mut self, used: f64, trusted: bool) {
+        if !trusted || !used.is_finite() {
+            self.spent = self.spent.max(self.cpu);
+        } else if used > 0.0 {
+            self.spent += used;
+        }
+    }
+}
+
 /// This tick's counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TickStats {
@@ -148,7 +214,8 @@ pub struct TickStats {
     /// Units and steps run.
     pub units: u32,
     pub faults: u32,
-    /// Jobs stopped by their tier's cap.
+    /// Jobs stopped by their tier's cap or by a [`Share`]'s (which [`Share::stops`] counts on its
+    /// own).
     pub budget_stops: u32,
     /// Job calls skipped because their tier was off.
     pub tier_off: u32,
@@ -295,7 +362,26 @@ impl<'a, C: Clock> TickCpu<'a, C> {
     where
         F: FnMut(u32, &mut Commit) -> Result<(), Fault>,
     {
-        self.slice(job, state, Some(count), |i, commit| {
+        self.slice(job, state, Some(count), None, |i, commit| {
+            unit(i, commit).map(|()| Step::More)
+        })
+    }
+
+    /// [`Self::run_units`] within `share` as well as the tier's cap ([`Share`]): the call stops at
+    /// whichever comes first, and its CPU is taken from the share. A share with nothing left runs
+    /// nothing and reads no clock.
+    pub fn run_units_in<F>(
+        &mut self,
+        job: &Job,
+        state: &mut JobState,
+        count: u32,
+        share: &mut Share,
+        mut unit: F,
+    ) -> Report
+    where
+        F: FnMut(u32, &mut Commit) -> Result<(), Fault>,
+    {
+        self.slice(job, state, Some(count), Some(share), |i, commit| {
             unit(i, commit).map(|()| Step::More)
         })
     }
@@ -307,7 +393,21 @@ impl<'a, C: Clock> TickCpu<'a, C> {
     where
         F: FnMut(u32, &mut Commit) -> Result<Step, Fault>,
     {
-        self.slice(job, state, None, |i, commit| step(i, commit))
+        self.slice(job, state, None, None, |i, commit| step(i, commit))
+    }
+
+    /// [`Self::run_steps`] within `share` as well as the tier's cap, as [`Self::run_units_in`].
+    pub fn run_steps_in<F>(
+        &mut self,
+        job: &Job,
+        state: &mut JobState,
+        share: &mut Share,
+        mut step: F,
+    ) -> Report
+    where
+        F: FnMut(u32, &mut Commit) -> Result<Step, Fault>,
+    {
+        self.slice(job, state, None, Some(share), |i, commit| step(i, commit))
     }
 
     /// Records the tick for the summary. Dropping does the same; this only reads better.
@@ -323,12 +423,15 @@ impl<'a, C: Clock> TickCpu<'a, C> {
     }
 
     /// The shared loop. `count` is `Some(n)` for a unit job (indices wrap from the saved cursor) and
-    /// `None` for a step job (indices count up from 0, and a fault stops the job).
+    /// `None` for a step job (indices count up from 0, and a fault stops the job). With a `share`,
+    /// the cap is also the call's first reading plus what the share has left, and the call's CPU is
+    /// taken from it.
     fn slice<F>(
         &mut self,
         job: &Job,
         state: &mut JobState,
         count: Option<u32>,
+        share: Option<&mut Share>,
         mut run: F,
     ) -> Report
     where
@@ -354,9 +457,14 @@ impl<'a, C: Clock> TickCpu<'a, C> {
             };
         }
         // A reading never lowers `spent()` (`used` only rises and commits only add), so a job that
-        // starts at or past its cap would stop without running: skip the clock read.
-        if self.spent() >= cap {
+        // starts at or past its cap would stop without running: skip the clock read. The same holds
+        // for a share with nothing left.
+        let share_left = share.as_deref().map(Share::left);
+        if self.spent() >= cap || share_left.is_some_and(|l| l <= 0.0) {
             self.stats.budget_stops = self.stats.budget_stops.saturating_add(1);
+            if let Some(s) = share {
+                s.stops = s.stops.saturating_add(1);
+            }
             return Report {
                 ran: 0,
                 faults: 0,
@@ -372,6 +480,7 @@ impl<'a, C: Clock> TickCpu<'a, C> {
         let bad_before = self.stats.bad_samples;
         let mut spent = self.sample();
         let opened = spent;
+        let cap = share_left.map_or(cap, |l| cap.min(opened + l));
         let stop = loop {
             let left = cap - spent;
             if left.is_nan() || left <= 0.0 {
@@ -452,6 +561,12 @@ impl<'a, C: Clock> TickCpu<'a, C> {
             && used > 0.0
         {
             self.optional += used;
+        }
+        if let Some(s) = share {
+            s.take(used, self.stats.bad_samples == bad_before);
+            if stop == Stop::Budget {
+                s.stops = s.stops.saturating_add(1);
+            }
         }
         self.stats.units = self.stats.units.saturating_add(ran);
         self.stats.faults = self.stats.faults.saturating_add(faults);
@@ -1222,5 +1337,148 @@ mod tests {
         let (_, reads, cost) = run_from(stale, Some(0));
         assert_eq!(reads, 4, "re-measured after the heavy unit");
         assert!(cost.is_some_and(|c| (c - 0.1).abs() < 1e-9), "{cost:?}");
+    }
+
+    /// A share stops its calls at its CPU across calls in one tick: each call is capped at what is
+    /// left, its CPU is taken from the share, and once the share is spent a call runs nothing and
+    /// reads no clock. The tier's cap still applies inside a larger share.
+    #[test]
+    fn a_share_caps_its_calls_across_the_tick() {
+        let cfg = SCHEDULER_MMO;
+        let mut sched = Scheduler::default();
+        let clock = FakeClock::default();
+        let (mut first, mut second) = (JobState::default(), JobState::default());
+        let mut share = Share::new(5.0);
+        let mut tick = sched.begin(&full_tick(1), &cfg, clock.clone());
+        // Unit costs of 1 CPU: the batches (1, then half of what is left at the measured cost) end
+        // exactly at the share's 5 CPU.
+        let report = tick.run_units_in(&CRIT, &mut first, 100, &mut share, |_, _| {
+            clock.spend(1.0);
+            Ok(())
+        });
+        assert_eq!((report.ran, report.stop), (5, Stop::Budget));
+        assert!((share.spent() - 5.0).abs() < 1e-9, "{}", share.spent());
+        assert_eq!(share.left(), 0.0);
+        let reads = clock.reads.get();
+        let report = tick.run_units_in(&CRIT, &mut second, 100, &mut share, |_, _| {
+            panic!("the share is spent");
+        });
+        assert_eq!((report.ran, report.stop), (0, Stop::Budget));
+        assert_eq!(clock.reads.get(), reads, "no clock read for a spent share");
+        assert_eq!(share.stops(), 2);
+        drop(tick);
+        assert_eq!(sched.last_tick().expect("recorded").stats.budget_stops, 2);
+
+        // Two calls split one share: the second gets what the first left.
+        let clock = FakeClock::default();
+        let mut share = Share::new(6.0);
+        let mut tick = sched.begin(&full_tick(2), &cfg, clock.clone());
+        let a = tick.run_units_in(&CRIT, &mut first, 2, &mut share, |_, _| {
+            clock.spend(1.0);
+            Ok(())
+        });
+        assert_eq!((a.ran, a.stop), (2, Stop::Done));
+        assert!((share.left() - 4.0).abs() < 1e-9);
+        let b = tick.run_units_in(&CRIT, &mut second, 100, &mut share, |_, _| {
+            clock.spend(1.0);
+            Ok(())
+        });
+        assert_eq!((b.ran, b.stop), (4, Stop::Budget));
+        assert!((share.spent() - 6.0).abs() < 1e-9);
+        drop(tick);
+
+        // A share larger than the tier's room: the tier's cap stops the call.
+        let clock = FakeClock::default();
+        let mut share = Share::new(f64::from(CPU_TICK_LIMIT_MAX));
+        let mut tick = sched.begin(&full_tick(3), &cfg, clock.clone());
+        let cap = tick.budget().ceiling;
+        clock.spend(cap - 3.0);
+        let report = tick.run_units_in(&CRIT, &mut first, 100, &mut share, |_, _| {
+            clock.spend(1.0);
+            Ok(())
+        });
+        assert_eq!(report.stop, Stop::Budget);
+        assert!(
+            tick.spent() <= cap + 1.0,
+            "{} > {}",
+            tick.spent(),
+            cap + 1.0
+        );
+        assert!((share.spent() - f64::from(report.ran)).abs() < 1e-9);
+    }
+
+    /// A unit is never split: one that costs more than the share runs whole, and its overshoot is
+    /// taken from the share, which is then spent. Committed intents count as well.
+    #[test]
+    fn a_unit_runs_whole_and_its_overshoot_spends_the_share() {
+        let mut sched = Scheduler::default();
+        let clock = FakeClock::default();
+        let mut state = JobState::default();
+        let mut share = Share::new(2.0);
+        let mut tick = sched.begin(&full_tick(1), &SCHEDULER_MMO, clock.clone());
+        let report = tick.run_units_in(&CRIT, &mut state, 3, &mut share, |_, commit| {
+            clock.spend(3.0);
+            commit.intents(5);
+            Ok(())
+        });
+        assert_eq!((report.ran, report.stop), (1, Stop::Budget));
+        let unit = 3.0 + 5.0 * INTENT_CPU_COST;
+        assert!((share.spent() - unit).abs() < 1e-9, "{}", share.spent());
+        assert_eq!(share.left(), 0.0);
+        assert_eq!(state.next(), 1, "the next tick resumes at the next squad");
+    }
+
+    /// A bad reading during a call takes the whole share (the call's CPU is unknown), and a share
+    /// made from a bad value holds nothing, so its calls never run.
+    #[test]
+    fn a_bad_reading_or_value_leaves_no_share() {
+        let mut sched = Scheduler::default();
+        let clock = FakeClock::default();
+        let mut state = JobState::default();
+        let mut share = Share::new(8.0);
+        let mut tick = sched.begin(&full_tick(1), &SCHEDULER_MMO, clock.clone());
+        let report = tick.run_units_in(&CRIT, &mut state, 1, &mut share, |_, _| {
+            clock.spend(0.5);
+            // The reading after the unit is bad: it keeps the last good one.
+            clock.script.borrow_mut().push(f64::NAN);
+            Ok(())
+        });
+        assert_eq!(report.ran, 1);
+        assert_eq!(share.left(), 0.0);
+        assert_eq!(share.spent(), 8.0);
+        for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            let mut share = Share::new(bad);
+            assert_eq!(share.cpu(), 0.0, "{bad}");
+            let report = tick.run_steps_in(&CRIT, &mut state, &mut share, |_, _| {
+                panic!("an empty share runs nothing");
+            });
+            assert_eq!(report.stop, Stop::Budget);
+        }
+    }
+
+    /// A step job runs within a share the same way, and an off tier runs nothing and takes
+    /// nothing from the share.
+    #[test]
+    fn steps_run_within_a_share_and_an_off_tier_takes_nothing() {
+        let mut sched = Scheduler::default();
+        let clock = FakeClock::default();
+        let mut state = JobState::default();
+        let mut share = Share::new(3.0);
+        // Loop 0: Optional is in warm-up.
+        let mut tick = sched.begin(&full_tick(1), &SCHEDULER_MMO, clock.clone());
+        let off = tick.run_steps_in(&OPT, &mut state, &mut share, |_, _| {
+            panic!("the tier is off");
+        });
+        assert_eq!(off.stop, Stop::TierOff);
+        assert_eq!((share.spent(), share.stops()), (0.0, 0));
+        let mut steps = 0u32;
+        let report = tick.run_steps_in(&CRIT, &mut state, &mut share, |_, _| {
+            clock.spend(1.0);
+            steps += 1;
+            Ok(Step::More)
+        });
+        assert_eq!((report.ran, report.stop), (3, Stop::Budget));
+        assert_eq!(steps, 3);
+        assert!((share.spent() - 3.0).abs() < 1e-9);
     }
 }

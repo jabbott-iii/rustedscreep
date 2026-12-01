@@ -103,6 +103,7 @@ const ROWS = [
   ['32 Power (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'power-sim.mjs')], true],
   ['33 Power creeps (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'operator-sim.mjs')], true],
   ['34 Pixels (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'pixel-sim.mjs')], true],
+  ['35 Offense budgets (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'offense-sim.mjs')], true],
 ];
 
 function main() {

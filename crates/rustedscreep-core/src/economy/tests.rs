@@ -7759,6 +7759,42 @@ fn upgraders_raise_the_upgrade_rate() {
     }
 }
 
+/// P10.1 (ADR-053): the offense share a home funds while a sortie is out
+/// (`Upgrading::set_offense`, from `offense::OffenseBudget::upkeep`) comes out of the upgraders'
+/// budget energy for energy, so their bodies cost no more than before, and setting it back to 0
+/// gives the same plan as a room that never funded a sortie. Two identical worlds, one with the
+/// share set.
+#[test]
+fn the_upgraders_leave_the_offense_share_out() {
+    let plan = |w: &World| {
+        let (_, up, _) = w.upgrading.room_states().next().expect("a room");
+        up.expect("an upgrading plan").clone()
+    };
+    let spend = |p: &UpgradePlan| p.body.map_or(0, |b| u64::from(b.cost())) * u64::from(p.want);
+    let mut base = World::new(6, SPAWN_ENERGY_CAPACITY);
+    let mut with = World::new(6, SPAWN_ENERGY_CAPACITY);
+    // As `upgraders_raise_the_upgrade_rate`: by 6000 ticks the controller container stands and
+    // the haulers bring it energy.
+    base.run(6000);
+    with.run(6000);
+    let before = plan(&base);
+    assert_eq!(plan(&with), before, "the two worlds run alike");
+    let share = before.delivered * u64::from(crate::config::OFFENSE_MMO.income_pct) / 100;
+    assert!(share > 0, "the room has a yield: {}", before.delivered);
+    with.upgrading.set_offense(with.room, share);
+    base.run(1);
+    with.run(1);
+    let (a, b) = (plan(&with), plan(&base));
+    assert_eq!(a.delivered, b.delivered);
+    assert_eq!(a.upkeep, b.upkeep + share);
+    assert_eq!(a.budget(), b.budget().saturating_sub(share));
+    assert!(spend(&a) <= spend(&b), "{} > {}", spend(&a), spend(&b));
+    with.upgrading.set_offense(with.room, 0);
+    base.run(1);
+    with.run(1);
+    assert_eq!(plan(&with), plan(&base));
+}
+
 /// With `upgrading.enabled` off no upgrader is ordered (none on any tick, spawning ones counted), the
 /// view never gives the controller's energy away, and the workers are never solved as under
 /// upgraders: `worker_repeats` does not cap their WORK parts (their proportions come from the

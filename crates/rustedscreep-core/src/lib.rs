@@ -29,6 +29,8 @@
 //! - [`signing`]: the controller signer.
 //! - [`expansion`]: scouting for expansion: the atlas of the rooms near the homes, the explorer,
 //!   and the observers.
+//! - [`offense`]: attacks on other players' rooms; so far the energy and CPU budgets every offense
+//!   spend passes (P10.1).
 //! - [`persist`]: the binary formats and the manager of the RawMemory segments (strings the game
 //!   keeps between ticks) that survive a global reset.
 //! - [`config`]: every threshold, the server profiles, and the runtime overrides.
@@ -57,6 +59,7 @@ pub mod expansion;
 pub mod intents;
 pub mod market;
 pub mod movement;
+pub mod offense;
 pub mod persist;
 pub mod planner;
 pub mod profiler;

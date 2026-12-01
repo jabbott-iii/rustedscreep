@@ -78,6 +78,7 @@ game's console, for example `rustedscreep.scheduler()` for `schedulerSummary`:
 | `labsSummary` | `rustedscreep.labs()` | The labs' targets and goals, then each room's lab state, its last read, its roles, its job, its hauler, and its counters since boot (P9.2, ADR-045) |
 | `factorySummary` | `rustedscreep.factory()` | The factory's settings and pace, then each room's factory state, its last read, its job, its hauler, and its counters since boot (P9.3, ADR-046) |
 | `powerSummary` | `rustedscreep.power()` | Power processing's settings and the GPL, then each room's power spawn state, its last read, its hauler, and its counters since boot (P9.6, ADR-049) |
+| `offenseSummary` | `rustedscreep.offense()` | The offense budgets: the switch, the CPU share and launch cap, and each home's yield, share, charges, and first refusal (P10.1, ADR-053) |
 | `persistSummary`, `persistTest` | `rustedscreep.persist()`, `rustedscreep.persistTest(bytes)` | The segments in use; a write and read-back test |
 | `configSummary`, `configSet`, `configUnset`, `configReset` | `rustedscreep.config()` and the same names | The config in force; set, remove, or clear overrides |
 | `constsSummary` | `rustedscreep.consts()` | The constants self-check: this build's constants against the server's |

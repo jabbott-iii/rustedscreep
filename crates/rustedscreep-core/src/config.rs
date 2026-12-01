@@ -1477,6 +1477,51 @@ pub const PIXELS_MMO: PixelsConfig = PixelsConfig {
     settle_ticks: 10,
 };
 
+/// Offense budgets (ROADMAP P10.1, ADR-053, `offense::OffenseBudget`): the energy and CPU every
+/// offense spend must pass, enforced before any offense creep exists. `docs/TUNING.md` gives each
+/// one's rationale and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OffenseConfig {
+    /// Runs offense. Off, the budget funds no sortie, whatever its other checks say. Default off
+    /// (the user's choice, ADR-053): on the MMO an attack hits a real player. Unit: flag.
+    pub enabled: bool,
+    /// The lowest controller level of a home that funds a sortie. The default, 6, is the first
+    /// level `CONTROLLER_STRUCTURES` allows labs at, so a sortie's boosts can be prepared (P10.4).
+    /// Unit: RCL. Safe range 1 to 8.
+    pub min_level: u32,
+    /// The share of a home's yield per creep life (the energy that reaches its controller's
+    /// stores, `economy::UpgradePlan::delivered`) that offense may spend over a rolling creep life.
+    /// The upgraders' budget leaves the same share out while a sortie the home funded is staged or
+    /// out. Unit: percent. Safe range 1 to 100.
+    pub income_pct: u32,
+    /// The share of `Game.cpu.limit` that offense work may spend in one tick, on top of its tiers'
+    /// caps. It is checked between squads, so a squad runs whole or holds for the tick, and the
+    /// last squad run can take the tick's offense CPU past the share by its own cost. Unit:
+    /// percent. Safe range 1 to 100.
+    pub cpu_pct: u32,
+    /// A sortie launches only while the base load's mean (`scheduler::CpuLoad`: each loop's CPU
+    /// less its Optional work's) plus the sortie's estimated CPU a tick is at most this share of
+    /// `Game.cpu.limit`. Unit: percent. Safe range 1 to 100.
+    pub launch_cpu_pct: u32,
+    /// The lowest bucket, read at the tick's start, at which a sortie launches. Unit: CPU. Safe
+    /// range 0 to `CPU_BUCKET_MAX`.
+    pub bucket_min: u32,
+    /// The loops the base load's mean covers for the launch check. A global launches no sortie
+    /// before its mean holds this many. Unit: loops. Safe range 1 to 100000.
+    pub cpu_mean_loops: u32,
+}
+
+/// The MMO's offense budgets.
+pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
+    enabled: false,
+    min_level: 6,
+    income_pct: 25,
+    cpu_pct: 25,
+    launch_cpu_pct: 80,
+    bucket_min: 5_000,
+    cpu_mean_loops: CREEP_LIFE_TIME,
+};
+
 /// Every subsystem's thresholds: one server profile's values, or those values with the runtime
 /// overrides applied ([`overrides::Store::config`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1510,6 +1555,7 @@ pub struct Config {
     pub power: PowerConfig,
     pub power_creeps: PowerCreepsConfig,
     pub pixels: PixelsConfig,
+    pub offense: OffenseConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1552,6 +1598,7 @@ pub const MMO: Profile = Profile {
         power: POWER_MMO,
         power_creeps: POWER_CREEPS_MMO,
         pixels: PIXELS_MMO,
+        offense: OFFENSE_MMO,
     },
 };
 
@@ -1712,7 +1759,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 232;
+pub const FIELD_COUNT: usize = 239;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2436,6 +2483,20 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         true
     ),
     number!(pixels, "PixelsConfig", settle_ticks, 1, 1_000, true),
+    flag!(offense, "OffenseConfig", enabled, true),
+    number!(offense, "OffenseConfig", min_level, 1, 8, true),
+    number!(offense, "OffenseConfig", income_pct, 1, 100, true),
+    number!(offense, "OffenseConfig", cpu_pct, 1, 100, true),
+    number!(offense, "OffenseConfig", launch_cpu_pct, 1, 100, true),
+    number!(
+        offense,
+        "OffenseConfig",
+        bucket_min,
+        0,
+        CPU_BUCKET_MAX,
+        true
+    ),
+    number!(offense, "OffenseConfig", cpu_mean_loops, 1, 100_000, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -2733,6 +2794,7 @@ mod tests {
             power: _,
             power_creeps: _,
             pixels: _,
+            offense: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -2954,7 +3016,16 @@ mod tests {
             bucket_min: _,
             settle_ticks: _,
         } = PIXELS_MMO;
-        let expected: [(&str, &[&str]); 29] = [
+        let OffenseConfig {
+            enabled: _,
+            min_level: _,
+            income_pct: _,
+            cpu_pct: _,
+            launch_cpu_pct: _,
+            bucket_min: _,
+            cpu_mean_loops: _,
+        } = OFFENSE_MMO;
+        let expected: [(&str, &[&str]); 30] = [
             (
                 "loader",
                 &[
@@ -3292,6 +3363,18 @@ mod tests {
                 ],
             ),
             ("pixels", &["enabled", "bucket_min", "settle_ticks"]),
+            (
+                "offense",
+                &[
+                    "enabled",
+                    "min_level",
+                    "income_pct",
+                    "cpu_pct",
+                    "launch_cpu_pct",
+                    "bucket_min",
+                    "cpu_mean_loops",
+                ],
+            ),
         ];
         let mut total = 0;
         for (group, names) in expected {

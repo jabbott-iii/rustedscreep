@@ -16,9 +16,10 @@
 //! hauling plan's haulers, the opening's planned workers at its capacity, and the mineral miner
 //! and haulers while the room mines (P9.1, [`Upgrading::set_minerals`]), its lab hauler while
 //! its labs have work (P9.2, [`Upgrading::set_labs`]), its factory hauler and the factory's
-//! energy while it compresses (P9.3, [`Upgrading::set_factory`]), and its power hauler while one
+//! energy while it compresses (P9.3, [`Upgrading::set_factory`]), its power hauler while one
 //! lives or is wanted (P9.6, [`Upgrading::set_power`]; the power spawn's energy is only what the
-//! controller container has no room for, so it is not counted). The rest pays for the
+//! controller container has no room for, so it is not counted), and the offense share of its yield
+//! while a sortie it funded is staged or out (P10.1, [`Upgrading::set_offense`]). The rest pays for the
 //! upgraders' bodies and what they upgrade ([`upgrader_plan`]): one body, sized and counted so they
 //! spend it all, at most one per post and, at level 8, at most `CONTROLLER_MAX_UPGRADE_PER_TICK`
 //! WORK parts in all (V188). Workers that build take energy from the same stores before the
@@ -290,6 +291,9 @@ struct UpgradeRoom {
     /// The power hauler's body over a creep life while one lives or is wanted
     /// ([`Upgrading::set_power`], P9.6).
     power: u64,
+    /// The offense share of its yield while a sortie it funded is staged or out
+    /// ([`Upgrading::set_offense`], P10.1).
+    offense: u64,
     stats: UpgradeStats,
 }
 
@@ -378,6 +382,7 @@ impl Upgrading {
                         labs: 0,
                         factory: 0,
                         power: 0,
+                        offense: 0,
                         stats: UpgradeStats::default(),
                     },
                 ),
@@ -600,6 +605,20 @@ impl Upgrading {
             && let Some(r) = self.rooms.get_mut(i)
         {
             r.power = energy;
+        }
+    }
+
+    /// Sets the energy `room` funds offense with in a creep life while a sortie it funded is staged
+    /// or out (`offense::OffenseBudget::upkeep`, P10.1, ADR-053): `offense.income_pct` of the
+    /// room's yield, left out of the upgraders' budget so the upgraders are sized to what offense
+    /// leaves. It holds until set again; a room with none set counts 0.
+    pub fn set_offense(&mut self, room: RoomName, energy: u64) {
+        if let Ok(i) = self
+            .rooms
+            .binary_search_by_key(&room.packed_repr(), |r| r.name.packed_repr())
+            && let Some(r) = self.rooms.get_mut(i)
+        {
+            r.offense = energy;
         }
     }
 
@@ -1097,7 +1116,8 @@ impl Upgrading {
             .saturating_add(r.minerals)
             .saturating_add(r.labs)
             .saturating_add(r.factory)
-            .saturating_add(r.power);
+            .saturating_add(r.power)
+            .saturating_add(r.offense);
         let Some((grid, version)) = movement.room_grid(name, mcfg, commit) else {
             return;
         };
