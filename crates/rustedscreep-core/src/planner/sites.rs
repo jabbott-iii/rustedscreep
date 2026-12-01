@@ -9,7 +9,9 @@
 //! spawn must keep one, V174; counting as posts the tiles of sources with only one) and off a
 //! later source's ground (which may be all that source has);
 //! the controller container and link stand at `CONTROLLER_LINK_RANGE`, so every tile next to them
-//! is in upgrade range (V187); a source link stands next to its mining tile and out of
+//! is in upgrade range (V187), and the link goes where the most upgrade posts are next to both it
+//! and the container, so upgraders there drain the link first and fall back on the container
+//! (ADR-052); a source link stands next to its mining tile and out of
 //! `RECEIVER_RANGE`, or it would read as a controller link, and there is none where the controller
 //! link is next to the mining tile (that link takes the miner's energy); no link takes the hub or
 //! the hub link's tile; a link never closes a passage (`keeps_neighbours_connected`) or takes a
@@ -150,12 +152,26 @@ pub fn containers(
             && !natural_near(t)
             && !board.roles.mining.contains(&t)
     };
+    // The controller link goes beside the container (ADR-052, [`links`]): a standing one that
+    // [`links`] will adopt where there is one, else a tile at `CONTROLLER_LINK_RANGE` where a new
+    // one fits. A new container takes a tile with such a neighbor first, then the cheapest.
+    let standing_link = tiles().find(|&t| {
+        t.range(input.controller) <= RECEIVER_RANGE
+            && board.stands(StructureType::Link, t)
+            && link_fits(board, t)
+    });
+    let link_beside = |t: Tile, board: &Board| match standing_link {
+        Some(l) => l.range(t) <= 1,
+        None => t.neighbors().any(|(_, l)| {
+            l.range(input.controller) == CONTROLLER_LINK_RANGE && link_fits(board, l)
+        }),
+    };
     let pick = |range: u8, board: &Board| {
         tiles()
             .filter(|&t| t.range(input.controller) == range && fits(t, board))
-            .filter_map(|t| cost(s, t).map(|d| (d, t.index(), t)))
+            .filter_map(|t| cost(s, t).map(|d| (!link_beside(t, board), d, t.index(), t)))
             .min()
-            .map(|(_, _, t)| t)
+            .map(|(_, _, _, t)| t)
     };
     // A standing container within upgrading range that fits keeps its role (ADR-026), whatever its
     // range: the haulers and upgraders already use it (`economy::mining` reads it so).
@@ -206,6 +222,22 @@ fn posts(board: &Board, controller: Tile, feeds: &[Tile]) -> usize {
         .count()
 }
 
+/// Upgrade posts next to both the controller container `container` and a controller link on
+/// `link`: walkable tiles within `RECEIVER_RANGE` of the controller, the container's own tile
+/// among them (an upgrader may stand on it), from which an upgrader can withdraw from either
+/// store.
+fn shared_posts(board: &Board, controller: Tile, container: Tile, link: Tile) -> usize {
+    tiles()
+        .filter(|&t| {
+            t != link
+                && t.range(controller) <= RECEIVER_RANGE
+                && board.walkable(t)
+                && t.range(container) <= 1
+                && t.range(link) <= 1
+        })
+        .count()
+}
+
 /// Every link, in the build order of the module docs. `hub_link` is the tile the core keeps for
 /// it next to the storage and the hub.
 pub fn links(
@@ -220,7 +252,9 @@ pub fn links(
     // source link.
     let fits = |board: &Board, t: Tile| t != hub && t != hub_link && link_fits(board, t);
     // The controller link: a standing link within upgrading range that fits (ADR-026), else the
-    // most upgrade posts with the container, then the nearest the hub.
+    // most upgrade posts next to both it and the container, so upgraders there can drain the link
+    // and fall back on the container (ADR-052), then the most upgrade posts in all, then the
+    // nearest the hub.
     let container = board.roles.controller_container;
     let controller_link = tiles()
         .filter(|&t| {
@@ -231,9 +265,11 @@ pub fn links(
         })
         .filter_map(|t| {
             let feeds: Vec<Tile> = container.into_iter().chain([t]).collect();
+            let shared = container.map_or(0, |c| shared_posts(board, input.controller, c, t));
             let d = cost(s, t)?;
             Some((
                 !board.stands(StructureType::Link, t),
+                usize::MAX - shared,
                 usize::MAX - posts(board, input.controller, &feeds),
                 d,
                 t.index(),
@@ -241,7 +277,7 @@ pub fn links(
             ))
         })
         .min()
-        .map(|(_, _, _, _, t)| t)
+        .map(|(_, _, _, _, _, t)| t)
         .ok_or(PlanError::NoRoom("controller link"))?;
     board
         .place_role(StructureType::Link, controller_link)
@@ -414,6 +450,99 @@ mod tests {
         links(&mut b, &input, hub, hub_link, &mut s).expect("links");
         assert_eq!(b.roles.hub_link, Some(hub_link));
         assert_ne!(b.roles.source_links, vec![Some(hub_link)]);
+    }
+
+    /// The input of an open room with its controller at (25, 10), one source far off, and `walls`.
+    fn controller_room(walls: &[Tile]) -> (TerrainGrid, [Tile; 1], Tile) {
+        let sources = [tile(40, 40)];
+        let controller = tile(25, 10);
+        let mut all = walls.to_vec();
+        all.extend([sources[0], controller]);
+        (terrain(&all), sources, controller)
+    }
+
+    /// ADR-052: the controller link takes the tile at `CONTROLLER_LINK_RANGE` with the most
+    /// upgrade posts next to both it and the container (here one beside the container), so the
+    /// upgraders there can drain the link and fall back on the container.
+    #[test]
+    fn the_controller_link_goes_beside_the_container() {
+        let (t, sources, controller) = controller_room(&[]);
+        let input = PlanInput {
+            terrain: &t,
+            controller,
+            sources: &sources,
+            mineral: None,
+            spawn: None,
+        };
+        let mut b = Board::new(&input);
+        reserve(&mut b, &input);
+        let (hub, hub_link) = (tile(25, 25), tile(26, 26));
+        let mut s = Scratch::default();
+        containers(&mut b, &input, hub, &mut s).expect("containers");
+        let container = b.roles.controller_container.expect("a container");
+        let best = tiles()
+            .filter(|&l| l.range(controller) == CONTROLLER_LINK_RANGE && link_fits(&b, l))
+            .map(|l| shared_posts(&b, controller, container, l))
+            .max()
+            .expect("a link tile");
+        links(&mut b, &input, hub, hub_link, &mut s).expect("links");
+        let link = b.roles.controller_link.expect("a link");
+        assert_eq!(link.range(controller), CONTROLLER_LINK_RANGE);
+        assert!(link.range(container) <= 1, "{link:?} {container:?}");
+        assert_eq!(shared_posts(&b, controller, container, link), best);
+    }
+
+    /// ADR-052: where the cheapest tile for the controller container has no tile beside it at
+    /// `CONTROLLER_LINK_RANGE` (walls on the rest of its row at that range, so (25, 12) is the one
+    /// tile nearest the hub there and its only neighbors at that range are walls), the container
+    /// goes where a link can stand beside it, and the link does.
+    #[test]
+    fn the_container_goes_where_a_link_can_stand_beside_it() {
+        let walls = [tile(23, 12), tile(24, 12), tile(26, 12), tile(27, 12)];
+        let (t, sources, controller) = controller_room(&walls);
+        let input = PlanInput {
+            terrain: &t,
+            controller,
+            sources: &sources,
+            mineral: None,
+            spawn: None,
+        };
+        let mut b = Board::new(&input);
+        reserve(&mut b, &input);
+        let (hub, hub_link) = (tile(25, 25), tile(26, 26));
+        let mut s = Scratch::default();
+        containers(&mut b, &input, hub, &mut s).expect("containers");
+        let container = b.roles.controller_container.expect("a container");
+        assert_ne!(container, tile(25, 12));
+        assert_eq!(container.range(controller), CONTROLLER_LINK_RANGE);
+        links(&mut b, &input, hub, hub_link, &mut s).expect("links");
+        let link = b.roles.controller_link.expect("a link");
+        assert!(link.range(container) <= 1, "{link:?} {container:?}");
+    }
+
+    /// ADR-052 with ADR-026: a standing controller link keeps its tile, and a new controller
+    /// container goes beside it rather than on the cheapest tile.
+    #[test]
+    fn a_new_container_goes_beside_a_standing_link() {
+        let (t, sources, controller) = controller_room(&[]);
+        let input = PlanInput {
+            terrain: &t,
+            controller,
+            sources: &sources,
+            mineral: None,
+            spawn: None,
+        };
+        let standing = tile(27, 8);
+        let mut b = Board::new(&input);
+        b.set_standing(&[(StructureType::Link, standing)]);
+        reserve(&mut b, &input);
+        let (hub, hub_link) = (tile(25, 25), tile(26, 26));
+        let mut s = Scratch::default();
+        containers(&mut b, &input, hub, &mut s).expect("containers");
+        let container = b.roles.controller_container.expect("a container");
+        assert!(container.range(standing) <= 1, "{container:?}");
+        links(&mut b, &input, hub, hub_link, &mut s).expect("links");
+        assert_eq!(b.roles.controller_link, Some(standing));
     }
 
     /// Terrain that leaves the controller two tiles at `CONTROLLER_LINK_RANGE`, one of them next

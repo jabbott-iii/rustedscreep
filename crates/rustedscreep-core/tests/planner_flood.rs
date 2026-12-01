@@ -10,9 +10,10 @@ use common::harness;
 use std::time::Instant;
 
 use rustedscreep_consts::{CONSTRUCTION_COST_ROAD_SWAMP_RATIO, ROOM_AREA, StructureType};
+use rustedscreep_core::economy::RECEIVER_RANGE;
 use rustedscreep_core::movement::{TerrainKind, Tile};
 use rustedscreep_core::planner::layout::Gate;
-use rustedscreep_core::planner::rules::earliest_level;
+use rustedscreep_core::planner::rules::{blocks, earliest_level};
 use rustedscreep_core::planner::{MAX_LEVEL, Scratch, flood, validate};
 use rustedscreep_core::scheduler::Step;
 
@@ -172,6 +173,62 @@ fn every_line_is_walls_but_its_gates() {
          {gate_energy} energy to build ({:.1} tiles and {:.0} energy a plan)",
         f64::from(gate_tiles) / f64::from(plans),
         f64::from(gate_energy) / f64::from(plans)
+    );
+}
+
+/// ADR-052 (the user's request, 2026-12-01) on the whole corpus in every mode: the controller link
+/// stands where at least one upgrade post is next to both it and the controller container, so an
+/// upgrader there can drain the link and fall back on the container. A post is a tile within
+/// `RECEIVER_RANGE` of the controller that a creep can stand on once the plan is built (no terrain
+/// wall, natural object, or planned obstacle), the container's own tile among them. Prints how far
+/// the link stands from the container and the posts next to both (2026-12-01: 211 of 214 plans
+/// with the link next to the container and 3 at range 2, 4.22 such posts a plan; with the earlier
+/// rule, the most posts next to either, 194 plans had none and the mean was 0.19).
+#[test]
+fn the_controller_link_stands_beside_its_container() {
+    let (mut plans, mut shared_sum) = (0u32, 0usize);
+    let mut by_range = [0u32; 8];
+    harness::each(|room, mode, input| {
+        let Ok(layout) = flood::plan(input, &mut Scratch::default()) else {
+            return;
+        };
+        let what = format!("{} {mode:?}", room.name);
+        let (Some(container), Some(link)) = (
+            layout.roles.controller_container,
+            layout.roles.controller_link,
+        ) else {
+            panic!("{what}: no controller container or link");
+        };
+        let standable = |t: Tile| {
+            !t.is_edge()
+                && input.terrain.kind(t) != TerrainKind::Wall
+                && t != input.controller
+                && !input.sources.contains(&t)
+                && input.mineral != Some(t)
+                && !layout.items.iter().any(|i| i.tile == t && blocks(i.kind))
+        };
+        let shared = (0..ROOM_AREA)
+            .filter_map(Tile::from_index)
+            .filter(|&t| {
+                t.range(input.controller) <= RECEIVER_RANGE
+                    && standable(t)
+                    && t.range(container) <= 1
+                    && t.range(link) <= 1
+            })
+            .count();
+        assert!(
+            shared > 0,
+            "{what}: no post next to both the link {link:?} and the container {container:?}"
+        );
+        plans += 1;
+        shared_sum += shared;
+        let range = usize::from(link.range(container)).min(by_range.len() - 1);
+        by_range[range] += 1;
+    });
+    assert!(plans > 0);
+    println!(
+        "{plans} plans: link to container by range {by_range:?}, {:.2} posts next to both a plan",
+        shared_sum as f64 / f64::from(plans)
     );
 }
 

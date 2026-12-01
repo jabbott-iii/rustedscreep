@@ -28,8 +28,9 @@
 //! one of its fed stores (the container while a counted source is hauled, the controller links
 //! while one is sent; the container's own tile too), off the mining plan's mining tiles and link
 //! tiles, but `upgrading.free_tiles` of those next to the first fed store (the container while it
-//! is fed), the ones nearest the spawn, kept free for the haulers and the workers; best first: next
-//! to the most stores, then the farthest from the spawn. Each upgrader holds one post (range 0: it
+//! is fed), the ones next to the fewest stores and then nearest the spawn, kept free for the
+//! haulers and the workers; best first: next to the most stores, then the farthest from the
+//! spawn. So the posts next to both the container and a link go to upgraders (ADR-052). Each upgrader holds one post (range 0: it
 //! is never shoved off it).
 //!
 //! One tick, as rustedscreep-wasm drives it:
@@ -54,11 +55,11 @@
 //! the tick its store would run dry: when it holds no more than one tick's upgrade (its WORK parts
 //! as the plan's body had them when it was first seen, the tick after its order: bodies are not in
 //! the snapshot; after a global reset, the plan's body then). Its withdraw runs before its upgrade in the same
-//! tick (V45, V46), so the upgrade spends the new energy. It takes from the first store next to it
-//! whose energy left this tick covers its free space, controller links before the container
-//! (energy left in a link holds back the next send), else from the one with the most left. A
-//! withdraw asks for exactly the energy claimed, its free space or what the store has left after
-//! this tick's other claims.
+//! tick (V45, V46), so the upgrade spends the new energy. It takes from a controller link next to
+//! it while one has energy left this tick, and from the container only once none has (ADR-052):
+//! energy left in the link shrinks the room the next send can fill (`links.send_min`), so the
+//! link is drained first even when that is a smaller withdraw. A withdraw asks for exactly the
+//! energy claimed, its free space or what the store has left after this tick's other claims.
 //!
 //! Upgraders keep their posts between ticks in the heap; after a global reset each takes the post it
 //! stands on, else the first free one in id order. Nothing is read from or written to `Memory`.
@@ -843,7 +844,7 @@ impl Upgrading {
                 && free > 0
                 && store.energy <= threshold
                 && let Some(r) = self.rooms.get_mut(ri)
-                && let Some(k) = pick_store(&r.stores, at, free)
+                && let Some(k) = pick_store(&r.stores, at)
                 && let Some(s) = r.stores.get_mut(k)
             {
                 // Exactly what it claims: with no amount it would take all it finds, and when the
@@ -1162,13 +1163,16 @@ impl Upgrading {
                 ));
             }
         }
-        // The free tiles: next to the first fed store (the container while it is fed), nearest
-        // the spawn, where the haulers and the workers come from.
+        // The free tiles: next to the first fed store (the container while it is fed), next to
+        // the fewest stores (so the posts next to both the container and a link stay the
+        // upgraders', ADR-052), then nearest the spawn, where the haulers and the workers come
+        // from.
         if let Some(&access) = stores.first() {
             posts.sort_by(|a, b| {
                 let near = |p: Position| range(p, access) <= NEAR;
                 near(b.3)
                     .cmp(&near(a.3))
+                    .then(a.0.cmp(&b.0))
                     .then(a.1.cmp(&b.1))
                     .then(a.2.cmp(&b.2))
             });
@@ -1337,26 +1341,13 @@ pub(super) fn upgrader_lead(plan: &UpgradePlan, scfg: &SpawnConfig) -> u32 {
     lead(scfg, &body, walk)
 }
 
-/// The store an upgrader at `at` with `free` room withdraws from (module docs): of those next to
-/// it with energy left this tick, the first whose energy covers `free` (the links come first in
-/// `stores`), else the one with the most. Its index in `stores`.
-pub(super) fn pick_store(
-    stores: &[(Store, Position, u32)],
-    at: Position,
-    free: u32,
-) -> Option<usize> {
-    let near = |s: &&(Store, Position, u32)| s.2 > 0 && range(at, s.1) <= NEAR;
+/// The store an upgrader at `at` withdraws from (module docs): the first next to it with energy
+/// left this tick. `stores` lists the controller links first, so the links' energy goes before the
+/// container's (ADR-052). Its index in `stores`.
+pub(super) fn pick_store(stores: &[(Store, Position, u32)], at: Position) -> Option<usize> {
     stores
         .iter()
-        .position(|s| near(&s) && s.2 >= free)
-        .or_else(|| {
-            stores
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| near(s))
-                .max_by_key(|(k, s)| (s.2, std::cmp::Reverse(*k)))
-                .map(|(k, _)| k)
-        })
+        .position(|s| s.2 > 0 && range(at, s.1) <= NEAR)
 }
 
 /// A room's miners and haulers this tick, spawning ones included. Unit: creeps.

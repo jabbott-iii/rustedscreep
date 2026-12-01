@@ -7552,7 +7552,8 @@ fn the_budget_counts_the_flowing_sources_less_every_other_body() {
 /// Uses: UPGRADE_CONTROLLER_POWER, CARRY_CAPACITY, `RECEIVER_RANGE`. A room at RCL5 (its controller
 /// container, then its links): the plan's upgraders come, WORK parts first and `upgrader_carry`
 /// CARRY parts, and stand each on its own post, a walkable tile within upgrading range of the
-/// controller next to a store; the posts are every such tile but the `free_tiles` nearest the spawn;
+/// controller next to a store; the posts are every such tile but the `free_tiles` next to the
+/// fewest stores and then nearest the spawn (ADR-052);
 /// the opening keeps `min_workers` workers of at most `worker_repeats` WORK parts; no intent fails.
 /// Uses also MAX_CREEP_SIZE, CREEP_SPAWN_TIME, SOURCE_ENERGY_CAPACITY, ENERGY_REGEN_TIME: the count
 /// is read once a replacement in progress has spawned and settled (no pre-spawn before P5), within
@@ -7620,8 +7621,8 @@ fn upgraders_take_the_controllers_energy_from_their_posts() {
     let body = plan.body.expect("a body");
     assert!(body.cost() <= plan.capacity);
     // The posts, by brute force over the room: every walkable tile within 3 of the controller
-    // next to a store, off the mining and link tiles, but the `free_tiles` next to the first store
-    // nearest the spawn.
+    // next to a store, off the mining and link tiles, but the `free_tiles` next to the first store,
+    // next to the fewest stores, then nearest the spawn (ADR-052).
     let controller = place(room, w.controller_at);
     let mine = w.mining.plan(room).expect("mining plan");
     let spawn = mine.spawn.expect("a spawn");
@@ -7654,7 +7655,19 @@ fn upgraders_take_the_controllers_energy_from_their_posts() {
         .copied()
         .filter(|&p| tile_of(p).range(access) <= 1)
         .collect();
-    by_access.sort_by_key(|&p| (tile_of(p).range(tile_of(spawn)), tile_key_of(p)));
+    let stores_near = |p: Position| {
+        plan.stores
+            .iter()
+            .filter(|&&s| tile_of(s).range(tile_of(p)) <= 1)
+            .count()
+    };
+    by_access.sort_by_key(|&p| {
+        (
+            stores_near(p),
+            tile_of(p).range(tile_of(spawn)),
+            tile_key_of(p),
+        )
+    });
     let free: Vec<Position> = by_access
         .iter()
         .copied()
@@ -8097,11 +8110,12 @@ fn an_upgrader_never_takes_a_workers_claim() {
     }
 }
 
-/// An upgrader withdraws from the first store next to it whose energy left covers its free room
-/// (the links come first), else from the one with the most: a link with a few energy left does not
-/// cost it a small withdraw now and another next tick while the container holds plenty.
+/// ADR-052 (the user's request, 2026-12-01): an upgrader withdraws from a controller link next to
+/// it while the link has any energy left this tick, and from the container only once it has none,
+/// even when the container could fill it and the link could not: energy left in the link shrinks
+/// the room the next send can fill. A store not next to it is never picked.
 #[test]
-fn an_upgrader_picks_a_store_that_covers_its_take() {
+fn an_upgrader_drains_the_link_before_the_container() {
     use super::upgrading::{Store, pick_store};
     // Any handles: the pick reads only the places and the energy.
     let mut w = World::new(1, SPAWN_ENERGY_CAPACITY);
@@ -8126,26 +8140,17 @@ fn an_upgrader_picks_a_store_that_covers_its_take() {
     };
     let free = CARRY_CAPACITY;
     assert_eq!(
-        pick_store(&with(free, 500), at, free),
+        pick_store(&with(free, 500), at),
         Some(0),
-        "the link covers it"
+        "the link fills it"
     );
     assert_eq!(
-        pick_store(&with(10, 500), at, free),
-        Some(1),
-        "the container does"
-    );
-    assert_eq!(
-        pick_store(&with(10, 30), at, free),
-        Some(1),
-        "neither: the most"
-    );
-    assert_eq!(
-        pick_store(&with(30, 30), at, free),
+        pick_store(&with(1, CONTAINER_CAPACITY), at),
         Some(0),
-        "a tie: the link"
+        "the link's last energy before a full container"
     );
-    assert_eq!(pick_store(&with(0, 0), at, free), None, "nothing near");
+    assert_eq!(pick_store(&with(0, 500), at), Some(1), "then the container");
+    assert_eq!(pick_store(&with(0, 0), at), None, "nothing near");
 }
 
 /// With hauling off at RCL5 the linked source alone engages the upgraders; the other source's

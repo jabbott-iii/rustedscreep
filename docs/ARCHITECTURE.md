@@ -331,11 +331,11 @@ plan's miners, the hauling plan's haulers, the opening's planned workers in the 
 one body (WORK, `upgrader_carry` CARRY, MOVE) and a count that upgrade the most of it, at most one per post and, at level 8,
 `CONTROLLER_MAX_UPGRADE_PER_TICK` WORK in all. Posts are the walkable tiles within 3 of the controller next to a fed store (the
 container while a counted source is hauled, the links while one is sent; the container's own tile too), off the mining and link tiles,
-but the `free_tiles` next to the first fed store nearest the spawn (room for the haulers and the workers); best first (next to the
+but the `free_tiles` next to the first fed store, next to the fewest stores and then nearest the spawn (room for the haulers and the workers, ADR-052); best first (next to the
 most stores, then the farthest from the spawn). After a global reset each upgrader takes the post it stands on. Upgraders are own creeps named `u<room>-<serial>` (`Role::Upgrader`); one request while the room is short (`BodySpec::Exact`,
 `PRIORITY_UPGRADER` 110, held back above the opening watchdog's cap). Each holds a post (range 0). The Standard `upgrading work` job (after
-`hauling work`, one unit per room with an upgrader out of the spawn, by room index) withdraws from the first store next to it whose
-energy left covers its free space (links first), else the fullest, an explicit amount (its free space, at most
+`hauling work`, one unit per room with an upgrader out of the spawn, by room index) withdraws from a controller link next to it while
+one has energy left, else the container (ADR-052), an explicit amount (its free space, at most
 what the store holds less this tick's claims, the workers' included through `Opening::taken`) on the tick its store holds no more than
 one tick's upgrade by its own body (the plan's body when it was first seen), and upgrades every tick it holds energy in range. `Upgrading::view` gives the opening whether the
 upgraders take the controller's energy (from the room's first upgrader until the plan wants none) and which sources they count: the
