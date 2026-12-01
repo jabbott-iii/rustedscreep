@@ -1,0 +1,74 @@
+[h1]rustedscreep[/h1]
+A bot for Screeps: World, written in Rust and compiled to WebAssembly (wasm), with a small TypeScript loader.
+It grows its colony as fast as the game allows, at the lowest CPU per tick (one game turn).
+
+[h2]This version[/h2]
+[list]
+[*]Version {{VERSION}}, build {{BUILD}}. Release notes and file checksums: [url={{REPO}}/releases/tag/{{TAG}}]{{TAG}} on GitHub[/url].
+[*]Source code, roadmap, and status: [url={{REPO}}]{{REPO}}[/url]. MIT license.
+[*]Roadmap phases P0 to P9 have passed: the economy, the base planner, remote mining, defense, expansion, and the late game.
+Offense (P10 and P11) and room visuals (P12) are not built yet.
+[*]Built and tested on the official MMO, shard3. It has not run on a private server yet:
+a server's Node.js may reject the wasm features this build uses (reference types, multi-value, and bulk memory), so try it on yours first.
+[/list]
+
+[h2]Install[/h2]
+Upload the item's files together as one code branch: main.js and rustedscreep_wasm.js, plus rustedscreep_wasm_1.js and so on when they are there.
+Each file becomes the module named after it, and main is the entry module.
+The first tick with the new code prints a boot line; type rustedscreep.status() in the console to check it.
+Whether a private server loads this item as a Workshop bot has not been tested yet.
+
+[h2]Features[/h2]
+[h3]Engine[/h3]
+[list]
+[*]Each tick reads the game once into compact tables, decides in pure Rust, and sends its commands in one checked batch, skipping commands that would change nothing (each one costs CPU).
+[*]CPU tiers: spawning, defense, and harvesting always run; hauling, upgrading, and building stop when the bucket (the CPU the game banks from earlier ticks) is critically low; planning, scouting, and other optional work run only with CPU to spare, spread over several ticks.
+[*]Crash recovery: the loader restarts the bot after a wasm fault, backs off after repeated failures, and sends one notification per incident.
+[*]State kept across code reloads in compact, checksummed RawMemory segments; a missing or damaged record is rebuilt, never fatal.
+[*]A boot-time check of the bot's game constants against the server's.
+[*]Settings you can change from the console (rustedscreep.configSet), each held to a safe range.
+[/list]
+[h3]Movement[/h3]
+[list]
+[*]Shared flow fields and cached paths in each room, a traffic manager that swaps and shoves creeps by priority, and cached routes between rooms.
+[/list]
+[h3]Economy[/h3]
+[list]
+[*]Starts from a bare spawn, recovers on its own from zero creeps, and has watchdogs against deadlocks.
+[*]Static miners on containers and links, a link network, haulers sized from distance and throughput, and upgraders sized to the energy that reaches the controller, which drain the controller link before its container.
+[*]Builders and repairers, and a body solver: no creep body is hardcoded.
+[*]One spawn queue across all rooms, by priority, with each replacement ordered early enough to arrive as the old creep dies.
+[/list]
+[h3]Base planner[/h3]
+[list]
+[*]Plans every structure for every room level from the terrain: a hub by the storage and terminal, extensions, towers, labs, links, and roads.
+[*]A rampart line by minimum cut, closed with walls except at its gates, with roads from the base to each exit gate.
+[*]Places construction sites level by level, and replaces only its own structures that stand in the plan's way.
+[/list]
+[h3]Remote mining[/h3]
+[list]
+[*]Picks neighboring rooms by a profit model, then sends reservers, miners, and haulers and builds roads.
+[*]Abandons contested or unprofitable rooms, evacuates from armed hostiles, and sends remote defenders when a combat simulation says they win.
+[/list]
+[h3]Defense[/h3]
+[list]
+[*]Threat assessment from each hostile creep's body and boosts.
+[*]Tower focus fire and healing, chosen by a combat simulation.
+[*]Rampart and wall upkeep, safe-mode triggers, and defenders spawned only when the towers alone cannot win.
+[/list]
+[h3]Expansion[/h3]
+[list]
+[*]Scouting with an explorer creep and observers, kept in an atlas of nearby rooms.
+[*]Claim scoring that checks each top candidate with the base planner, then claimers and pioneers to build up the new room, within the global control level (GCL) and the CPU limit.
+[/list]
+[h3]Late game[/h3]
+[list]
+[*]Mineral mining, lab reactions for boost compounds, the factory, and terminal balancing between rooms.
+[*]Market trades with price, stock, and credit limits (off until you turn it on).
+[*]Power processing, a power creep operator, and pixels made from a full bucket.
+[/list]
+[h3]Also[/h3]
+[list]
+[*]A controller signer that signs every controller in reach.
+[*]A console summary for every part: rustedscreep.status(), rustedscreep.planner(), rustedscreep.remote(), rustedscreep.labs(), and more.
+[/list]

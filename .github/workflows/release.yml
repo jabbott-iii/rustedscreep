@@ -17,7 +17,8 @@
 # - Never push to main: a push there is a live MMO deploy (ADR-012).
 #
 # Nothing is built for the release: it ships deploy/ as committed at the tag
-# (`npm run stage` wrote it). crates.io publishes first: it refuses what no
+# (`npm run stage` wrote it). The Workshop item's preview image and
+# description come from .github/workshop/ at the tag (ADR-034 amendment 1). crates.io publishes first: it refuses what no
 # check here sees, and nothing else is published until it has taken every
 # crate. The GitHub release and the Workshop item follow, and either can run
 # again.
@@ -142,6 +143,26 @@ jobs:
         with:
           name: deploy
           path: deploy/
+          if-no-files-found: error
+
+      # The Workshop item's page for this release (ADR-034 amendment 1): the
+      # description template filled with the version, the build and the
+      # links, on one line, and the preview image, both checked against the
+      # Workshop's limits. Made here because the workshop job's SteamCMD image
+      # has no Node.
+      - name: Prepare the Workshop page
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          BUILD: ${{ needs.gate.outputs.build }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: node js/tools/workshop.mjs page --version "$VERSION" --build "$BUILD" --tag "$TAG" --repo "$REPO" --out "$RUNNER_TEMP/workshop-page"
+
+      - name: Upload the Workshop page
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workshop-page
+          path: ${{ runner.temp }}/workshop-page/
           if-no-files-found: error
 
   # The three crates, in the order of their dependencies. cargo packages and
@@ -279,9 +300,11 @@ jobs:
   # bots and mods for private servers (VERIFICATION_LOG V318): deploy/'s
   # files, uploaded with SteamCMD's `workshop_build_item` (V319) from the
   # steamcmd/steamcmd image, logged in with the account's cached login
-  # (V320). With no STEAM_WORKSHOP_ITEM_ID variable it makes the item,
-  # private, and says to store its id; with one it updates that item, leaving
-  # its title, description and visibility as they are on Steam.
+  # (V320). Every upload sets the preview image and the description from
+  # the check job's Workshop page (ADR-034 amendment 1). With no
+  # STEAM_WORKSHOP_ITEM_ID variable it makes the item, private, and says to
+  # store its id; with one it updates that item, leaving its title and
+  # visibility as they are on Steam.
   workshop:
     name: Publish the Steam Workshop item
     needs: [gate, check, crates]
@@ -299,6 +322,13 @@ jobs:
         with:
           name: deploy
           path: workshop/content
+
+      # Outside the content folder, so the item's files stay deploy/'s alone.
+      - name: Download the Workshop page
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workshop-page
+          path: workshop/page
 
       # SteamCMD keeps its login in $HOME/Steam/config/config.vdf; the job's
       # container goes with the runner, and the file is removed before.
@@ -329,6 +359,25 @@ jobs:
           content="$PWD/workshop/content"
           item="$PWD/workshop/item.vdf"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          preview="$PWD/workshop/page/preview.png"
+          description=$(cat workshop/page/description.txt)
+          # The check job checked both; a quote, a backslash or a line break
+          # would break the item file's quoted value (V501), and the
+          # Workshop takes at most 8000 bytes (V499).
+          if [ ! -s "$preview" ] || [ -z "$description" ]; then
+            echo "::error::The Workshop page has no preview.png or no description.txt."
+            exit 1
+          fi
+          case "$description" in
+            *'"'* | *'\'* | *$'\n'* | *$'\r'*)
+              echo "::error::The Workshop description has a quote, a backslash or a line break."
+              exit 1
+              ;;
+          esac
+          if [ "$(printf '%s' "$description" | wc -c)" -gt 8000 ]; then
+            echo "::error::The Workshop description is over 8000 bytes."
+            exit 1
+          fi
           {
             echo '"workshopitem"'
             echo '{'
@@ -339,9 +388,10 @@ jobs:
               echo '  "publishedfileid" "0"'
               echo '  "visibility" "2"'
               echo '  "title" "rustedscreep"'
-              echo "  \"description\" \"A Screeps bot written in Rust and compiled to WebAssembly. Source and releases: $url\""
             fi
             echo "  \"contentfolder\" \"$content\""
+            echo "  \"previewfile\" \"$preview\""
+            echo "  \"description\" \"$description\""
             echo "  \"changenote\" \"rustedscreep $VERSION, build $BUILD: $url/releases/tag/$TAG\""
             echo '}'
           } > "$item"

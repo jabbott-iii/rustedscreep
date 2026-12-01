@@ -13,7 +13,8 @@ it ships `deploy/` exactly as committed at the tag.
   (`rustedscreep_wasm.js`, then `rustedscreep_wasm_1.js` and so on when needed; the wasm is compressed with DEFLATE
   before the base64, ADR-040, and ADR-028 splits the text across modules of at most 905709 bytes each). The release notes give the build ID from `main.js` and each file's SHA-256 sum.
 - **The Steam Workshop of Screeps: World** (app 464350): the same files, as one Workshop item. That Workshop is "Server
-  Mods & Bots": it holds bots and mods for private, self-hosted servers, not code for the MMO (V318).
+  Mods & Bots": it holds bots and mods for private, self-hosted servers, not code for the MMO (V318). Each release
+  also sets the item's preview image and its description from `.github/workshop/` (below, "The Workshop page").
 
 ### Why the release ships `deploy/` instead of a fresh build
 
@@ -29,6 +30,25 @@ the GitHub link follows `main`, not tags.
 Only the MMO's support for the wasm features this build uses has been probed (ADR-002, V72). A private server's Node
 may reject them, so PS1 (the private track's first phase) probes a server before the bot is run there. Whether the
 Steam client's private server loads these files as a Workshop bot is unverified (VERIFICATION_LOG §E).
+
+## The Workshop page
+
+The Workshop item's preview image and description live in `.github/workshop/` and are uploaded with every release
+(ADR-034 amendment 1):
+
+- **`preview.svg`** is the image's source. `node js/tools/workshop.mjs preview` renders it to **`preview.png`** with a
+  local headless Chrome (set `CHROME` to its program if it is not `google-chrome` or `chromium`). Commit both: the
+  release uploads the PNG and builds nothing. The PNG must stay under 1 MB (V497); it is a 1024-pixel square.
+- **`description.bbcode`** is the description, in Steam's formatting tags (`[h2]`, `[list]`, `[*]`, `[url=...]`, V500).
+  The release fills in `{{VERSION}}`, `{{BUILD}}`, `{{TAG}}`, and `{{REPO}}`, and joins the lines into one line,
+  since it is not known how SteamCMD reads a line break or an escape inside the item file (V501). So write no double
+  quote and no backslash, and start each heading, list, and item on its own line. The filled text must fit in 8000
+  bytes (V499).
+- `node js/tools/workshop.mjs check` checks both files, the description filled with long sample values, and `npm run
+  test` runs the same checks.
+
+Its status line (which roadmap phases have passed) and its feature list are written by hand. Update them when a phase
+passes or a feature changes, before the release that ships it.
 
 ## Making a release
 
@@ -86,7 +106,7 @@ previous release has finished.
    - and `node js/tools/smoke.mjs deploy base64`, which boots `deploy/`'s own files in the sandbox, as the GitHub link
      delivers them.
 
-   Then it uploads `deploy/` for the later jobs. This is a subset of `npm run check`, which also builds the wasm and runs
+   Then it uploads `deploy/` for the later jobs, and prepares the Workshop page (below, under `workshop`). This is a subset of `npm run check`, which also builds the wasm and runs
    the tool tests and every sandbox sim. This repository has no CI workflow apart from CodeQL, so run the full gate
    before tagging.
 3. **`crates`**, in the `crates-io` environment, runs `cargo publish --workspace --locked` with `CARGO_REGISTRY_TOKEN`.
@@ -103,16 +123,20 @@ previous release has finished.
      `deploy/`'s files, and then publishes it. That way the newest release's files are never half there. A draft
      left by a failed attempt is filled again; a published release is never changed.
    - **`workshop`**, in the `steam-workshop` environment, runs SteamCMD (Valve's command-line Steam client) in the
-     `steamcmd/steamcmd:ubuntu-22` image, pinned by digest (V322).
+     `steamcmd/steamcmd:ubuntu-22` image, pinned by digest (V322). That image has no Node, so the `check` job
+     prepares the Workshop page for it: `node js/tools/workshop.mjs page` fills the description for this version,
+     checks it and the preview, and uploads both as the artifact `workshop-page`.
      - It writes the account's saved login to `$HOME/Steam/config/config.vdf`, then runs
        `steamcmd +login <account> +workshop_build_item item.vdf +quit` with no terminal, so a login that wants a
        password or a code fails instead of waiting (V320).
-     - `item.vdf` (V319) names app 464350, `deploy/`'s files as the item's content folder, and a change note with the
-       version, the build ID, and the GitHub release's address.
+     - `item.vdf` (V319) names app 464350, `deploy/`'s files as the item's content folder, the preview image, the
+       description, and a change note with the version, the build ID, and the GitHub release's address. The job
+       checks the description again first: one line, at most 8000 bytes, with no double quote or backslash.
      - With no `STEAM_WORKSHOP_ITEM_ID` variable, it makes a new item: private (visibility 2, V321), titled
        `rustedscreep`. It then prints the new id, which you store as that variable.
-     - With the variable set, it updates that item's files and change note, leaving its title, description,
-       visibility, and preview image as they are on Steam.
+     - With the variable set, it updates that item's files, preview image, description, and change note, leaving its
+       title and visibility as they are on Steam (V502: the file sets only the keys it gives). A description edited
+       on Steam by hand is replaced by the next release's.
      - The login file is deleted when the step ends.
 
 Re-run a failed job once its cause is fixed. A crate version crates.io has, a published GitHub release, and an
@@ -154,9 +178,10 @@ The repository holds no secret. The workflow names only these:
    - The file holds a login token for the whole Steam account, not only for uploads. Keep the tag ruleset of step 2.
    - The token can expire. A failed login in the `workshop` job means logging in again and replacing the secret.
    - It is not verified whether the account must own Screeps: World to upload to its Workshop (VERIFICATION_LOG §E).
-5. **The first Workshop item:** the first release makes it private. Store the id it prints as the variable
-   `STEAM_WORKSHOP_ITEM_ID` in `steam-workshop`, or the next release makes another item. On Steam, give the item a
-   preview image and a description, choose its category tags, and set it public when ready.
+5. **The first Workshop item:** the first release makes it private, with its preview image and description. Store the
+   id it prints as the variable `STEAM_WORKSHOP_ITEM_ID` in `steam-workshop`, or the next release makes another item.
+   On Steam, check that the description's headings and lists render (V500 is inferred), choose its category tags, and
+   set it public when ready.
 6. **The SteamCMD image:** the digest in `release.yml` pins the `ubuntu-22` tag as of 2026-11-23 (V322). SteamCMD
    updates itself when it starts, so an older image still uploads with the current client. To move the pin, read the
    tag's current digest:
