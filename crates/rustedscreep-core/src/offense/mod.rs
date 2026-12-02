@@ -15,8 +15,9 @@
 //!   the last creep life sum to at most that share. A sortie is charged its whole cost when it
 //!   launches, and the launch hands out a [`Grant`] that its creeps' spawns (and, from P10.4, its
 //!   boosts) draw from. While a sortie the home funded is staged or out, the upgraders' budget
-//!   leaves the same share out ([`OffenseBudget::upkeep`], `economy::Upgrading::set_offense`), so
-//!   the upgraders are sized to what offense leaves them.
+//!   leaves its charge out ([`OffenseBudget::upkeep`], `economy::Upgrading::set_offense`), so the
+//!   upgraders are sized to what offense leaves them and upgrading gives up only what the sorties
+//!   out were charged (ADR-053 amendment 1).
 //! - **CPU a tick** ([`OffenseBudget::share_mut`]). Offense work may spend at most
 //!   `offense.cpu_pct` of `Game.cpu.limit` in one tick, on top of its tiers' caps, through
 //!   [`crate::scheduler::Share`]. Each squad is one unit of its job, so the cap stops work between

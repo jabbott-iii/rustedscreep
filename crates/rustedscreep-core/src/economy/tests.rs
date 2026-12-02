@@ -7759,13 +7759,13 @@ fn upgraders_raise_the_upgrade_rate() {
     }
 }
 
-/// P10.1 (ADR-053): the offense share a home funds while a sortie is out
+/// P10.1 (ADR-053 and its amendment 1): what a home's sorties out were charged
 /// (`Upgrading::set_offense`, from `offense::OffenseBudget::upkeep`) comes out of the upgraders'
 /// budget energy for energy, so their bodies cost no more than before, and setting it back to 0
 /// gives the same plan as a room that never funded a sortie. Two identical worlds, one with the
-/// share set.
+/// largest charge a home may hold (its whole share) set.
 #[test]
-fn the_upgraders_leave_the_offense_share_out() {
+fn the_upgraders_leave_the_offense_charges_out() {
     let plan = |w: &World| {
         let (_, up, _) = w.upgrading.room_states().next().expect("a room");
         up.expect("an upgrading plan").clone()

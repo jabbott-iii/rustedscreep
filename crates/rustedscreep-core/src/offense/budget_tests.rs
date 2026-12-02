@@ -354,8 +354,9 @@ fn the_charges_of_any_creep_life_stay_within_the_allowance() {
     assert_eq!(run.budget.home(room(HOME)).expect("a home").out(), 0);
 }
 
-/// A grant draws no more than its launch charged; settling it gives back what it did not spend,
-/// and the upgraders leave the home's share out exactly while a sortie is out.
+/// A grant draws no more than its launch charged; settling it gives back what it did not spend;
+/// and the upgraders leave out exactly what the sorties still out were charged (ADR-053
+/// amendment 1), only for the home that funded them.
 #[test]
 fn a_grant_bounds_its_sortie_and_settling_ends_the_upkeep() {
     let start = 20_000;
@@ -377,7 +378,11 @@ fn a_grant_bounds_its_sortie_and_settling_ends_the_upkeep() {
         (room(HOME), allowance / 2, allowance / 2)
     );
     assert_eq!(run.budget.home(room(HOME)).expect("a home").out(), 2);
-    assert_eq!(run.budget.upkeep(room(HOME)), allowance);
+    assert_eq!(
+        run.budget.upkeep(room(HOME)),
+        allowance / 2 + allowance / 4,
+        "both charges, not the whole share"
+    );
     assert_eq!(run.budget.upkeep(room(OTHER)), 0, "only the funding home");
     assert!(a.spend(allowance / 2 - 10));
     assert!(!a.spend(11), "no more than was charged");
@@ -387,8 +392,8 @@ fn a_grant_bounds_its_sortie_and_settling_ends_the_upkeep() {
     assert_eq!(home.spent(now), allowance / 2 - 10 + allowance / 4);
     assert_eq!(
         run.budget.upkeep(room(HOME)),
-        allowance,
-        "one sortie still out"
+        allowance / 4,
+        "only the charge of the sortie still out"
     );
     run.budget.settle(b);
     assert_eq!(run.budget.upkeep(room(HOME)), 0);
@@ -400,6 +405,8 @@ fn a_grant_bounds_its_sortie_and_settling_ends_the_upkeep() {
 
 /// The allowance follows the yield and `offense.income_pct` from the next tick; a lower one may
 /// leave the last creep life's charges above it, which then holds every launch until they age out.
+/// The upgraders' upkeep is the charge throughout, whatever the share, and ends when the charge
+/// ages out even with its sortie still out.
 #[test]
 fn the_allowance_follows_the_yield_and_the_share() {
     let start = 30_000;
@@ -411,10 +418,17 @@ fn the_allowance_follows_the_yield_and_the_share() {
         .launch(room(HOME), before, 0.0, &run.cfg)
         .expect("funded");
     let launched = run.time - 1;
+    assert_eq!(run.budget.upkeep(room(HOME)), before);
     run.cfg.income_pct /= 2;
     run.tick();
     let home = run.budget.home(room(HOME)).expect("a home");
     assert_eq!(home.allowance(), run.allowance());
+    assert!(run.allowance() < before);
+    assert_eq!(
+        run.budget.upkeep(room(HOME)),
+        before,
+        "the charge, not the share"
+    );
     assert_eq!(
         home.balance(run.time - 1),
         0,
@@ -426,6 +440,12 @@ fn the_allowance_follows_the_yield_and_the_share() {
         home.balance(run.time - 1),
         run.allowance(),
         "the charge aged out"
+    );
+    assert_eq!(home.out(), 1);
+    assert_eq!(
+        run.budget.upkeep(room(HOME)),
+        0,
+        "an aged charge holds nothing back"
     );
     run.budget.settle(grant);
 }
@@ -470,7 +490,11 @@ fn a_lost_home_drops_its_ledger() {
         1,
         "the old ledger's grant ends none of the new one's"
     );
-    assert_eq!(run.budget.upkeep(room(HOME)), run.allowance());
+    assert_eq!(
+        run.budget.upkeep(room(HOME)),
+        100,
+        "the new sortie's charge"
+    );
     run.budget.settle(new);
     assert_eq!(run.budget.home(room(HOME)).expect("a home").out(), 0);
 }

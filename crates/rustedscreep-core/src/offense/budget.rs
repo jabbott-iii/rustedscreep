@@ -148,6 +148,17 @@ impl Home {
             .fold(0u64, |sum, c| sum.saturating_add(c.energy))
     }
 
+    /// What the charges of its sorties staged or out sum to: the energy its upgraders leave out of
+    /// their budget ([`OffenseBudget::upkeep`]). A settled sortie no longer counts. Neither does a
+    /// charge older than a creep life, which [`OffenseBudget::begin`] drops at the tick's start, so
+    /// a sortie out that long (its creeps have all spawned) holds nothing back. Unit: energy.
+    pub fn held(&self) -> u64 {
+        self.charges
+            .iter()
+            .filter(|c| self.open.contains(&c.id))
+            .fold(0u64, |sum, c| sum.saturating_add(c.energy))
+    }
+
     /// What it may still charge at `now`: its allowance less [`Self::spent`], and 0 before
     /// [`Self::opens`]. Unit: energy.
     pub fn balance(&self, now: u32) -> u64 {
@@ -293,13 +304,13 @@ impl OffenseBudget {
         }
     }
 
-    /// The energy `room`'s upgraders leave out of their budget this creep life: its allowance while
-    /// a sortie it funded is staged or out, else 0 (`economy::Upgrading::set_offense`). Unit:
-    /// energy.
+    /// The energy `room`'s upgraders leave out of their budget this creep life: what its sorties
+    /// staged or out were charged ([`Home::held`]), so 0 while none is out
+    /// (`economy::Upgrading::set_offense`; ADR-053 amendment 1, the user's "Only its charges").
+    /// It changes only at a launch, a settle, or a charge's aging out, never with the yield, so
+    /// the upgraders' plan does not feed back into it. Unit: energy.
     pub fn upkeep(&self, room: RoomName) -> u64 {
-        self.home(room)
-            .filter(|h| !h.open.is_empty())
-            .map_or(0, |h| h.allowance)
+        self.home(room).map_or(0, Home::held)
     }
 
     /// Whether `room` may fund a sortie that costs `energy` and adds `cpu` to the base load, with
@@ -375,8 +386,7 @@ impl OffenseBudget {
 
     /// Launches a sortie from `room` that costs `energy` and adds `cpu` a tick ([`Self::check`]):
     /// charges the cost to the home's ledger now, counts the sortie as out (so the upgraders leave
-    /// the home's share out, [`Self::upkeep`]), and returns its [`Grant`]. Units: energy; CPU a
-    /// tick.
+    /// its charge out, [`Self::upkeep`]), and returns its [`Grant`]. Units: energy; CPU a tick.
     pub fn launch(
         &mut self,
         room: RoomName,

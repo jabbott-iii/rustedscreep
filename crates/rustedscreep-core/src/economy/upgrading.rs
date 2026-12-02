@@ -18,8 +18,8 @@
 //! its labs have work (P9.2, [`Upgrading::set_labs`]), its factory hauler and the factory's
 //! energy while it compresses (P9.3, [`Upgrading::set_factory`]), its power hauler while one
 //! lives or is wanted (P9.6, [`Upgrading::set_power`]; the power spawn's energy is only what the
-//! controller container has no room for, so it is not counted), and the offense share of its yield
-//! while a sortie it funded is staged or out (P10.1, [`Upgrading::set_offense`]). The rest pays for the
+//! controller container has no room for, so it is not counted), and what the offense sorties it
+//! funded were charged while they are staged or out (P10.1, [`Upgrading::set_offense`]). The rest pays for the
 //! upgraders' bodies and what they upgrade ([`upgrader_plan`]): one body, sized and counted so they
 //! spend it all, at most one per post and, at level 8, at most `CONTROLLER_MAX_UPGRADE_PER_TICK`
 //! WORK parts in all (V188). Workers that build take energy from the same stores before the
@@ -291,7 +291,7 @@ struct UpgradeRoom {
     /// The power hauler's body over a creep life while one lives or is wanted
     /// ([`Upgrading::set_power`], P9.6).
     power: u64,
-    /// The offense share of its yield while a sortie it funded is staged or out
+    /// What the offense sorties it funded were charged, while they are staged or out
     /// ([`Upgrading::set_offense`], P10.1).
     offense: u64,
     stats: UpgradeStats,
@@ -608,9 +608,9 @@ impl Upgrading {
         }
     }
 
-    /// Sets the energy `room` funds offense with in a creep life while a sortie it funded is staged
-    /// or out (`offense::OffenseBudget::upkeep`, P10.1, ADR-053): `offense.income_pct` of the
-    /// room's yield, left out of the upgraders' budget so the upgraders are sized to what offense
+    /// Sets the energy `room` funds offense with in a creep life (`offense::OffenseBudget::upkeep`,
+    /// P10.1, ADR-053 and its amendment 1): what the sorties it funded were charged while they are
+    /// staged or out, left out of the upgraders' budget so the upgraders are sized to what offense
     /// leaves. It holds until set again; a room with none set counts 0.
     pub fn set_offense(&mut self, room: RoomName, energy: u64) {
         if let Ok(i) = self
