@@ -61,8 +61,20 @@
 //! the attackers next to the target and a member about to die out of reach. [`heal`] decides which
 //! member each healer heals, in advance of the tick's damage. Both are pure functions that P10.6's
 //! sortie state machine calls; nothing calls them in play yet.
+//!
+//! # Boosts
+//!
+//! [`boosts`] (P10.4, ADR-056) sizes the squad a home sends at a target: a duo or a quad of
+//! attackers and healers (the user's "Melee and healers"), from the target's tower count, with the
+//! boosts that spend the fewest minerals of those that hold (the user's "Least that holds"); then
+//! the check that every terminal together holds them ("Any terminal") and the home lab that boosts
+//! each compound. P10.6's boost phase pauses the home's reactions to load the labs ("Pause
+//! reactions"); until then only `rustedscreep.boosts()` shows a plan.
 
 pub mod allies;
+pub mod boosts;
+#[cfg(test)]
+mod boosts_tests;
 mod budget;
 #[cfg(test)]
 mod budget_tests;
@@ -75,6 +87,10 @@ pub mod targets;
 mod targets_tests;
 
 pub use allies::{Allies, AllyError, AllyState};
+pub use boosts::{
+    Boosts, Fetch, LabLoad, Load, NoPlan, PlanInput, Shape, SquadPlan, StockCheck, assign_labs,
+    check_stock, home_stock, plan, pooled,
+};
 pub use budget::{Grant, Home, OffenseBudget, Refusal};
 pub use formation::{
     Gait, Hold, MAX_MEMBERS, Member, Moves, Step, duo_step, exposure, facing, group_holds, pace,

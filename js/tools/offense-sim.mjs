@@ -37,7 +37,9 @@
 //    a frame of kind 6 (persist::kind::ALLIES), schema 1 and the payload `carol\n`, and the next ranking logs
 //    `W1N2 is no longer a target (ally)` and Bob's room as the best;
 // 7. the last `rustedscreep.targets()` shows 1 ranked, the ally list loaded with 1 player, W1N1 as a normal home,
-//    `left out: ally 1`, and W2N1's line.
+//    `left out: ally 1`, and W2N1's line;
+// 8. `rustedscreep.boosts()` on the last loop (P10.4, ADR-056) names W2N1 with 0 towers from W1N1, which has no terminal
+//    or lab to plan boosts from (the plan itself is tested natively, offense/boosts_tests.rs).
 // Every run: no fault, error or trap line, no halt, one global.
 // npm run check runs it (row 35); standalone: node js/tools/offense-sim.mjs [dir].
 import assert from 'node:assert/strict';
@@ -329,6 +331,7 @@ const e = simulate(DIR, {
   },
   command: (w) => {
     if (w.ticksRun === ALLY_AT) return 'rustedscreep.allies("add", "CAROL")';
+    if (w.ticksRun === TICKS_E - 1) return 'rustedscreep.boosts()';
     return w.ticksRun >= 1 ? 'rustedscreep.targets()' : null;
   },
 });
@@ -374,6 +377,10 @@ const last = summaries.at(-1) ?? '';
 const lastRe = new RegExp(`^rustedscreep targets: 1 ranked at \\d+ \\(\\d+ rankings this global, every 100 ticks at most\\) \\| offense off \\| allies 1 \\(loaded\\) \\| homes ${ROOM} \\(RCL 2, normal\\) \\| left out: ally 1 \\| 1\\. `);
 assert.match(last, lastRe, 'run E: the last summary');
 assert(last.includes(`${bob.head}, ${bob.rest}`), `run E: the last summary's target: ${last}`);
+// 8. The boost plan's line: the home has nothing to plan from.
+const boosts = commandResults(e, 'rustedscreep.boosts()');
+assert.equal(boosts.length, 1, `run E: boosts answers ${JSON.stringify(boosts)}`);
+assert.match(boosts[0], new RegExp(`^rustedscreep boosts: ${OWNED} \\(0 towers, seen \\d+ ticks ago\\) from ${ROOM}: no terminal or lab there$`), 'run E: the boosts line');
 checkClean(e, 'run E');
 
 console.log(`offense-sim ok: run A off (mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit)`);

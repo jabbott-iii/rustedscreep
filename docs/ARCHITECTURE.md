@@ -729,3 +729,10 @@ offense item spends only through them. Off by default (`offense.enabled`).
   face the target, then for a gain above `offense.rotate_margin`; heals are chosen over every assignment, in advance of the
   tick's damage. No cache: each call works from the tick's members, and a quad's block grid and field are P10.6's to cache
   with the room's grid.
+- Boosts (P10.4, ADR-056, `offense::boosts`): a pure plan of the squad a home sends at a target, a duo or a quad of
+  attackers (TOUGH, ATTACK, MOVE) and healers (TOUGH, HEAL, MOVE), sized from the target's tower count at its worst (every
+  tower's full fire on one member, their full repair on the attackers' target, times `offense.fire_margin_pct`). Of the 256
+  sets of one compound or none per part type, for each shape, it keeps the set that holds and spends the fewest minerals,
+  within the stock of every terminal and the home's labs. `check_stock` says which terminals send the home what it lacks, and
+  `assign_labs` which home lab boosts each compound. Only `rustedscreep.boosts()` calls it now, on demand from state already
+  kept (no JS call); P10.6's boost phase pauses the home's reactions, loads the labs and calls `boostCreep`.

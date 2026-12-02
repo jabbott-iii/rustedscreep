@@ -1,6 +1,7 @@
 //! Offense's glue (ROADMAP P10, over `rustedscreep_core::offense`): the budgets' tick (P10.1,
 //! ADR-053), the ally list's record and console command, the target ranking's Optional job (P10.2,
-//! ADR-054), and the `rustedscreep.offense()` and `rustedscreep.targets()` console summaries.
+//! ADR-054), and the `rustedscreep.offense()`, `rustedscreep.targets()` and `rustedscreep.boosts()`
+//! console summaries.
 //!
 //! - After the threat assessment and before the scheduler's tick, [`OffenseGlue::begin`]: the
 //!   owned rooms and their levels, the bucket, the CPU limit and this tick's CPU share, the last
@@ -17,18 +18,24 @@
 //!   V168, one call a home) when the homes change or `offense.score_ticks` passed since the last
 //!   read, then ranks the atlas (pure Rust).
 //!
-//! No sortie launches yet: squads, boosts, the combat simulation and the sortie's state machine
-//! come in P10.3 to P10.6, and each spends only through the budget.
+//! - `rustedscreep.boosts()` ([`OffenseGlue::boosts_summary`], P10.4, ADR-056): the boost plan
+//!   for the best target, made on the call from the ranking, the labs' last reads of every
+//!   terminal's stock and the home's labs, and the home's energy capacity. No JS call.
+//!
+//! No sortie launches yet: the combat simulation and the sortie's state machine come in P10.5 and
+//! P10.6, and each spends only through the budget.
 
 use std::fmt::Write as _;
 
-use rustedscreep_consts::RoomName;
+use rustedscreep_consts::{Part, RoomName};
 use rustedscreep_core::config::OffenseConfig;
-use rustedscreep_core::economy::Upgrading;
+use rustedscreep_core::economy::{Labs, Upgrading};
 use rustedscreep_core::expansion::Scouting;
+use rustedscreep_core::offense::boosts::{Stock, check_stock, home_stock, plan, pooled};
 use rustedscreep_core::offense::targets::SHOWN;
 use rustedscreep_core::offense::{
-    Allies, AllyState, OffenseBudget, TargetEvent, TargetHome, TargetKind, Targets, allies,
+    Allies, AllyState, OffenseBudget, PlanInput, StockCheck, TargetEvent, TargetHome, TargetKind,
+    Targets, allies,
 };
 use rustedscreep_core::persist::frame::{DecodeError, Frame};
 use rustedscreep_core::persist::{LoadError, kind};
@@ -366,6 +373,137 @@ impl OffenseGlue {
         }
         for (i, target) in t.list().iter().take(SHOWN).enumerate() {
             let _ = write!(out, " | {}. {}", i + 1, describe(target, scout, now));
+        }
+        out
+    }
+
+    /// `rustedscreep.boosts()` (P10.4, ADR-056): the best target and its home, then the boost plan
+    /// for it with no energy cap (the home's balance is shown beside it; the launch, P10.6, plans
+    /// within it), or why none holds, then the stock check: ready, the fetches from other
+    /// terminals, or the compound that is short. The stocks are the labs' last reads of each
+    /// terminal (`labs.read_ticks` old at most) with the home's labs added.
+    pub fn boosts_summary(&self, labs: &Labs, cfg: &OffenseConfig) -> String {
+        let mut out = String::from("rustedscreep boosts: ");
+        let Some(t) = self.targets.best() else {
+            out.push_str("no target (rustedscreep.targets() says why)");
+            return out;
+        };
+        let now = self.core.time();
+        let _ = write!(
+            out,
+            "{} ({} towers, seen {} ticks ago) from {}",
+            t.room,
+            t.towers,
+            now.saturating_sub(t.seen),
+            t.home
+        );
+        let rooms = labs.rooms();
+        let Some(home) = rooms.iter().find(|r| r.name == t.home) else {
+            out.push_str(": no terminal or lab there");
+            return out;
+        };
+        let Some(read) = home.seen.filter(|s| s.terminal.is_some()) else {
+            out.push_str(": its terminal not read yet");
+            return out;
+        };
+        let balance = self.core.home(t.home).map_or(0, |h| h.balance(now));
+        let _ = write!(
+            out,
+            " (capacity {}, {} labs, balance {balance})",
+            home.capacity,
+            home.labs.len()
+        );
+        let at_home = home_stock(&read.stock, &home.labs);
+        let others: Vec<(RoomName, Stock)> = rooms
+            .iter()
+            .filter(|r| r.name != t.home)
+            .filter_map(|r| {
+                r.seen
+                    .filter(|s| s.terminal.is_some())
+                    .map(|s| (r.name, s.stock))
+            })
+            .collect();
+        let pool = pooled(std::iter::once(&at_home).chain(others.iter().map(|(_, s)| s)));
+        let input = PlanInput {
+            towers: t.towers,
+            capacity: home.capacity,
+            labs: u32::try_from(home.labs.len()).unwrap_or(u32::MAX),
+            stock: &pool,
+            max_energy: u64::MAX,
+        };
+        let p = match plan(&input, cfg) {
+            Ok(p) => p,
+            Err(why) => {
+                let _ = write!(out, " | no plan: {}", why.as_str());
+                return out;
+            }
+        };
+        let body = |b: &rustedscreep_core::spawning::Body, work: Part, letter: char| {
+            format!(
+                "T{} {letter}{} M{}",
+                b.count(Part::Tough),
+                b.count(work),
+                b.count(Part::Move)
+            )
+        };
+        let _ = write!(
+            out,
+            " | {}: {} attackers {}, {} healers {}",
+            p.shape.as_str(),
+            p.shape.attackers(),
+            body(&p.attacker, Part::Attack, 'A'),
+            p.shape.healers(),
+            body(&p.healer, Part::Heal, 'H'),
+        );
+        out.push_str(" | boosts");
+        let mut any = false;
+        for l in p.loads() {
+            let _ = write!(
+                out,
+                "{} {} {} parts ({} units, {} energy)",
+                if any { "," } else { "" },
+                l.compound,
+                l.parts,
+                l.units,
+                l.energy
+            );
+            any = true;
+        }
+        if !any {
+            out.push_str(" none");
+        }
+        let _ = write!(
+            out,
+            " | a tick: fire {}, loss {} then {}, heal {}, repair {}, attack {} (net {}) | minerals {}, energy {}",
+            p.fire,
+            p.first_loss,
+            p.loss,
+            p.heal,
+            p.repair,
+            p.attack,
+            p.attack.saturating_sub(p.repair),
+            p.minerals,
+            p.energy
+        );
+        let mut fetches = Vec::new();
+        match check_stock(&p, t.home, &at_home, &others, &mut fetches) {
+            StockCheck::Ready => out.push_str(" | stock ready"),
+            StockCheck::Fetch => {
+                out.push_str(" | stock: fetch");
+                for (i, f) in fetches.iter().enumerate() {
+                    let _ = write!(
+                        out,
+                        "{} {} {} from {}",
+                        if i > 0 { "," } else { "" },
+                        f.amount,
+                        f.compound,
+                        f.from
+                    );
+                }
+            }
+            StockCheck::Short { compound, missing } => {
+                let _ = write!(out, " | stock short: {missing} more {compound}");
+            }
         }
         out
     }

@@ -1555,6 +1555,14 @@ pub struct OffenseConfig {
     /// so one formation's healers and ranged attackers can still reach the next one's members.
     /// Unit: tiles (Chebyshev, across rooms by world coordinates). Safe range 1 to 100.
     pub group_spread: u32,
+    /// The margin a squad's boost plan is sized with (`offense::boosts`, ADR-056): it survives
+    /// this share of the target's towers' full fire (`TOWER_POWER_ATTACK` each) and out-damages
+    /// this share of their full repair (`TOWER_POWER_REPAIR` each). The plan already assumes
+    /// every tower at full power on one member; the margin covers what the atlas's tower count
+    /// cannot show, such as a power creep's `PWR_OPERATE_TOWER` or the hostile creeps' damage. The
+    /// default, 125, is a guess until P10.5's combat simulation weighs a fresh read of the
+    /// target. Unit: percent. Safe range 100 to 300.
+    pub fire_margin_pct: u32,
 }
 
 /// The MMO's offense budgets.
@@ -1574,6 +1582,7 @@ pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
     score_ticks: 100,
     rotate_margin: OFFENSE_ROTATE_MARGIN,
     group_spread: CREEP_RANGED_ACTION_RANGE as u32,
+    fire_margin_pct: 125,
 };
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
@@ -1829,7 +1838,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 248;
+pub const FIELD_COUNT: usize = 249;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2590,6 +2599,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(offense, "OffenseConfig", score_ticks, 1, 10_000, true),
     number!(offense, "OffenseConfig", rotate_margin, 0, 100_000, true),
     number!(offense, "OffenseConfig", group_spread, 1, 100, true),
+    number!(offense, "OffenseConfig", fire_margin_pct, 100, 300, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3156,6 +3166,7 @@ mod tests {
             score_ticks: _,
             rotate_margin: _,
             group_spread: _,
+            fire_margin_pct: _,
         } = OFFENSE_MMO;
         let expected: [(&str, &[&str]); 30] = [
             (
@@ -3514,6 +3525,7 @@ mod tests {
                     "score_ticks",
                     "rotate_margin",
                     "group_spread",
+                    "fire_margin_pct",
                 ],
             ),
         ];

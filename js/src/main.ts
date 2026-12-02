@@ -4,7 +4,7 @@
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
 import { textCodecSource } from './text-polyfill.js';
 import {
-  __wbg_reset_state, actSummary as wasmActSummary, allies as wasmAllies, configReset as wasmConfigReset, configSet as wasmConfigSet,
+  __wbg_reset_state, actSummary as wasmActSummary, allies as wasmAllies, boostsSummary as wasmBoostsSummary, configReset as wasmConfigReset, configSet as wasmConfigSet,
   claimsSummary as wasmClaimsSummary, configSummary as wasmConfigSummary, configUnset as wasmConfigUnset, constsSummary as wasmConstsSummary, initSync,
   factorySummary as wasmFactorySummary, labsSummary as wasmLabsSummary, loop as wasmLoop, mineralsSummary as wasmMineralsSummary, moveTo as wasmMoveTo, movementSummary as wasmMovementSummary,
   offenseSummary as wasmOffenseSummary, openingSummary as wasmOpeningSummary, operatorsSummary as wasmOperatorsSummary,
@@ -129,6 +129,7 @@ const glue: Glue = {
   pixelsSummary: wasmPixelsSummary,
   offenseSummary: wasmOffenseSummary,
   targetsSummary: wasmTargetsSummary,
+  boostsSummary: wasmBoostsSummary,
   allies: wasmAllies,
 };
 
@@ -167,7 +168,8 @@ function routeConsole(): void {
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
 // `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
-// `rustedscreep.targets()`, `rustedscreep.allies()` or `rustedscreep.allies("add", "name")` (also "remove", "clear").
+// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.allies()` or `rustedscreep.allies("add", "name")`
+// (also "remove", "clear").
 g.rustedscreep = {
   trapTest: (n: unknown = 1) => loader.scheduleTraps(Number(n)),
   status: () => loader.status(),
@@ -204,6 +206,7 @@ g.rustedscreep = {
   pixels: () => loader.pixels(),
   offense: () => loader.offense(),
   targets: () => loader.targets(),
+  boosts: () => loader.boosts(),
   allies: (op?: unknown, name?: unknown) => loader.allies(op, name),
 };
 

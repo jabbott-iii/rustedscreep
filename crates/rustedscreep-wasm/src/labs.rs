@@ -69,6 +69,12 @@ pub struct LabsGlue {
 }
 
 impl LabsGlue {
+    /// The lab module's state: each room's last read of its terminal's stock and its labs, which
+    /// `rustedscreep.boosts()` plans from (P10.4).
+    pub fn core(&self) -> &Labs {
+        &self.core
+    }
+
     /// Starts the tick: the rooms, their reads and their haulers from the snapshot.
     pub fn begin(&mut self, snapshot: &Snapshot, cfg: &LabsConfig) {
         self.core.begin(snapshot, cfg);

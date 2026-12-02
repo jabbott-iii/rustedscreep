@@ -1111,6 +1111,21 @@ pub fn targets_summary() -> String {
         .unwrap_or_else(|_| String::from("rustedscreep targets: state unavailable"))
 }
 
+/// Exported to JS as `boostsSummary`, for the `rustedscreep.boosts()` console command (P10.4,
+/// ADR-056): one line with the best target, its home, the boost plan for it or why none holds, and
+/// the stock check.
+#[wasm_bindgen(js_name = "boostsSummary")]
+pub fn boosts_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state
+                .offense
+                .boosts_summary(state.labs.core(), &state.config.get().offense),
+            Err(_) => String::from("rustedscreep boosts: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep boosts: state unavailable"))
+}
+
 /// Exported to JS as `allies`, for the `rustedscreep.allies(op, name)` console command (ADR-054):
 /// with no `op` the ally list; `"add"` or `"remove"` a player's name (matched whatever its letter
 /// case), or `"clear"`. An edit is written to its segment on the next tick that runs the Standard
