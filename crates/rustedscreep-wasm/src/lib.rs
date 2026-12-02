@@ -247,6 +247,15 @@ pub fn game_loop() {
                         scout.no_record();
                     }
                 }
+                // The ally list (ADR-054) the same way, once a home reaches `offense.min_level`; no
+                // offense target is ranked before it loads.
+                if runtime.overrides_loaded() && offense.wants_allies(&cfg.offense) {
+                    if persist.has_allies_segment() {
+                        persist.request_allies_load();
+                    } else {
+                        offense.no_allies_record();
+                    }
+                }
                 // With no segment for the planner's record (ADR-027), plan from what stands at once.
                 if !persist.has_planner_segment() {
                     planner.no_record();
@@ -437,7 +446,15 @@ pub fn game_loop() {
                 // Standard: the persistence loads, then the opening's repairing, building and
                 // upgrading, then the haulers' transfers into the controller container (P3.3), then
                 // the upgraders' withdraws and upgrades (P3.4).
-                persist.load(&mut tick, snapshot.tick.time, runtime, planner, sign, scout);
+                persist.load(
+                    &mut tick,
+                    snapshot.tick.time,
+                    runtime,
+                    planner,
+                    sign,
+                    scout,
+                    offense,
+                );
                 opening.work(
                     &mut tick,
                     snapshot,
@@ -598,6 +615,12 @@ pub fn game_loop() {
                     &cfg.remote,
                     &cfg.planner,
                 );
+                // Optional: the offense targets' ranking (P10.2, ADR-054), when one is due.
+                offense.work(&mut tick, scout.core(), snapshot.tick.time, &cfg.offense);
+                // An ally list edited on the console since the last tick is written (ADR-054).
+                if offense.take_allies_save() {
+                    persist.allies_changed();
+                }
                 act.queue_console_say(snapshot, tick.commit());
                 #[cfg(feature = "act-test")]
                 act_test.queue(&mut act.buffer, snapshot, tick.commit());
@@ -639,6 +662,7 @@ pub fn game_loop() {
                 sign.log_events(&cfg.sign);
                 scout.log_events(&cfg.scout);
                 claim.log_events(&cfg.claim);
+                offense.log_events(scout.core());
                 defense.log_events(snapshot, js, &cfg.defense);
                 probe.decide();
                 // After the decide step: the scheduler reads the CPU clock no more (scheduler docs); the
@@ -753,7 +777,15 @@ pub fn game_loop() {
                 let standard = sched
                     .last_tick()
                     .is_some_and(|r| r.budget.allows(Tier::Standard));
-                persist.flush(snapshot.tick.time, standard, runtime, planner, sign, scout);
+                persist.flush(
+                    snapshot.tick.time,
+                    standard,
+                    runtime,
+                    planner,
+                    sign,
+                    scout,
+                    offense,
+                );
                 scheduler::log_faults(sched);
                 if prof.finish(probe, &snapshot.tick, act.issues(), &cfg.scheduler) {
                     persist.keys_short();
@@ -1062,6 +1094,35 @@ pub fn offense_summary() -> String {
             Err(_) => String::from("rustedscreep offense: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep offense: state unavailable"))
+}
+
+/// Exported to JS as `targetsSummary`, for the `rustedscreep.targets()` console command (P10.2,
+/// ADR-054): one line with the last ranking, the ally list's state, the homes, the reasons rooms
+/// were left out, and the first targets.
+#[wasm_bindgen(js_name = "targetsSummary")]
+pub fn targets_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state
+                .offense
+                .targets_summary(state.scout.core(), &state.config.get().offense),
+            Err(_) => String::from("rustedscreep targets: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep targets: state unavailable"))
+}
+
+/// Exported to JS as `allies`, for the `rustedscreep.allies(op, name)` console command (ADR-054):
+/// with no `op` the ally list; `"add"` or `"remove"` a player's name (matched whatever its letter
+/// case), or `"clear"`. An edit is written to its segment on the next tick that runs the Standard
+/// tier.
+#[wasm_bindgen(js_name = "allies")]
+pub fn allies(op: Option<String>, name: Option<String>) -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow_mut() {
+            Ok(mut state) => state.offense.allies_command(op.as_deref(), name.as_deref()),
+            Err(_) => String::from("rustedscreep allies: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep allies: state unavailable"))
 }
 
 /// The Optional market job's counters for the `rustedscreep.market()` console command.

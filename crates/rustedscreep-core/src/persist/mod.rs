@@ -36,4 +36,6 @@ pub mod kind {
     pub const SIGN: u16 = 4;
     /// The atlas of the rooms near the homes (`crate::expansion::Atlas`, ADR-039).
     pub const ATLAS: u16 = 5;
+    /// The ally list (`crate::offense::Allies`, ADR-054).
+    pub const ALLIES: u16 = 6;
 }

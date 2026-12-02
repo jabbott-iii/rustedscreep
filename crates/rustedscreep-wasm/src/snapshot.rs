@@ -240,6 +240,14 @@ extern "C" {
     #[wasm_bindgen(method, getter = ticksToEnd)]
     fn ticks_to_end_value(this: &UserRecord) -> JsValue;
 
+    /// An owned structure, for its `owner` as a plain value (`{username}`, or undefined for a
+    /// controller with no owner), with `catch`: the getter reads the owner's user record, and
+    /// throws when the runtime lacks it (V503; ADR-054).
+    type OwnerChecked;
+
+    #[wasm_bindgen(method, getter = owner, catch)]
+    fn owner_checked(this: &OwnerChecked) -> Result<JsValue, JsValue>;
+
     /// A creep, for its `owner` as a plain value (the bot's username, P6.2).
     type HasOwner;
 
@@ -308,6 +316,8 @@ pub struct JsWorld {
     spawn_filter: Option<JsValue>,
     lair_filter: Option<JsValue>,
     core_filter: Option<JsValue>,
+    /// `{filter: {structureType: "rampart"}}`, likewise (ADR-054, another owner's ramparts).
+    rampart_filter: Option<JsValue>,
     /// The bot's username, read once per global from an own creep's `owner` (P6.2): a remote
     /// room's reservation is the bot's when it names it.
     username: Option<String>,
@@ -520,6 +530,12 @@ impl JsWorld {
     fn core_filter(&mut self) -> &JsValue {
         self.core_filter
             .get_or_insert_with(|| type_filter("invaderCore"))
+    }
+
+    /// The rampart filter, likewise (ADR-054).
+    fn rampart_filter(&mut self) -> &JsValue {
+        self.rampart_filter
+            .get_or_insert_with(|| type_filter("rampart"))
     }
 }
 
@@ -882,7 +898,7 @@ fn push_room(
     }
     // ADR-039: a due room the bot does not own, for the atlas.
     if !owned && intel.take(name, snapshot.tick.time) {
-        let read = push_intel(
+        let (mut read, user) = push_intel(
             snapshot,
             js,
             &room,
@@ -891,6 +907,7 @@ fn push_room(
             controller,
             hostile_count,
         );
+        read.user = user.and_then(|u| snapshot.rooms.intern_user(u));
         snapshot.rooms.set_intel(row, read);
     }
     js.rooms.push(room);
@@ -903,7 +920,11 @@ fn push_room(
 /// for the first `get`, `pos`, `__packedPos`, `mineralType` and `density` (V364),
 /// `FIND_HOSTILE_STRUCTURES` through the tower, spawn, lair and core filters with each `length`
 /// (V267), and an invader core's `get` and `level` (V365): about 25 calls. The hostile creeps are
-/// the room's count, already read.
+/// the room's count, already read. For another owner's controller (ADR-054), 8 more: its `owner`
+/// and the owner's `username` (V503), `safeModeAvailable`, `safeModeCooldown`, `upgradeBlocked`
+/// and `ticksToDowngrade` (V522, V337), and the hostile structures through the rampart filter with
+/// its `length`; its `reservation` is not read, since an owned controller has none (V265).
+/// Returns the read and the name of the other player who owns or reserves the room.
 fn push_intel(
     snapshot: &Snapshot,
     js: &mut JsWorld,
@@ -912,7 +933,8 @@ fn push_intel(
     controller: Option<&StructureController>,
     kind: Controller,
     hostiles: u32,
-) -> IntelRead {
+) -> (IntelRead, Option<String>) {
+    let mut user = None;
     let mut read = IntelRead {
         read: true,
         hostiles: u8::try_from(hostiles).unwrap_or(u8::MAX),
@@ -927,14 +949,32 @@ fn push_intel(
             RoomStatus::Closed
         }
     };
+    let finder = room.unchecked_ref::<Findable>();
+    let hostile = find::HOSTILE_STRUCTURES.find_code();
+    let count = |list: Array| u8::try_from(list.length()).unwrap_or(u8::MAX);
     if let Some(c) = controller {
         read.controller_at = position_of(c.unchecked_ref::<RoomObject>()).ok();
-        read.reservation = reservation_of(snapshot, js, c).1;
+        // An owned controller has no reservation (V265), so its getter is not read.
         if matches!(kind, Controller::Foreign { .. }) {
             read.safe_mode = c.safe_mode().unwrap_or(0);
+            read.safe_charges = u8::try_from(c.safe_mode_available()).unwrap_or(u8::MAX);
+            read.safe_blocked = c
+                .safe_mode_cooldown()
+                .unwrap_or(0)
+                .max(c.upgrade_blocked().unwrap_or(0));
+            read.downgrade = c.ticks_to_downgrade().unwrap_or(0);
+            user = owner_name(c);
+            read.ramparts = count(finder.find_filtered(hostile, js.rampart_filter()));
+        } else {
+            let (_, reservation, holder) = reservation_of(snapshot, js, c);
+            read.reservation = reservation;
+            // Named only once the bot's own name is known: before it, the bot's own reservation
+            // reads as another's (V268), and an unnamed room is never a target (ADR-054).
+            if matches!(reservation, Reservation::Other { .. }) && js.username.is_some() {
+                user = holder;
+            }
         }
     }
-    let finder = room.unchecked_ref::<Findable>();
     let sources = finder.find_array(find::SOURCES.find_code());
     for i in 0..sources.length() {
         let object: RoomObject = sources.get(i).unchecked_into();
@@ -962,8 +1002,6 @@ fn push_intel(
             });
         }
     }
-    let hostile = find::HOSTILE_STRUCTURES.find_code();
-    let count = |list: Array| u8::try_from(list.length()).unwrap_or(u8::MAX);
     read.towers = count(finder.find_filtered(hostile, js.tower_filter()));
     read.spawns = count(finder.find_filtered(hostile, js.spawn_filter()));
     read.lairs = count(finder.find_filtered(hostile, js.lair_filter()));
@@ -978,7 +1016,21 @@ fn push_intel(
                 .map_or(0, |l| l as u8),
         );
     }
-    read
+    (read, user)
+}
+
+/// The name of the player who owns `c` (V503): `None` with no owner, or when the getter threw or
+/// gave no string.
+fn owner_name(c: &StructureController) -> Option<String> {
+    let owner = c.unchecked_ref::<OwnerChecked>().owner_checked().ok()?;
+    if !owner.is_object() {
+        return None;
+    }
+    owner
+        .unchecked_ref::<UserRecord>()
+        .username_value()
+        .as_string()
+        .filter(|n| !n.is_empty())
 }
 
 /// An owned room's mineral read (P9.1, ADR-044): `FIND_MINERALS` with its `length`, and for the
@@ -1245,16 +1297,16 @@ fn mineral_kind(text: &str) -> Option<ResourceType> {
 }
 
 /// A controller's reservation (P6.2, V263): `reservation`, and for one its `username` and
-/// `ticksToEnd` (the bot's username read once a global). Returns the ticks to its end (0 for none)
-/// and who holds it.
+/// `ticksToEnd` (the bot's username read once a global). Returns the ticks to its end (0 for none),
+/// who holds it, and the holder's name.
 fn reservation_of(
     snapshot: &Snapshot,
     js: &mut JsWorld,
     c: &StructureController,
-) -> (u32, Reservation) {
+) -> (u32, Reservation, Option<String>) {
     let value = c.unchecked_ref::<Reserving>().reservation_value();
     if !value.is_object() {
-        return (0, Reservation::None);
+        return (0, Reservation::None, None);
     }
     let r = value.unchecked_ref::<UserRecord>();
     let ticks = r
@@ -1264,11 +1316,11 @@ fn reservation_of(
         .map_or(0, |t| t as u32);
     let user = r.username_value().as_string();
     ensure_username(snapshot, js);
-    let holder = match (user, js.username.as_deref()) {
+    let holder = match (user.as_deref(), js.username.as_deref()) {
         (Some(u), Some(me)) if u == me => Reservation::Mine { ticks },
         _ => Reservation::Other { ticks },
     };
-    (ticks, holder)
+    (ticks, holder, user)
 }
 
 /// A remote room (P6.2, ADR-029): a visible room the bot does not own that an own creep's name
@@ -1291,7 +1343,7 @@ fn push_remote(
         ..RemoteRead::default()
     };
     if let Some(c) = controller {
-        let (ticks, holder) = reservation_of(snapshot, js, c);
+        let (ticks, holder, _) = reservation_of(snapshot, js, c);
         read.reservation = holder;
         let row = ObjectRow {
             amount: ticks,

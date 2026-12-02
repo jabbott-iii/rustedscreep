@@ -1,28 +1,39 @@
 //! The atlas (ADR-039): what the bot last saw of each room near its homes, kept across global
-//! resets so claim scoring (P8.2) and the explorer know the rooms without seeing them again.
+//! resets so claim scoring (P8.2), offense target selection (P10.2) and the explorer know the rooms
+//! without seeing them again.
 //!
 //! One frame (`persist::frame`, owner [`crate::persist::kind::ATLAS`], schema [`SCHEMA`]) in the
 //! segment `PersistConfig::atlas_segment`, written when an entry changes, at most once per
-//! `scout.save_ticks`. The payload, little-endian:
+//! `scout.save_ticks`. The payload of schema 2 (ADR-054), little-endian:
 //!
 //! ```text
-//! payload    = count:u16 entry*count            (entries in room order, no room twice)
+//! payload    = count:u16 entry*count users:u16 user*users  (entries in room order, no room twice)
 //! entry      = room:u16 seen:u32 flags:u8 status:u8 owner:u8 level:u8 controller:u16
 //!              reserve:u8 reserve_end:u32 safe_end:u32 n:u8 source:u16*n
 //!              mineral:u8 mineral_at:u16 density:u8 towers:u8 spawns:u8 lairs:u8 core:u8
-//!              hostiles:u8
+//!              hostiles:u8 user:u16 ramparts:u8 charges:u8 safe_blocked_end:u32 downgrade:u32
+//! user       = len:u8 byte*len                  (a player's name in UTF-8, 1 to 255 bytes)
 //! room       = RoomName::packed_repr (V255)     controller, source, mineral_at = Tile::index,
 //! flags      = bit 0 known, bit 1 unreachable                or NO_TILE for none
 //! status     = RoomStatus's code                owner = Controller's code, level its level
-//! reserve    = Reserved's code                  reserve_end, safe_end = a game tick, 0 for none
-//! mineral    = Mineral's code, 0 for none       n <= MAX_SOURCES; core = a level, NO_CORE for none
+//! reserve    = Reserved's code                  reserve_end, safe_end, safe_blocked_end,
+//! mineral    = Mineral's code, 0 for none         downgrade = a game tick, 0 for none
+//! n <= MAX_SOURCES                              core = a level, NO_CORE for none
+//! user (in an entry) = an index into the users that follow the entries, NO_USER for none
 //! ```
 //!
-//! An entry with two sources takes 35 bytes ([`entry_len`]). Of the 441 rooms within 10 of one
-//! home, about 318 can have a controller, about 11 KB; all 441 with the most sources an entry
-//! keeps would still take under a quarter of one segment's payload ([`crate::persist::MAX_PAYLOAD`]). Anything
-//! else (a short or long payload, an unknown code, a tile off the room, too many sources, rooms
-//! out of order) refuses the whole record: the atlas then starts as with none.
+//! Schema 1 (ADR-039) is the same without the users and without the five fields after
+//! `hostiles`. It still loads ([`Atlas::decode_schema`]): its entries have no user name, so offense
+//! never targets them until a read names their owner ([`RoomIntel::user`]).
+//!
+//! An entry with two sources takes 47 bytes ([`entry_len`]), and each player's name its length and
+//! one byte more, once for the whole atlas. Of the 441 rooms within 10 of one home, about 318 can
+//! have a controller, about 15 KB; all 441 with the most sources an entry keeps would still take
+//! under a third of one segment's payload ([`crate::persist::MAX_PAYLOAD`]), and under half with a
+//! different 20-byte name for each. A larger atlas leaves out the rooms seen longest ago. Anything
+//! else (a short or long payload, an unknown code, a tile off the room, too many sources, rooms out
+//! of order, a user index past the users, a name that is empty or not UTF-8) refuses the whole
+//! record: the atlas then starts as with none.
 
 use core::cmp::Reverse;
 
@@ -31,8 +42,11 @@ use rustedscreep_consts::{ResourceType, RoomName};
 use crate::movement::Tile;
 use crate::snapshot::{Controller, INTEL_SOURCES, IntelRead, Reservation, RoomStatus};
 
-/// The payload layout's version (the frame's `schema`).
-pub const SCHEMA: u16 = 1;
+/// The payload layout's version (the frame's `schema`): 2 since ADR-054 added the players' names.
+pub const SCHEMA: u16 = 2;
+
+/// The first layout (ADR-039), which still loads.
+pub const SCHEMA_1: u16 = 1;
 
 /// The most source tiles an entry keeps: [`INTEL_SOURCES`].
 pub const MAX_SOURCES: usize = INTEL_SOURCES;
@@ -43,10 +57,30 @@ const NO_TILE: u16 = u16::MAX;
 /// The core byte when no invader core stands in the room.
 const NO_CORE: u8 = u8::MAX;
 
+/// A user index when the entry names no player.
+const NO_USER: u16 = u16::MAX;
+
 /// The flags: the entry holds a read.
 const KNOWN: u8 = 1;
 /// The flags: the explorer found no route there at `seen`.
 const UNREACHABLE: u8 = 2;
+
+/// A player's name in the atlas: an index into its names ([`Atlas::user_name`]). An id is only
+/// meaningful for the atlas that gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UserId(u16);
+
+impl UserId {
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The id at `index`, for tests that walk an atlas's names.
+    #[cfg(test)]
+    pub(crate) const fn for_test(index: u16) -> Self {
+        Self(index)
+    }
+}
 
 /// Who reserves a room's controller, and until which tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -202,6 +236,21 @@ pub struct RoomIntel {
     pub core: Option<u8>,
     /// Hostile creeps seen there. Unit: creeps.
     pub hostiles: u8,
+    /// The name of the controller's owner, or for a room with no owner of its reservation's
+    /// holder; `None` when no other player holds it, or the name was not read (a schema 1 entry, a
+    /// name the read could not take). Offense never targets a room without it (ADR-054).
+    pub user: Option<UserId>,
+    /// Ramparts of other users seen there. Unit: structures.
+    pub ramparts: u8,
+    /// Another owner's safe-mode activations left (`safeModeAvailable`, V522) at `seen`. Unit:
+    /// activations.
+    pub safe_charges: u8,
+    /// The tick until which another owner cannot activate safe mode for its cooldown or a blocked
+    /// upgrade (the later end of the two, V325, V337); 0 for none. Unit: game tick.
+    pub safe_blocked_until: u32,
+    /// The tick another owner's controller downgrades unless it is upgraded, as read at `seen`
+    /// (`ticksToDowngrade`, V337); 0 when not read. Unit: game tick.
+    pub downgrade_at: u32,
 }
 
 impl RoomIntel {
@@ -224,11 +273,23 @@ impl RoomIntel {
             lairs: 0,
             core: None,
             hostiles: 0,
+            user: None,
+            ramparts: 0,
+            safe_charges: 0,
+            safe_blocked_until: 0,
+            downgrade_at: 0,
         }
     }
 
-    /// The record of `read`, a read of `room` (whose controller is `controller`) at `now`.
-    pub fn from_read(room: RoomName, controller: Controller, read: &IntelRead, now: u32) -> Self {
+    /// The record of `read`, a read of `room` (whose controller is `controller`) at `now`; `user`
+    /// is the read's player name as this atlas names it ([`Atlas::intern`]).
+    pub fn from_read(
+        room: RoomName,
+        controller: Controller,
+        read: &IntelRead,
+        user: Option<UserId>,
+        now: u32,
+    ) -> Self {
         let reserved = match read.reservation {
             Reservation::None => Reserved::None,
             Reservation::Mine { ticks } => Reserved::Mine {
@@ -242,11 +303,14 @@ impl RoomIntel {
         for (slot, p) in sources.iter_mut().zip(read.source_positions()) {
             *slot = Some(Tile::of(p));
         }
-        let safe_until = if read.safe_mode > 0 {
-            now.saturating_add(read.safe_mode)
-        } else {
-            0
+        let at = |ticks: u32| {
+            if ticks > 0 {
+                now.saturating_add(ticks)
+            } else {
+                0
+            }
         };
+        let safe_until = at(read.safe_mode);
         Self {
             room,
             seen: now,
@@ -268,6 +332,11 @@ impl RoomIntel {
             lairs: read.lairs,
             core: read.core,
             hostiles: read.hostiles,
+            user,
+            ramparts: read.ramparts,
+            safe_charges: read.safe_charges,
+            safe_blocked_until: at(read.safe_blocked),
+            downgrade_at: at(read.downgrade),
         }
     }
 
@@ -286,6 +355,16 @@ impl RoomIntel {
         now >= self.seen.saturating_add(refresh)
     }
 
+    /// Whether another player holds the room at `now`: owns its controller, or reserves it until
+    /// after `now` (the bot's own reservation aside).
+    pub const fn held_by_other(&self, now: u32) -> bool {
+        match (self.controller, self.reserved) {
+            (Controller::Foreign { .. }, _) => true,
+            (_, Reserved::Other { until }) => until > now,
+            _ => false,
+        }
+    }
+
     /// Whether another owner's towers were seen there: the explorer stays out (one shot kills a
     /// one-MOVE creep, V285).
     pub const fn towered(&self) -> bool {
@@ -293,7 +372,7 @@ impl RoomIntel {
     }
 
     /// The same facts as `other`, the read's tick aside: whether a read changed anything worth a
-    /// log line (the owner, the reservation's holder, the towers, the room's status).
+    /// log line (the owner and its name, the reservation's holder, the towers, the room's status).
     pub fn same_holder(&self, other: &Self) -> bool {
         let holder = |r: Reserved| match r {
             Reserved::None => 0,
@@ -306,6 +385,7 @@ impl RoomIntel {
             && holder(self.reserved) == holder(other.reserved)
             && self.towers == other.towers
             && self.core == other.core
+            && self.user == other.user
     }
 }
 
@@ -324,12 +404,21 @@ pub enum RecordError {
     Sources(u8),
     /// A room not after the one before it.
     Order,
+    /// A user index past the record's names.
+    User(u16),
+    /// A name that is empty or not UTF-8.
+    Name,
+    /// A schema this build does not read.
+    Schema(u16),
 }
 
-/// Every room's entry, in room order.
+/// Every room's entry, in room order, and the players' names they give.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Atlas {
     entries: Vec<RoomIntel>,
+    /// The names the entries' [`UserId`]s index, each once. A name stays for the global once
+    /// interned; a write keeps only the names its entries give.
+    users: Vec<String>,
 }
 
 impl Atlas {
@@ -352,6 +441,27 @@ impl Atlas {
 
     pub fn get(&self, room: RoomName) -> Option<&RoomIntel> {
         self.find(room).ok().and_then(|i| self.entries.get(i))
+    }
+
+    /// The name `id` stands for, as the game gave it.
+    pub fn user_name(&self, id: UserId) -> Option<&str> {
+        self.users.get(id.index()).map(String::as_str)
+    }
+
+    /// The id of `name` (taken as the game gave it, case included), added when new. `None` for an
+    /// empty name, one longer than 255 bytes (a record could not hold it), or a full table.
+    pub fn intern(&mut self, name: &str) -> Option<UserId> {
+        if name.is_empty() || name.len() > usize::from(u8::MAX) {
+            return None;
+        }
+        if let Some(i) = self.users.iter().position(|u| u == name) {
+            return u16::try_from(i).ok().map(UserId);
+        }
+        let id = u16::try_from(self.users.len())
+            .ok()
+            .filter(|&i| i != NO_USER)?;
+        self.users.push(name.to_owned());
+        Some(UserId(id))
     }
 
     /// Whether `room` is due at `now`: no entry, or one [`RoomIntel::due`] says is.
@@ -412,60 +522,109 @@ impl Atlas {
     }
 
     /// Appends the payload to `out`, at most `max_len` bytes of it: when the whole atlas does not
-    /// fit, the entries seen longest ago are left out (the rest stay in room order). Returns how
-    /// many it left out.
+    /// fit, the entries seen longest ago are left out (the rest stay in room order), each with its
+    /// player's name unless a kept entry gives it too. Returns how many it left out.
     pub fn encode(&self, out: &mut Vec<u8>, max_len: usize) -> usize {
-        let total: usize = 2 + self
-            .entries
-            .iter()
-            .map(|e| entry_len(e.source_count()))
-            .sum::<usize>();
+        let name_len = |id: Option<UserId>| {
+            id.and_then(|u| self.users.get(u.index()))
+                .map_or(0, |n| 1 + n.len())
+        };
+        let mut named = vec![false; self.users.len()];
+        let mut total: usize = 4;
+        for e in &self.entries {
+            total = total.saturating_add(entry_len(e.source_count()));
+            if let Some(slot) = e.user.and_then(|u| named.get_mut(u.index()))
+                && !*slot
+            {
+                *slot = true;
+                total = total.saturating_add(name_len(e.user));
+            }
+        }
         let cap = usize::from(u16::MAX);
         let mut keep = vec![true; self.entries.len()];
         let mut left_out = 0;
         if total > max_len || self.entries.len() > cap {
-            // The newest first, each kept while it still fits.
+            // The newest first, each kept while it still fits with its name.
             let mut order: Vec<usize> = (0..self.entries.len()).collect();
             order.sort_by_key(|&i| {
                 self.entries
                     .get(i)
                     .map_or((Reverse(0), 0), |e| (Reverse(e.seen), e.room.packed_repr()))
             });
-            let mut used = 2usize;
+            named.iter_mut().for_each(|n| *n = false);
+            let mut used = 4usize;
             let mut kept = 0usize;
             for i in order {
-                let len = self
-                    .entries
-                    .get(i)
-                    .map_or(usize::MAX, |e| entry_len(e.source_count()));
-                let fits = used.saturating_add(len) <= max_len && kept < cap;
+                let (len, user) = self.entries.get(i).map_or((usize::MAX, None), |e| {
+                    (entry_len(e.source_count()), e.user)
+                });
+                let new_name = user.and_then(|u| named.get(u.index())).is_some_and(|&n| !n);
+                let need = len.saturating_add(if new_name { name_len(user) } else { 0 });
+                let fits = used.saturating_add(need) <= max_len && kept < cap;
                 if fits {
-                    used = used.saturating_add(len);
+                    used = used.saturating_add(need);
                     kept += 1;
+                    if let Some(slot) = user.and_then(|u| named.get_mut(u.index())) {
+                        *slot = true;
+                    }
                 } else if let Some(k) = keep.get_mut(i) {
                     *k = false;
                     left_out += 1;
                 }
             }
         }
+        // The kept entries' names, numbered in the order the entries first give them.
+        let mut index = vec![NO_USER; self.users.len()];
+        let mut names: Vec<&str> = Vec::new();
+        for (e, _) in self.entries.iter().zip(&keep).filter(|&(_, &k)| k) {
+            if let Some(u) = e.user
+                && let Some(slot) = index.get_mut(u.index())
+                && *slot == NO_USER
+                && let Some(name) = self.users.get(u.index())
+            {
+                *slot = u16::try_from(names.len()).unwrap_or(NO_USER);
+                names.push(name);
+            }
+        }
         let count = keep.iter().filter(|&&k| k).count();
         let count = u16::try_from(count).unwrap_or(u16::MAX);
         out.extend_from_slice(&count.to_le_bytes());
         for (e, _) in self.entries.iter().zip(&keep).filter(|&(_, &k)| k) {
-            write_entry(out, e);
+            let user = e
+                .user
+                .and_then(|u| index.get(u.index()).copied())
+                .unwrap_or(NO_USER);
+            write_entry(out, e, user);
+        }
+        let n = u16::try_from(names.len()).unwrap_or(0);
+        out.extend_from_slice(&n.to_le_bytes());
+        for name in names.iter().take(usize::from(n)) {
+            out.push(u8::try_from(name.len()).unwrap_or(0));
+            out.extend_from_slice(name.as_bytes());
         }
         left_out
     }
 
-    /// Parses a payload [`Self::encode`] wrote.
+    /// Parses a payload [`Self::encode`] wrote ([`SCHEMA`]).
     pub fn decode(payload: &[u8]) -> Result<Self, RecordError> {
+        Self::decode_schema(payload, SCHEMA)
+    }
+
+    /// Parses a payload of `schema`: [`SCHEMA`], or [`SCHEMA_1`], whose entries name no player.
+    pub fn decode_schema(payload: &[u8], schema: u16) -> Result<Self, RecordError> {
+        let v2 = match schema {
+            SCHEMA => true,
+            SCHEMA_1 => false,
+            other => return Err(RecordError::Schema(other)),
+        };
         let mut r = Reader(payload);
         let count = r.u16()?;
         // A count the payload cannot hold reserves no more than it could.
-        let fits = payload.len() / entry_len(0);
+        let fits = payload.len() / entry_len_v1(0);
         let mut entries: Vec<RoomIntel> = Vec::with_capacity(usize::from(count).min(fits));
+        let mut users: Vec<u16> = Vec::new();
         for _ in 0..count {
-            let e = read_entry(&mut r)?;
+            let (e, user) = read_entry(&mut r, v2)?;
             if entries
                 .last()
                 .is_some_and(|p| p.room.packed_repr() >= e.room.packed_repr())
@@ -473,16 +632,45 @@ impl Atlas {
                 return Err(RecordError::Order);
             }
             entries.push(e);
+            users.push(user);
+        }
+        let mut names: Vec<String> = Vec::new();
+        if v2 {
+            let n = r.u16()?;
+            for _ in 0..n {
+                let len = r.u8()?;
+                let bytes = r.bytes(usize::from(len))?;
+                let name = core::str::from_utf8(bytes).map_err(|_| RecordError::Name)?;
+                if name.is_empty() {
+                    return Err(RecordError::Name);
+                }
+                names.push(name.to_owned());
+            }
         }
         if !r.0.is_empty() {
             return Err(RecordError::Long);
         }
-        Ok(Self { entries })
+        for (e, &u) in entries.iter_mut().zip(&users) {
+            e.user = match u {
+                NO_USER => None,
+                i if usize::from(i) < names.len() => Some(UserId(i)),
+                i => return Err(RecordError::User(i)),
+            };
+        }
+        Ok(Self {
+            entries,
+            users: names,
+        })
     }
 }
 
 /// An entry's length with `sources` source tiles. Unit: bytes.
 pub const fn entry_len(sources: usize) -> usize {
+    entry_len_v1(sources) + 12
+}
+
+/// A schema 1 entry's length with `sources` source tiles. Unit: bytes.
+pub const fn entry_len_v1(sources: usize) -> usize {
     31 + 2 * sources
 }
 
@@ -524,7 +712,8 @@ const fn owner_from(code: u8, level: u8) -> Option<Controller> {
     }
 }
 
-fn write_entry(out: &mut Vec<u8>, e: &RoomIntel) {
+/// Writes `e` with `user`, its player's index in the record ([`NO_USER`] for none).
+fn write_entry(out: &mut Vec<u8>, e: &RoomIntel, user: u16) {
     out.extend_from_slice(&e.room.packed_repr().to_le_bytes());
     out.extend_from_slice(&e.seen.to_le_bytes());
     let flags = if e.known { KNOWN } else { 0 } | if e.unreachable { UNREACHABLE } else { 0 };
@@ -560,9 +749,16 @@ fn write_entry(out: &mut Vec<u8>, e: &RoomIntel) {
     out.push(e.lairs);
     out.push(e.core.unwrap_or(NO_CORE));
     out.push(e.hostiles);
+    out.extend_from_slice(&user.to_le_bytes());
+    out.push(e.ramparts);
+    out.push(e.safe_charges);
+    out.extend_from_slice(&e.safe_blocked_until.to_le_bytes());
+    out.extend_from_slice(&e.downgrade_at.to_le_bytes());
 }
 
-fn read_entry(r: &mut Reader<'_>) -> Result<RoomIntel, RecordError> {
+/// Reads one entry, of schema 2 when `v2`, with its user index ([`NO_USER`] for none, and for
+/// every schema 1 entry).
+fn read_entry(r: &mut Reader<'_>, v2: bool) -> Result<(RoomIntel, u16), RecordError> {
     let room = RoomName::from_packed(r.u16()?);
     let seen = r.u32()?;
     let flags = r.u8()?;
@@ -603,7 +799,12 @@ fn read_entry(r: &mut Reader<'_>) -> Result<RoomIntel, RecordError> {
         level => Some(level),
     };
     let hostiles = r.u8()?;
-    Ok(RoomIntel {
+    let (user, ramparts, safe_charges, safe_blocked_until, downgrade_at) = if v2 {
+        (r.u16()?, r.u8()?, r.u8()?, r.u32()?, r.u32()?)
+    } else {
+        (NO_USER, 0, 0, 0, 0)
+    };
+    let e = RoomIntel {
         room,
         seen,
         known: flags & KNOWN != 0,
@@ -620,7 +821,13 @@ fn read_entry(r: &mut Reader<'_>) -> Result<RoomIntel, RecordError> {
         lairs,
         core,
         hostiles,
-    })
+        user: None,
+        ramparts,
+        safe_charges,
+        safe_blocked_until,
+        downgrade_at,
+    };
+    Ok((e, user))
 }
 
 fn tile_code(t: Tile) -> u16 {
@@ -641,7 +848,7 @@ fn maybe_tile(code: u16) -> Result<Option<Tile>, RecordError> {
 /// Reads the payload's little-endian fields front to back.
 struct Reader<'a>(&'a [u8]);
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn take<const N: usize>(&mut self) -> Result<[u8; N], RecordError> {
         let (head, rest) = self.0.split_at_checked(N).ok_or(RecordError::Short)?;
         self.0 = rest;
@@ -658,5 +865,11 @@ impl Reader<'_> {
 
     fn u32(&mut self) -> Result<u32, RecordError> {
         Ok(u32::from_le_bytes(self.take::<4>()?))
+    }
+
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], RecordError> {
+        let (head, rest) = self.0.split_at_checked(n).ok_or(RecordError::Short)?;
+        self.0 = rest;
+        Ok(head)
     }
 }

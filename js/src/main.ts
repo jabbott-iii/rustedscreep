@@ -4,7 +4,7 @@
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
 import { textCodecSource } from './text-polyfill.js';
 import {
-  __wbg_reset_state, actSummary as wasmActSummary, configReset as wasmConfigReset, configSet as wasmConfigSet,
+  __wbg_reset_state, actSummary as wasmActSummary, allies as wasmAllies, configReset as wasmConfigReset, configSet as wasmConfigSet,
   claimsSummary as wasmClaimsSummary, configSummary as wasmConfigSummary, configUnset as wasmConfigUnset, constsSummary as wasmConstsSummary, initSync,
   factorySummary as wasmFactorySummary, labsSummary as wasmLabsSummary, loop as wasmLoop, mineralsSummary as wasmMineralsSummary, moveTo as wasmMoveTo, movementSummary as wasmMovementSummary,
   offenseSummary as wasmOffenseSummary, openingSummary as wasmOpeningSummary, operatorsSummary as wasmOperatorsSummary,
@@ -14,7 +14,7 @@ import {
   profilerSummary as wasmProfilerSummary, remoteSummary as wasmRemoteSummary, signSummary as wasmSignSummary,
   queueSay as wasmQueueSay, schedulerSummary as wasmSchedulerSummary, scoutSummary as wasmScoutSummary,
   snapshotSummary as wasmSnapshotSummary,
-  spawn as wasmSpawn, spawnerSummary as wasmSpawnerSummary, terminalsSummary as wasmTerminalsSummary, marketSummary as wasmMarketSummary, trapTest as wasmTrapTest,
+  spawn as wasmSpawn, spawnerSummary as wasmSpawnerSummary, targetsSummary as wasmTargetsSummary, terminalsSummary as wasmTerminalsSummary, marketSummary as wasmMarketSummary, trapTest as wasmTrapTest,
 } from '../pkg/rustedscreep_wasm.js';
 import { type BuildInfo, type Env, type Glue, Loader, type LoaderConfig, type LoaderMemory, sanitizeLoaderMemory } from './loader.js';
 
@@ -128,6 +128,8 @@ const glue: Glue = {
   operatorsSummary: wasmOperatorsSummary,
   pixelsSummary: wasmPixelsSummary,
   offenseSummary: wasmOffenseSummary,
+  targetsSummary: wasmTargetsSummary,
+  allies: wasmAllies,
 };
 
 const loader = new Loader(env, glue, CONFIG, BUILD);
@@ -164,7 +166,8 @@ function routeConsole(): void {
 // (`rustedscreep.spawn()` cancels), `rustedscreep.opening()`, `rustedscreep.planner()`, `rustedscreep.remote()`,
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
-// `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`.
+// `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
+// `rustedscreep.targets()`, `rustedscreep.allies()` or `rustedscreep.allies("add", "name")` (also "remove", "clear").
 g.rustedscreep = {
   trapTest: (n: unknown = 1) => loader.scheduleTraps(Number(n)),
   status: () => loader.status(),
@@ -200,6 +203,8 @@ g.rustedscreep = {
   operators: () => loader.operators(),
   pixels: () => loader.pixels(),
   offense: () => loader.offense(),
+  targets: () => loader.targets(),
+  allies: (op?: unknown, name?: unknown) => loader.allies(op, name),
 };
 
 export function loop(): void {

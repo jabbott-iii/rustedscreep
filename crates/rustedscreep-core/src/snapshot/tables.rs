@@ -264,6 +264,20 @@ pub struct IntelRead {
     pub core: Option<u8>,
     /// Hostile creeps in the room this tick, capped at 255. Unit: creeps.
     pub hostiles: u8,
+    /// The name of another player who owns the controller, or for a controller with no owner who
+    /// reserves it (V503, V268), as an index into this tick's names ([`Rooms::user_name`]); `None`
+    /// when no other player holds it or the name could not be read (ADR-054).
+    pub user: Option<u16>,
+    /// Ramparts of other users (`FIND_HOSTILE_STRUCTURES`, V267), read only with another owner,
+    /// capped at 255. Unit: structures.
+    pub ramparts: u8,
+    /// Another owner's `safeModeAvailable` (V522), capped at 255. Unit: activations.
+    pub safe_charges: u8,
+    /// The ticks until another owner may activate safe mode again: the larger of its
+    /// `safeModeCooldown` and `upgradeBlocked` (V325, V337), 0 when neither is set. Unit: ticks.
+    pub safe_blocked: u32,
+    /// Another owner's `ticksToDowngrade` (V337), 0 when it has none. Unit: ticks.
+    pub downgrade: u32,
 }
 
 impl IntelRead {
@@ -290,6 +304,8 @@ pub struct Rooms {
     remote: Vec<RemoteRead>,
     sign: Vec<SignRead>,
     intel: Vec<IntelRead>,
+    /// The players' names the intel reads give this tick, each once ([`IntelRead::user`]).
+    users: Vec<String>,
     /// Whether every road's and own rampart's hits were read in the room this tick (P7.3,
     /// `upkeep.read_ticks`).
     upkeep: Vec<bool>,
@@ -304,6 +320,7 @@ impl Rooms {
         self.remote.clear();
         self.sign.clear();
         self.intel.clear();
+        self.users.clear();
         self.upkeep.clear();
     }
 
@@ -359,6 +376,25 @@ impl Rooms {
 
     pub fn intel_reads(&self) -> &[IntelRead] {
         &self.intel
+    }
+
+    /// The index of `name` among this tick's players' names, added when new; `None` for an empty
+    /// name or more names than a `u16` counts.
+    pub fn intern_user(&mut self, name: String) -> Option<u16> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.users.iter().position(|u| *u == name) {
+            return u16::try_from(i).ok();
+        }
+        let i = u16::try_from(self.users.len()).ok()?;
+        self.users.push(name);
+        Some(i)
+    }
+
+    /// The name at `index` ([`Self::intern_user`]).
+    pub fn user_name(&self, index: u16) -> Option<&str> {
+        self.users.get(usize::from(index)).map(String::as_str)
     }
 
     /// Sets what was read in the remote room at `row` (P6.2); nothing for a row that does not exist.

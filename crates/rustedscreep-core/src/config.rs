@@ -22,11 +22,12 @@ use core::fmt;
 
 use rustedscreep_consts::{
     CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_BUCKET_MAX, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME,
-    CREEP_SPAWN_TIME, LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY,
+    CREEP_SPAWN_TIME, ENERGY_REGEN_TIME, LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY,
     MAX_CONSTRUCTION_SITES, MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP,
     OBSERVER_RANGE, POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY,
-    RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, TERMINAL_CAPACITY,
-    TERMINAL_COOLDOWN, TOWER_CAPACITY, extra,
+    RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE,
+    SOURCE_ENERGY_CAPACITY, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY, extra,
+    rampart_hits_max,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -205,6 +206,9 @@ pub struct PersistConfig {
     /// The segment that keeps the atlas across global resets: per room near a home what the bot
     /// last saw of it (`expansion::Atlas`, ADR-039; 0 to 99). Unit: segment id.
     pub atlas_segment: u8,
+    /// The segment that keeps the ally list across global resets: the players offense never
+    /// targets (`offense::Allies`, ADR-054; 0 to 99). Unit: segment id.
+    pub allies_segment: u8,
 }
 
 /// Segment manager values for the official MMO.
@@ -217,6 +221,7 @@ pub const PERSIST_MMO: PersistConfig = PersistConfig {
     planner_segment: 96,
     sign_segment: 95,
     atlas_segment: 94,
+    allies_segment: 93,
 };
 
 /// How much the bot logs, least verbose first. rustedscreep-wasm maps it to `log::LevelFilter`
@@ -1509,18 +1514,61 @@ pub struct OffenseConfig {
     /// The loops the base load's mean covers for the launch check. A global launches no sortie
     /// before its mean holds this many. Unit: loops. Safe range 1 to 100000.
     pub cpu_mean_loops: u32,
+    /// The farthest a target may lie from the home that funds it (`spawning::room_distance`,
+    /// ADR-054). The default, 5, is a guess: a squad crosses a room in about `ROOM_SIZE` ticks, so
+    /// 5 rooms there and back take about a third of a creep life. Unit: rooms. Safe range 1 to
+    /// `OBSERVER_RANGE` (the atlas's reach, `scout.max_distance`).
+    pub max_distance: u32,
+    /// Every target's cost before its defense and distance (`offense::targets`): the sortie a
+    /// two-source home funds at the default `offense.income_pct`, 2 × `SOURCE_ENERGY_CAPACITY` /
+    /// `ENERGY_REGEN_TIME` × `CREEP_LIFE_TIME` × 25%. Unit: energy. Safe range 1 to 1000000.
+    pub base_cost: u32,
+    /// A target's cost per room from its home: the share of a creep life a sortie of
+    /// `offense.base_cost` spends walking one room there and back, 2 × `base_cost` × `ROOM_SIZE`
+    /// / `CREEP_LIFE_TIME`. Unit: energy a room. Safe range 0 to 100000.
+    pub distance_cost: u32,
+    /// The hits assumed for each rampart of a target, at most its level's `RAMPART_HITS_MAX`; a
+    /// rampart's cost is the WORK parts that dismantle them in a creep life. The default, the most
+    /// a level-3 room's rampart holds, is a guess (the atlas counts ramparts, not their hits).
+    /// Unit: hits. Safe range 1 to `RAMPART_HITS_MAX` at RCL8.
+    pub rampart_hits: u32,
+    /// A target's cost per hostile creep seen there at its read. The default, 1000, is a guess,
+    /// about one small armed creep's body (most creeps seen in a room are its owner's workers).
+    /// Unit: energy a creep. Safe range 0 to 100000.
+    pub creep_cost: u32,
+    /// The longest the ranking stands before it is built again, for the safe modes, cooldowns, and
+    /// reservations that end with time (it is also rebuilt when the atlas, the homes, the ally
+    /// list, or the config change). A ranking is pure Rust over the atlas. Unit: ticks. Safe range
+    /// 1 to 10000.
+    pub score_ticks: u32,
 }
 
 /// The MMO's offense budgets.
 pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
     enabled: false,
     min_level: 6,
-    income_pct: 25,
+    income_pct: OFFENSE_INCOME_PCT,
     cpu_pct: 25,
     launch_cpu_pct: 80,
     bucket_min: 5_000,
     cpu_mean_loops: CREEP_LIFE_TIME,
+    max_distance: 5,
+    base_cost: OFFENSE_BASE_COST,
+    distance_cost: 2 * OFFENSE_BASE_COST * ROOM_SIZE as u32 / CREEP_LIFE_TIME,
+    rampart_hits: rampart_hits_max(3),
+    creep_cost: 1_000,
+    score_ticks: 100,
 };
+
+/// `offense.income_pct`'s default (ADR-053). Unit: percent.
+const OFFENSE_INCOME_PCT: u32 = 25;
+
+/// `offense.base_cost`'s default: a two-source home's yield per creep life at the default
+/// `offense.income_pct`. An override of `offense.income_pct` does not move it.
+///
+/// Uses: rustedscreep_consts::{SOURCE_ENERGY_CAPACITY, ENERGY_REGEN_TIME, CREEP_LIFE_TIME}.
+const OFFENSE_BASE_COST: u32 =
+    2 * SOURCE_ENERGY_CAPACITY / ENERGY_REGEN_TIME * CREEP_LIFE_TIME * OFFENSE_INCOME_PCT / 100;
 
 /// Every subsystem's thresholds: one server profile's values, or those values with the runtime
 /// overrides applied ([`overrides::Store::config`]).
@@ -1759,7 +1807,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 239;
+pub const FIELD_COUNT: usize = 246;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -1890,6 +1938,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(persist, "PersistConfig", planner_segment, 0, 99, false),
     number!(persist, "PersistConfig", sign_segment, 0, 99, false),
     number!(persist, "PersistConfig", atlas_segment, 0, 99, false),
+    number!(persist, "PersistConfig", allies_segment, 0, 99, false),
     Field {
         key: "log.level",
         tuning: "LogConfig::level",
@@ -2497,6 +2546,26 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         true
     ),
     number!(offense, "OffenseConfig", cpu_mean_loops, 1, 100_000, true),
+    number!(
+        offense,
+        "OffenseConfig",
+        max_distance,
+        1,
+        OBSERVER_RANGE,
+        true
+    ),
+    number!(offense, "OffenseConfig", base_cost, 1, 1_000_000, true),
+    number!(offense, "OffenseConfig", distance_cost, 0, 100_000, true),
+    number!(
+        offense,
+        "OffenseConfig",
+        rampart_hits,
+        1,
+        rampart_hits_max(8),
+        true
+    ),
+    number!(offense, "OffenseConfig", creep_cost, 0, 100_000, true),
+    number!(offense, "OffenseConfig", score_ticks, 1, 10_000, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -2528,7 +2597,7 @@ pub struct Rule {
 /// `CPU_TICK_LIMIT_MAX`: Standard switches on from the bucket at the start of the tick, and one tick
 /// is billed about tickLimit at most (the scheduler stops every tier at the ceiling and the reserve
 /// covers the rest), so a Standard tick leaves the bucket at or above the boot gate (TUNING.md).
-pub static RULES: [Rule; 23] = [
+pub static RULES: [Rule; 29] = [
     Rule {
         keys: ["loader.backoff_base_ticks", "loader.backoff_max_ticks"],
         text: "loader.backoff_base_ticks must be at most loader.backoff_max_ticks",
@@ -2636,6 +2705,36 @@ pub static RULES: [Rule; 23] = [
         holds: |c| c.persist.atlas_segment != c.persist.sign_segment,
     },
     Rule {
+        keys: ["persist.allies_segment", "profiler.stats_segment"],
+        text: "persist.allies_segment and profiler.stats_segment must differ",
+        holds: |c| c.persist.allies_segment != c.profiler.stats_segment,
+    },
+    Rule {
+        keys: ["persist.allies_segment", "persist.self_test_segment"],
+        text: "persist.allies_segment and persist.self_test_segment must differ",
+        holds: |c| c.persist.allies_segment != c.persist.self_test_segment,
+    },
+    Rule {
+        keys: ["persist.allies_segment", "persist.config_segment"],
+        text: "persist.allies_segment and persist.config_segment must differ",
+        holds: |c| c.persist.allies_segment != c.persist.config_segment,
+    },
+    Rule {
+        keys: ["persist.allies_segment", "persist.planner_segment"],
+        text: "persist.allies_segment and persist.planner_segment must differ",
+        holds: |c| c.persist.allies_segment != c.persist.planner_segment,
+    },
+    Rule {
+        keys: ["persist.allies_segment", "persist.sign_segment"],
+        text: "persist.allies_segment and persist.sign_segment must differ",
+        holds: |c| c.persist.allies_segment != c.persist.sign_segment,
+    },
+    Rule {
+        keys: ["persist.allies_segment", "persist.atlas_segment"],
+        text: "persist.allies_segment and persist.atlas_segment must differ",
+        holds: |c| c.persist.allies_segment != c.persist.atlas_segment,
+    },
+    Rule {
         keys: ["repair.walk_pct", "repair.start_pct"],
         text: "repair.walk_pct must be at most repair.start_pct",
         holds: |c| c.repair.walk_pct <= c.repair.start_pct,
@@ -2731,6 +2830,7 @@ mod tests {
             planner_segment: _,
             sign_segment: _,
             atlas_segment: _,
+            allies_segment: _,
         } = PERSIST_MMO;
         let LogConfig {
             level: _,
@@ -3024,6 +3124,12 @@ mod tests {
             launch_cpu_pct: _,
             bucket_min: _,
             cpu_mean_loops: _,
+            max_distance: _,
+            base_cost: _,
+            distance_cost: _,
+            rampart_hits: _,
+            creep_cost: _,
+            score_ticks: _,
         } = OFFENSE_MMO;
         let expected: [(&str, &[&str]); 30] = [
             (
@@ -3070,6 +3176,7 @@ mod tests {
                     "planner_segment",
                     "sign_segment",
                     "atlas_segment",
+                    "allies_segment",
                 ],
             ),
             ("log", &["level", "skip_window_ticks", "consts_findings"]),
@@ -3373,6 +3480,12 @@ mod tests {
                     "launch_cpu_pct",
                     "bucket_min",
                     "cpu_mean_loops",
+                    "max_distance",
+                    "base_cost",
+                    "distance_cost",
+                    "rampart_hits",
+                    "creep_cost",
+                    "score_ticks",
                 ],
             ),
         ];

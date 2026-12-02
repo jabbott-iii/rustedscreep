@@ -57,7 +57,8 @@ mod claimer_tests;
 mod tests;
 
 pub use atlas::{
-    Atlas, Deposit, MAX_SOURCES, Mineral, RecordError, Reserved, RoomIntel, SCHEMA, entry_len,
+    Atlas, Deposit, MAX_SOURCES, Mineral, RecordError, Reserved, RoomIntel, SCHEMA, SCHEMA_1,
+    UserId, entry_len, entry_len_v1,
 };
 pub use claim::{Candidate, ClaimEvent, ClaimHome, ClaimStats, Claims, Fit, Skip, Terms};
 pub use claimer::{
@@ -201,6 +202,9 @@ pub struct Scouting {
     /// Raised on every change to the atlas's facts (a load, a read that differs in more than its
     /// tick, a mark, a prune), so claim scoring (P8.2) knows when to rank again.
     revision: u32,
+    /// A record loaded this global: its rooms held by another player with no name read are made
+    /// due once, on the next tick (a schema 1 record names no player; ADR-054).
+    rename: bool,
 }
 
 impl Scouting {
@@ -264,14 +268,25 @@ impl Scouting {
     /// [`RecordLoad::Unavailable`] the segment is never written this global, so a read that failed
     /// cannot replace a good record with an empty one.
     pub fn loaded(&mut self, load: RecordLoad<'_>) -> Result<(), RecordError> {
+        self.loaded_schema(load, SCHEMA)
+    }
+
+    /// [`Self::loaded`] for a payload of `schema` ([`atlas::SCHEMA_1`] or [`SCHEMA`]). On the next
+    /// tick, the rooms another player holds whose name it lacks are made due once.
+    pub fn loaded_schema(&mut self, load: RecordLoad<'_>, schema: u16) -> Result<(), RecordError> {
         self.loaded = true;
         self.idle_until = None;
         match load {
             RecordLoad::Empty => Ok(()),
-            RecordLoad::Payload(bytes) => match Atlas::decode(bytes) {
+            RecordLoad::Payload(bytes) => match Atlas::decode_schema(bytes, schema) {
                 Ok(atlas) => {
                     self.atlas = atlas;
                     self.revision = self.revision.wrapping_add(1);
+                    self.rename = true;
+                    // A record of the older layout is written again in this one.
+                    if schema != SCHEMA {
+                        self.dirty = true;
+                    }
                     Ok(())
                 }
                 Err(e) => {
@@ -364,7 +379,34 @@ impl Scouting {
         if self.loaded && cfg.enabled {
             self.record_reads(snap);
             self.prune(cfg);
+            if core::mem::take(&mut self.rename) {
+                self.expire_unnamed(cfg);
+            }
         }
+    }
+
+    /// Makes due every room another player holds whose name the atlas lacks, so the next sight of
+    /// it names its holder for offense (ADR-054). Returns how many it made due.
+    fn expire_unnamed(&mut self, cfg: &ScoutConfig) -> usize {
+        let now = self.time;
+        let rooms: Vec<RoomName> = self
+            .atlas
+            .entries()
+            .iter()
+            .filter(|e| e.known && e.user.is_none() && e.held_by_other(now))
+            .map(|e| e.room)
+            .collect();
+        let mut n = 0;
+        for room in rooms {
+            if self.atlas.expire(room, now, cfg.refresh_ticks) {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.changed();
+            self.idle_until = None;
+        }
+        n
     }
 
     fn read_owned(&mut self, snap: &Snapshot) {
@@ -558,7 +600,11 @@ impl Scouting {
             if !read.read {
                 continue;
             }
-            let intel = RoomIntel::from_read(name, controller, read, now);
+            let user = read
+                .user
+                .and_then(|i| rooms.user_name(i))
+                .and_then(|n| self.atlas.intern(n));
+            let intel = RoomIntel::from_read(name, controller, read, user, now);
             let before = self.atlas.put(intel);
             let first = before.is_none_or(|b| !b.known);
             let changed = !first && before.is_some_and(|b| !b.same_holder(&intel));

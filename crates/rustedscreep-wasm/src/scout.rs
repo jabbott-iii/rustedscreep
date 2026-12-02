@@ -238,25 +238,39 @@ impl ScoutGlue {
 
     /// The atlas's load finished. Returns whether it was accepted (an empty segment is).
     pub fn loaded(&mut self, segment: u8, frame: Result<Frame<'_>, LoadError>) -> bool {
+        // ADR-054: a record of the first layout still loads, and is written again in this one.
         let frame = frame.and_then(|f| {
+            let schema = if f.header.schema == expansion::SCHEMA_1 {
+                expansion::SCHEMA_1
+            } else {
+                expansion::SCHEMA
+            };
             f.header
-                .expect(kind::ATLAS, expansion::SCHEMA)
+                .expect(kind::ATLAS, schema)
                 .map_err(LoadError::Decode)
                 .map(|()| f)
         });
+        let schema = frame
+            .as_ref()
+            .map_or(expansion::SCHEMA, |f| f.header.schema);
         let load = match &frame {
             Ok(f) => RecordLoad::Payload(f.payload),
             Err(LoadError::Decode(DecodeError::Empty)) => RecordLoad::Empty,
             Err(LoadError::Unavailable { .. }) => RecordLoad::Unavailable,
             Err(_) => RecordLoad::Refused,
         };
-        let result = self.core.loaded(load);
+        let result = self.core.loaded_schema(load, schema);
         match (&frame, result) {
             (Ok(f), Ok(())) => {
                 log::info!(
-                    "rustedscreep scout: atlas loaded from segment {segment} ({} rooms, written at {})",
+                    "rustedscreep scout: atlas loaded from segment {segment} ({} rooms, written at {}{})",
                     self.core.atlas().len(),
-                    f.header.written
+                    f.header.written,
+                    if schema == expansion::SCHEMA_1 {
+                        "; its first layout, written again with the players' names"
+                    } else {
+                        ""
+                    }
                 );
                 true
             }

@@ -36,19 +36,34 @@
 //! room has is met. A home with an open threat funds nothing (defense first), and nothing is funded
 //! while `offense.enabled` is off, the default (the user's choice, ADR-053).
 //!
+//! # Targets and allies
+//!
+//! [`Targets`] (P10.2, ADR-054) ranks the rooms of the atlas that other players hold, from what
+//! the scouts last saw, and never ranks a room of a player on the ally list ([`Allies`], kept in
+//! its own segment and edited from the console) or a room no attack could touch (an active safe
+//! mode, a novice or respawn area). A sortie launches at the best one (P10.6). The ally list
+//! applies to offense only: the towers and defenders still fire at every hostile (the user's
+//! "Offense only for now").
+//!
 //! # What a reset does
 //!
-//! Nothing here is persisted. A global reset (the game discarding the bot's JS heap) loses the
-//! charges, so each home counts as having spent its whole share at the reset: it funds no sortie
+//! The budgets and the ranking are not persisted (the ally list is). A global reset (the game
+//! discarding the bot's JS heap) loses the charges, so each home counts as having spent its whole share at the reset: it funds no sortie
 //! for one creep life after the tick it is first seen ([`Refusal::Opens`]). That fails closed: a
 //! push to `main`, which resets the global, cannot hand out a fresh allowance. The base load's
 //! mean starts again too, so no sortie launches before it holds `offense.cpu_mean_loops` loops.
 
+pub mod allies;
 mod budget;
 #[cfg(test)]
 mod budget_tests;
+pub mod targets;
+#[cfg(test)]
+mod targets_tests;
 
+pub use allies::{Allies, AllyError, AllyState};
 pub use budget::{Grant, Home, OffenseBudget, Refusal};
+pub use targets::{Skip, Target, TargetEvent, TargetHome, TargetKind, Targets};
 
 /// The spawn priority of every offense creep: below every economy and defense role, the lowest of
 /// which is the power hauler's 62 (`economy::PRIORITY_POWER_HAULER`), and below the signer's 70

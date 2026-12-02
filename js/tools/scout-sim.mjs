@@ -69,9 +69,10 @@
 // 1. segment 94 is in no `setActiveSegments` call of a global up to the loop on which that global's config record
 //    (segment 97) loaded, and in one after it; the bot writes segment 94 (a frame starting `rs1b`) at least once in
 //    the first global, never on two loops less than `scout.save_ticks` (5) apart, and not at all in the second global;
-//    the first global's last write decodes (persist/frame.rs, expansion/atlas.rs) to kind 5, schema 1, written at that
-//    loop's Game.time, a good CRC-32, and exactly the three rooms' entries in packed-name order, each as the world and
-//    the loops of its read (or W1N2's mark) give it; the second global logs exactly one line `rustedscreep scout: atlas
+//    the first global's last write decodes (persist/frame.rs, expansion/atlas.rs) to kind 5, schema 2 (ADR-054),
+//    written at that loop's Game.time, a good CRC-32, and exactly the three rooms' entries in packed-name order, each
+//    as the world and the loops of its read (or W1N2's mark) give it, W2N2's naming its reservation's holder, the one
+//    name the record's names hold (`Invader`); the second global logs exactly one line `rustedscreep scout: atlas
 //    loaded from segment 94 (3 rooms, written at T)`, T being that write's Game.time, and the first global none (its
 //    segment was empty);
 // 2. exactly one spawnCreep call in the run, for the explorer: two arguments, a name matching /^xW1N1-[0-9a-z]+$/ and the
@@ -976,9 +977,19 @@ function decodeAtlas(payload) {
     e.sources = [];
     for (let s = 0; s < sources; s++) e.sources.push(u16());
     Object.assign(e, { mineral: u8(), mineralAt: u16(), density: u8(), towers: u8(), spawns: u8(), lairs: u8(), core: u8(), hostiles: u8() });
+    // Schema 2 (ADR-054): the holder's name as an index into the names after the entries, then another owner's
+    // ramparts, safe-mode charges, the tick its cooldown or blocked upgrade ends, and its downgrade tick.
+    Object.assign(e, { user: u16(), ramparts: u8(), charges: u8(), blockedEnd: u32(), downgrade: u32() });
     entries.push(e);
   }
-  return { entries, rest: payload.length - i };
+  const users = [];
+  const m = u16();
+  for (let k = 0; k < m; k++) {
+    const len = u8();
+    users.push(payload.subarray(i, i + len).toString('utf8'));
+    i += len;
+  }
+  return { entries, users, rest: payload.length - i };
 }
 
 /** A room's atlas entry after its read at `seen` (expansion/atlas.rs's codes: owner neutral 1, reserve other 2, the
@@ -991,6 +1002,7 @@ function readEntry(room, seen) {
     sources: (SOURCES[room] ?? []).map(tile),
     mineral: m ? { [C.RESOURCE_HYDROGEN]: 1, [C.RESOURCE_OXYGEN]: 2 }[m.type] : 0, mineralAt: m ? tile(m) : 65535, density: m ? m.density : 0,
     towers: 0, spawns: 0, lairs: 0, core: CORE[room] ? CORE[room].level : 255, hostiles: 0,
+    user: room === CORNER ? 0 : 65535, ramparts: 0, charges: 0, blockedEnd: 0, downgrade: 0,
   };
 }
 
@@ -999,6 +1011,7 @@ function unreachableEntry(room, seen) {
   return {
     room: packedRoom(room), seen, flags: 2, status: 0, owner: 0, level: 0, controller: 65535, reserve: 0, reserveEnd: 0, safeEnd: 0,
     sources: [], mineral: 0, mineralAt: 65535, density: 0, towers: 0, spawns: 0, lairs: 0, core: 255, hostiles: 0,
+    user: 65535, ramparts: 0, charges: 0, blockedEnd: 0, downgrade: 0,
   };
 }
 
@@ -1074,14 +1087,16 @@ function checkSegment(problems, world, state, g, [from, to], loadedAt) {
 /** Checks a write's frame and its atlas against `want` (entries in packed-name order). */
 function checkRecord(problems, write, want, label) {
   const f = write ? decodeFrame(write.value) : null;
-  if (!f || f.kind !== 5 || f.schema !== 1 || f.written !== T0 + write.offset || !f.crcOk) {
-    problems.push(`${label}: the frame ${JSON.stringify(f && { ...f, payload: undefined })}, expected kind 5 (persist::kind::ATLAS), schema 1, written at ${write ? T0 + write.offset : '?'}, a good CRC-32`);
+  if (!f || f.kind !== 5 || f.schema !== 2 || f.written !== T0 + write.offset || !f.crcOk) {
+    problems.push(`${label}: the frame ${JSON.stringify(f && { ...f, payload: undefined })}, expected kind 5 (persist::kind::ATLAS), schema 2, written at ${write ? T0 + write.offset : '?'}, a good CRC-32`);
     return;
   }
   const atlas = decodeAtlas(f.payload);
   const sorted = [...want].sort((a, b) => a.room - b.room);
-  if (atlas.rest !== 0 || JSON.stringify(atlas.entries) !== JSON.stringify(sorted)) {
-    problems.push(`${label}: the atlas ${JSON.stringify(atlas)}, expected ${JSON.stringify(sorted)}`);
+  // The one name: the corner's reservation's holder, when its entry is in the record.
+  const users = sorted.some((e) => e.user === 0) ? [INVADER] : [];
+  if (atlas.rest !== 0 || JSON.stringify(atlas.entries) !== JSON.stringify(sorted) || JSON.stringify(atlas.users) !== JSON.stringify(users)) {
+    problems.push(`${label}: the atlas ${JSON.stringify(atlas)}, expected ${JSON.stringify(sorted)} with the names ${JSON.stringify(users)}`);
   }
 }
 

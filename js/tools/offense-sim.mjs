@@ -17,13 +17,35 @@
 // Run C, as B with `offense.min_level` 3: "no launch: RCL 2 below 3".
 // Run D, as B with a melee raider in W1N1 on the last RAID loops: the threat assessment opens a threat, and the summary
 // shows W1N1 with ", threat; no launch: a threat is open".
+// Run E, target selection (P10.2, ADR-054), with `offense.min_level` 1, `scout.min_level` 1 and `scout.save_ticks` 1
+// in the record, a `Game.map.getRoomStatus` that says `normal`, and segment 94 seeded with an atlas of the first
+// layout (schema 1, no players' names): W2N1 owned by Bob at RCL 3 and W1N2 reserved by Carol, both seen just before the run. Both rooms are
+// visible: W2N1's controller (`owner` Bob, `safeModeAvailable` 2, a full `ticksToDowngrade`) with a spawn and two
+// ramparts of Bob's, W1N2's reserved by Carol. It checks:
+// 1. segment 93 (the ally list) is in no `setActiveSegments` call before the config record's load, and in one after;
+// 2. one line `rustedscreep scout: atlas loaded from segment 94 (2 rooms, written at W; its first layout, written again
+//    with the players' names)`;
+// 3. the atlas is written again in schema 2, its names `Bob` then `Carol` (the entries' room order);
+// 4. W2N1's controller getters `owner`, `safeModeAvailable`, `safeModeCooldown`, `upgradeBlocked` and
+//    `ticksToDowngrade` are each read once, and W2N1's hostile structures through the rampart filter once (the
+//    unnamed rooms were made due once, then read once);
+// 5. the best target's line names W1N2 first: Carol's room scores lower than Bob's, but Bob could activate safe mode
+//    (charges, no cooldown, a full timer) and so ranks last; the values, costs and scores are computed here from the
+//    engine's constants (CONTROLLER_STRUCTURES, CONSTRUCTION_COST, SOURCE_ENERGY_CAPACITY, ENERGY_REGEN_TIME,
+//    CREEP_LIFE_TIME, RAMPART_HITS_MAX, DISMANTLE_POWER, BODYPART_COST, ROOM_SIZE 50) and OFFENSE_MMO;
+// 6. `rustedscreep.allies("add", "CAROL")` answers `added carol; 1 allies (loaded): carol`, segment 93 is written with
+//    a frame of kind 6 (persist::kind::ALLIES), schema 1 and the payload `carol\n`, and the next ranking logs
+//    `W1N2 is no longer a target (ally)` and Bob's room as the best;
+// 7. the last `rustedscreep.targets()` shows 1 ranked, the ally list loaded with 1 player, W1N1 as a normal home,
+//    `left out: ally 1`, and W2N1's line.
 // Every run: no fault, error or trap line, no halt, one global.
 // npm run check runs it (row 35); standalone: node js/tools/offense-sim.mjs [dir].
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { ROOT } from './lib/common.mjs';
+import { crc32 } from './lib/crc32.mjs';
 import { IDS, findFiltered, FIND_HOSTILE_CREEPS, packPos, sceneAt } from './lib/world.mjs';
-import { CONFIG_SEGMENT, ENGINE_CONSTANTS, commandResults, configRecord, simulate } from './smoke.mjs';
+import { ATLAS_SEGMENT, CONFIG_SEGMENT, ENGINE_CONSTANTS, commandResults, configRecord, simulate } from './smoke.mjs';
 
 const C = Object.fromEntries(ENGINE_CONSTANTS.map(([name, json]) => [name, JSON.parse(json)]));
 const DIR = process.argv[2] ?? join(ROOT, 'dist');
@@ -129,4 +151,229 @@ assert(dLines.at(-(RAID + 1))?.endsWith(home('', 'no yield counted')), `run D be
 assert(ownLines(d).some((l) => l.startsWith('rustedscreep defense:')), 'run D: the raider opened a threat');
 checkClean(d, 'run D');
 
-console.log(`offense-sim ok: run A off (mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat`);
+// ---- Run E: target selection and the ally list (P10.2, ADR-054) ----
+
+/** PERSIST_MMO.allies_segment (crates/rustedscreep-core/src/config.rs). */
+const ALLIES_SEGMENT = 93;
+const T0 = 50000000; // simulate's first Game.time.
+const OWNED = 'W2N1';
+const RESERVED = 'W1N2';
+const BOB = 'Bob';
+const CAROL = 'Carol';
+const LEVEL = 3;
+const RAMPARTS = 2;
+const RESERVE_END = T0 + 4000;
+const SEEN = T0 - 10;
+const TICKS_E = 16;
+const ALLY_AT = 10;
+/** The rooms' sources. */
+const SOURCES_E = { [OWNED]: [{ x: 10, y: 10 }], [RESERVED]: [{ x: 10, y: 10 }, { x: 40, y: 40 }] };
+
+/** A room's position in the world's grid (RoomName::packed_repr's halves, V255): W<n> and N<n> are −n − 1. */
+function roomXY(name) {
+  const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+  const x = m[1] === 'W' ? -Number(m[2]) - 1 : Number(m[2]);
+  const y = m[3] === 'N' ? -Number(m[4]) - 1 : Number(m[4]);
+  return [x, y];
+}
+const packedRoom = (name) => { const [x, y] = roomXY(name); return ((x + 128) << 8) | (y + 128); };
+const roomDistance = (a, b) => { const [ax, ay] = roomXY(a); const [bx, by] = roomXY(b); return Math.max(Math.abs(ax - bx), Math.abs(ay - by)); };
+
+/** A persist/frame.rs frame (see smoke.mjs configRecord) of `kind` and `schema` around `payload`. */
+function frame(kind, schema, payload, written = 0) {
+  const head = Buffer.alloc(12);
+  head.writeUInt16LE(kind, 0);
+  head.writeUInt16LE(schema, 2);
+  head.writeUInt32LE(written >>> 0, 4);
+  head.writeUInt32LE(payload.length, 8);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32LE(crc32(Buffer.concat([head, payload])), 0);
+  return `rs1b${Buffer.concat([head, crc, payload]).toString('base64').replace(/=+$/, '')}`;
+}
+
+/** A frame's header and payload, or null (scout-sim.mjs decodeFrame). */
+function unframe(text) {
+  if (typeof text !== 'string' || !text.startsWith('rs1b')) return null;
+  const bytes = Buffer.from(text.slice(4), 'base64');
+  const head = bytes.subarray(0, 12);
+  const payload = bytes.subarray(16);
+  return {
+    kind: bytes.readUInt16LE(0), schema: bytes.readUInt16LE(2), crcOk: crc32(Buffer.concat([head, payload])) === bytes.readUInt32LE(12), payload,
+  };
+}
+
+/** The schema 1 atlas (expansion/atlas.rs, ADR-039) of the two rooms, in packed-name order, seen at SEEN. */
+function atlasV1() {
+  const parts = [];
+  const u8 = (v) => parts.push(Buffer.from([v]));
+  const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); parts.push(b); };
+  const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); parts.push(b); };
+  const rooms = [OWNED, RESERVED].sort((a, b) => packedRoom(a) - packedRoom(b));
+  u16(rooms.length);
+  for (const r of rooms) {
+    const owned = r === OWNED;
+    u16(packedRoom(r)); u32(SEEN); u8(1); u8(0); u8(owned ? 3 : 1); u8(owned ? LEVEL : 0); u16(25 * 50 + 25);
+    u8(owned ? 0 : 2); u32(owned ? 0 : RESERVE_END); u32(0);
+    u8(SOURCES_E[r].length);
+    for (const p of SOURCES_E[r]) u16(p.x * 50 + p.y);
+    u8(0); u16(65535); u8(0); u8(0); u8(owned ? 1 : 0); u8(0); u8(255); u8(0);
+  }
+  return Buffer.concat(parts);
+}
+
+/** The schema 2 atlas's names (after the entries): skips each entry, then reads the names. */
+function atlasNames(payload) {
+  let i = 2;
+  const n = payload.readUInt16LE(0);
+  for (let k = 0; k < n; k++) {
+    const sources = payload.readUInt8(i + 21);
+    i += 31 + 2 * sources + 12;
+  }
+  const names = [];
+  const m = payload.readUInt16LE(i);
+  i += 2;
+  for (let k = 0; k < m; k++) {
+    const len = payload.readUInt8(i);
+    names.push(payload.subarray(i + 1, i + 1 + len).toString('utf8'));
+    i += 1 + len;
+  }
+  return { names, rest: payload.length - i };
+}
+
+/** Counts each read of `keys` on `object` into `counts`, by key. */
+function counted(object, values, counts) {
+  for (const [k, v] of Object.entries(values)) {
+    Object.defineProperty(object, k, { get: () => { counts[k] = (counts[k] ?? 0) + 1; return v; }, enumerable: true });
+  }
+  return object;
+}
+
+const FIND_SOURCES = 105;
+const FIND_HOSTILE_STRUCTURES = 109;
+
+/** W2N1, owned by Bob, and W1N2, reserved by Carol, as visible rooms; `reads` counts the getters ADR-054 adds. */
+function playerRooms(reads) {
+  const posOf = (room, x, y) => ({ x, y, roomName: room, __packedPos: packPos(room, x, y) });
+  const sourcesOf = (room) => SOURCES_E[room].map((p, k) => ({ id: `5bbcaa9099f9b0a0f7f4c${room === OWNED ? 1 : 2}${k}0`, pos: posOf(room, p.x, p.y), energy: 0 }));
+  const bob = { username: BOB };
+  const controller = counted(
+    { id: '5bbcaa9099f9b0a0f7f4c100', structureType: 'controller', my: false, level: LEVEL, pos: posOf(OWNED, 25, 25), reservation: undefined },
+    { owner: bob, safeModeAvailable: 2, safeModeCooldown: undefined, upgradeBlocked: undefined, ticksToDowngrade: C.CONTROLLER_DOWNGRADE[LEVEL] },
+    reads,
+  );
+  const hostile = [
+    { id: '5bbcaa9099f9b0a0f7f4c110', structureType: 'spawn', my: false, owner: bob, pos: posOf(OWNED, 30, 30) },
+    ...Array.from({ length: RAMPARTS }, (_, k) => ({ id: `5bbcaa9099f9b0a0f7f4c12${k}`, structureType: 'rampart', my: false, owner: bob, pos: posOf(OWNED, 30 + k, 31) })),
+  ];
+  const owned = {
+    name: OWNED, controller, energyAvailable: 0, energyCapacityAvailable: 0,
+    find: (type, opts) => {
+      if (type === FIND_SOURCES) return sourcesOf(OWNED);
+      if (type === FIND_HOSTILE_STRUCTURES) {
+        if (opts?.filter?.structureType === 'rampart') reads.rampartFinds = (reads.rampartFinds ?? 0) + 1;
+        return findFiltered(hostile, opts);
+      }
+      return [];
+    },
+    getTerrain: () => ({ getRawBuffer: () => new Uint8Array(2500) }),
+  };
+  const reserved = {
+    name: RESERVED,
+    controller: { id: '5bbcaa9099f9b0a0f7f4c200', structureType: 'controller', level: 0, pos: posOf(RESERVED, 25, 25), reservation: { username: CAROL, ticksToEnd: RESERVE_END - T0 } },
+    energyAvailable: 0, energyCapacityAvailable: 0,
+    find: (type) => (type === FIND_SOURCES ? sourcesOf(RESERVED) : []),
+    getTerrain: () => ({ getRawBuffer: () => new Uint8Array(2500) }),
+  };
+  return { [OWNED]: owned, [RESERVED]: reserved };
+}
+
+/** offense::targets's value and cost (crates/rustedscreep-core/src/offense/targets.rs), from the engine's constants. */
+const ECONOMY = ['spawn', 'extension', 'link', 'storage', 'terminal', 'container', 'lab', 'factory', 'powerSpawn'];
+const ownedValue = (level) => ECONOMY.reduce((sum, t) => sum + (C.CONTROLLER_STRUCTURES[t][level] ?? 0) * C.CONSTRUCTION_COST[t], 0);
+const reservedValue = (sources) => sources * (C.CONSTRUCTION_COST.container + Math.floor((C.SOURCE_ENERGY_CAPACITY * C.CREEP_LIFE_TIME) / C.ENERGY_REGEN_TIME));
+const BASE_COST = Math.floor((((2 * C.SOURCE_ENERGY_CAPACITY) / C.ENERGY_REGEN_TIME) * C.CREEP_LIFE_TIME * INCOME_PCT) / 100);
+const DISTANCE_COST = Math.floor((2 * BASE_COST * 50) / C.CREEP_LIFE_TIME);
+const rampartCost = (level) => Math.ceil(Math.min(C.RAMPART_HITS_MAX[3], C.RAMPART_HITS_MAX[level]) / (C.DISMANTLE_POWER * C.CREEP_LIFE_TIME))
+  * (C.BODYPART_COST.work + C.BODYPART_COST.move);
+
+/** A target's line up to its read's age (offense.rs `describe`). */
+function targetLine(room) {
+  const d = roomDistance(ROOM, room);
+  const owned = room === OWNED;
+  const value = owned ? ownedValue(LEVEL) : reservedValue(SOURCES_E[room].length);
+  const cost = BASE_COST + (owned ? RAMPARTS * rampartCost(LEVEL) : 0) + d * DISTANCE_COST;
+  const held = owned ? `RCL ${LEVEL}` : 'reserved for';
+  const who = owned ? BOB : CAROL;
+  const score = Math.floor((value * 100) / cost);
+  const head = `${room} (${who}, ${held}`;
+  const rest = `score ${score}%: value ${value}, cost ${cost}; distance ${d} from ${ROOM}; towers 0, ramparts ${owned ? RAMPARTS : 0}, creeps 0; safe mode ${owned ? 'ready' : 'not ready'}; seen `;
+  return { head, rest, score };
+}
+
+const E_CONFIG = ['scout.min_level=1', 'scout.save_ticks=1', 'offense.min_level=1'];
+const reads = {};
+const e = simulate(DIR, {
+  ticks: TICKS_E,
+  setup: (_context, w) => {
+    w.segments[CONFIG_SEGMENT] ??= configRecord(E_CONFIG);
+    w.segments[ATLAS_SEGMENT] ??= frame(5, 1, atlasV1(), SEEN);
+  },
+  cpuExtra: () => ({ limit: LIMIT_B, tickLimit: 500 }),
+  scene: (offset) => {
+    const scene = sceneAt(offset);
+    delete scene.rooms.W2N1;
+    Object.assign(scene.rooms, playerRooms(reads));
+    scene.structures[IDS.spawn].spawnCreep = () => C.OK;
+    scene.map = { getRoomStatus: () => ({ status: 'normal', timestamp: null }) };
+    return scene;
+  },
+  command: (w) => {
+    if (w.ticksRun === ALLY_AT) return 'rustedscreep.allies("add", "CAROL")';
+    return w.ticksRun >= 1 ? 'rustedscreep.targets()' : null;
+  },
+});
+const eOwn = ownLines(e);
+// 1. The ally list's segment, requested only once the config record has loaded.
+const active = e.loopCalls.flatMap((c, offset) => (c?.setActive ?? []).map((ids) => [offset, ids]));
+const configActive = active.find(([, ids]) => ids.includes(CONFIG_SEGMENT));
+const alliesActive = active.filter(([, ids]) => ids.includes(ALLIES_SEGMENT)).map(([o]) => o);
+assert(configActive, `run E: no activation of the config segment (${JSON.stringify(active)})`);
+assert(alliesActive.length >= 1 && alliesActive.every((o) => o > configActive[0]), `run E: segment ${ALLIES_SEGMENT} activated at ${JSON.stringify(alliesActive)}, the config at ${configActive[0]}`);
+// 2. The first layout's load line.
+const loadedLines = eOwn.filter((l) => l.startsWith('rustedscreep scout: atlas loaded'));
+assert.deepEqual(loadedLines, [`rustedscreep scout: atlas loaded from segment ${ATLAS_SEGMENT} (2 rooms, written at ${SEEN}; its first layout, written again with the players' names)`], 'run E: the atlas load line');
+// 3. The atlas written again in schema 2, with the players' names.
+const atlasFrame = unframe(e.segments[ATLAS_SEGMENT]);
+assert(atlasFrame && atlasFrame.kind === 5 && atlasFrame.schema === 2 && atlasFrame.crcOk, `run E: the atlas frame ${JSON.stringify(atlasFrame && { ...atlasFrame, payload: undefined })}`);
+assert.deepEqual(atlasNames(atlasFrame.payload), { names: [BOB, CAROL], rest: 0 }, 'run E: the atlas names');
+// 4. Each new getter once: the unnamed rooms were made due once, and read once.
+assert.deepEqual(
+  Object.fromEntries(['owner', 'safeModeAvailable', 'safeModeCooldown', 'upgradeBlocked', 'ticksToDowngrade', 'rampartFinds'].map((k) => [k, reads[k] ?? 0])),
+  { owner: 1, safeModeAvailable: 1, safeModeCooldown: 1, upgradeBlocked: 1, ticksToDowngrade: 1, rampartFinds: 1 },
+  'run E: W2N1\'s reads',
+);
+// 5. The best target: Carol's room before Bob's ready one.
+const bob = targetLine(OWNED);
+const carol = targetLine(RESERVED);
+assert(bob.score > carol.score, `run E: the setup wants Bob's room to score higher (${bob.score} against ${carol.score})`);
+const bestLines = eOwn.filter((l) => l.startsWith('rustedscreep offense: '));
+assert.equal(bestLines.length, 3, `run E: offense lines ${JSON.stringify(bestLines)}`);
+const bestRe = (t) => new RegExp(`^rustedscreep offense: best target ${t.head.replace(/[()]/g, '\\$&')}( \\d+ more ticks)?, ${t.rest.replace(/[()%]/g, '\\$&')}\\d+ ticks ago\\)$`);
+assert.match(bestLines[0], bestRe(carol), 'run E: the first best');
+// 6. The ally edit: its answer, its record, and the next ranking.
+const answer = commandResults(e, 'rustedscreep.allies("add", "CAROL")');
+assert.deepEqual(answer, ['rustedscreep allies: added carol; 1 allies (loaded): carol'], 'run E: the edit');
+const alliesFrame = unframe(e.segments[ALLIES_SEGMENT]);
+assert(alliesFrame && alliesFrame.kind === 6 && alliesFrame.schema === 1 && alliesFrame.crcOk, `run E: the ally frame ${JSON.stringify(alliesFrame && { ...alliesFrame, payload: undefined })}`);
+assert.equal(alliesFrame.payload.toString('utf8'), 'carol\n', 'run E: the ally record');
+assert.equal(bestLines[1], `rustedscreep offense: ${RESERVED} is no longer a target (ally)`, 'run E: the drop');
+assert.match(bestLines[2], bestRe(bob), 'run E: the next best');
+// 7. The last summary.
+const summaries = commandResults(e, 'rustedscreep.targets()');
+const last = summaries.at(-1) ?? '';
+const lastRe = new RegExp(`^rustedscreep targets: 1 ranked at \\d+ \\(\\d+ rankings this global, every 100 ticks at most\\) \\| offense off \\| allies 1 \\(loaded\\) \\| homes ${ROOM} \\(RCL 2, normal\\) \\| left out: ally 1 \\| 1\\. `);
+assert.match(last, lastRe, 'run E: the last summary');
+assert(last.includes(`${bob.head}, ${bob.rest}`), `run E: the last summary's target: ${last}`);
+checkClean(e, 'run E');
+
+console.log(`offense-sim ok: run A off (mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit)`);

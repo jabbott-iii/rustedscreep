@@ -9,7 +9,9 @@
 //! (`PersistConfig::sign_segment`, ADR-030; requested once a home reaches `sign.min_level`, and no
 //! signer is planned until its load has finished), the atlas (`PersistConfig::atlas_segment`,
 //! ADR-039; requested once a home reaches `scout.min_level`, and nothing is read or toured until
-//! its load has finished) and the self-test
+//! its load has finished), the ally list (`PersistConfig::allies_segment`, ADR-054; requested once
+//! a home reaches `offense.min_level`, and no offense target is ranked until its load has finished)
+//! and the self-test
 //! (`PersistConfig::self_test_segment`). The manager's limits come from the config in
 //! force (`config::Runtime`), so the overridable ones apply from the tick after a change.
 //!
@@ -45,6 +47,7 @@ use screeps::game;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 
 use crate::config::{PROFILE, Runtime};
+use crate::offense::OffenseGlue;
 use crate::planner::PlannerGlue;
 use crate::scout::ScoutGlue;
 use crate::sign::SignGlue;
@@ -116,6 +119,9 @@ pub struct Persist {
     atlas_requested: bool,
     /// Rooms the last atlas write left out (a warning only when it changes).
     atlas_left_out: usize,
+    allies_id: Option<SegmentId>,
+    /// The ally list was requested this global.
+    allies_requested: bool,
     /// Frame text for writes.
     text: String,
     /// Decoded frame bytes for loads.
@@ -137,6 +143,7 @@ impl Default for Persist {
         let planner_id = SegmentId::new(ids.persist.planner_segment);
         let sign_id = SegmentId::new(ids.persist.sign_segment);
         let atlas_id = SegmentId::new(ids.persist.atlas_segment);
+        let allies_id = SegmentId::new(ids.persist.allies_segment);
         let mut mgr = Segments::new(reserved);
         // The signer's record is requested only once a home sends signers (`request_sign_load`).
         for id in [config_id, planner_id].into_iter().flatten() {
@@ -154,6 +161,8 @@ impl Default for Persist {
             atlas_id,
             atlas_requested: false,
             atlas_left_out: 0,
+            allies_id,
+            allies_requested: false,
             text: String::new(),
             bytes: Vec::new(),
             scratch: Vec::new(),
@@ -221,6 +230,7 @@ impl Persist {
     /// The decide step's part: reads the segments due this tick, one per step of the load job, and
     /// hands each to its owner (`cfg` for the config record).
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub fn load<C: Clock>(
         &mut self,
         tick: &mut TickCpu<'_, C>,
@@ -229,10 +239,11 @@ impl Persist {
         planner: &mut PlannerGlue,
         sign: &mut SignGlue,
         scout: &mut ScoutGlue,
+        offense: &mut OffenseGlue,
     ) {
         let due = self.mgr.due(now);
         if !due.is_empty() && tick.allows(LOAD.tier) {
-            self.load_due(tick, due, now, cfg, planner, sign, scout);
+            self.load_due(tick, due, now, cfg, planner, sign, scout, offense);
         }
     }
 
@@ -248,6 +259,7 @@ impl Persist {
         planner: &mut PlannerGlue,
         sign: &mut SignGlue,
         scout: &mut ScoutGlue,
+        offense: &mut OffenseGlue,
     ) {
         let segs = match read_segments() {
             Ok(s) => s,
@@ -257,7 +269,7 @@ impl Persist {
                 for id in due.iter() {
                     let limits = cfg.get().persist;
                     if let Some(err) = self.mgr.absent(id, &limits) {
-                        self.deliver(id, now, err, None, cfg, planner, sign, scout);
+                        self.deliver(id, now, err, None, cfg, planner, sign, scout, offense);
                     }
                 }
                 return;
@@ -267,7 +279,7 @@ impl Persist {
         let mut job = self.job;
         tick.run_steps(&LOAD, &mut job, |_, _| {
             if let Some(id) = ids.next() {
-                self.load_one(&segs, id, now, cfg, planner, sign, scout);
+                self.load_one(&segs, id, now, cfg, planner, sign, scout, offense);
             }
             Ok(if ids.peek().is_some() {
                 Step::More
@@ -288,6 +300,7 @@ impl Persist {
         planner: &mut PlannerGlue,
         sign: &mut SignGlue,
         scout: &mut ScoutGlue,
+        offense: &mut OffenseGlue,
     ) {
         let testing = Some(id) == self.test_id && matches!(self.test.phase(), Phase::Read { .. });
         let t0 = if testing { game::cpu::get_used() } else { 0.0 };
@@ -301,7 +314,7 @@ impl Persist {
         if value.is_undefined() {
             let limits = cfg.get().persist;
             if let Some(err) = self.mgr.absent(id, &limits) {
-                self.deliver(id, now, err, None, cfg, planner, sign, scout);
+                self.deliver(id, now, err, None, cfg, planner, sign, scout, offense);
             }
             return;
         }
@@ -312,8 +325,20 @@ impl Persist {
             None
         };
         let ok = match text {
-            None => self.deliver(id, now, LoadError::NotText, get, cfg, planner, sign, scout),
-            Some(text) => self.deliver_text(id, now, &text, get, cfg, planner, sign, scout),
+            None => self.deliver(
+                id,
+                now,
+                LoadError::NotText,
+                get,
+                cfg,
+                planner,
+                sign,
+                scout,
+                offense,
+            ),
+            Some(text) => {
+                self.deliver_text(id, now, &text, get, cfg, planner, sign, scout, offense)
+            }
         };
         self.mgr.loaded(id, ok);
     }
@@ -330,6 +355,7 @@ impl Persist {
         planner: &mut PlannerGlue,
         sign: &mut SignGlue,
         scout: &mut ScoutGlue,
+        offense: &mut OffenseGlue,
     ) -> bool {
         if Some(id) == self.config_id {
             let mut bytes = std::mem::take(&mut self.bytes);
@@ -356,6 +382,13 @@ impl Persist {
             let mut bytes = std::mem::take(&mut self.bytes);
             let frame = frame::decode(text, &mut bytes).map_err(LoadError::Decode);
             let ok = scout.loaded(id.get(), frame);
+            self.bytes = bytes;
+            return ok;
+        }
+        if Some(id) == self.allies_id {
+            let mut bytes = std::mem::take(&mut self.bytes);
+            let frame = frame::decode(text, &mut bytes).map_err(LoadError::Decode);
+            let ok = offense.allies_loaded(id.get(), frame);
             self.bytes = bytes;
             return ok;
         }
@@ -395,6 +428,7 @@ impl Persist {
         planner: &mut PlannerGlue,
         sign: &mut SignGlue,
         scout: &mut ScoutGlue,
+        offense: &mut OffenseGlue,
     ) -> bool {
         if Some(id) == self.config_id {
             return cfg.loaded(id.get(), Err(err));
@@ -408,6 +442,9 @@ impl Persist {
         if Some(id) == self.atlas_id {
             return scout.loaded(id.get(), Err(err));
         }
+        if Some(id) == self.allies_id {
+            return offense.allies_loaded(id.get(), Err(err));
+        }
         if Some(id) == self.test_id
             && let Some(v) = self.test.loaded(now, Err(err), get, &mut self.scratch)
         {
@@ -419,6 +456,7 @@ impl Persist {
     /// The output step's part, after the act step: writes the dirty records the save cap allows,
     /// then sets the active set if the manager asks. Runs only while the tick runs the Standard tier.
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub fn flush(
         &mut self,
         now: u32,
@@ -427,10 +465,11 @@ impl Persist {
         planner: &PlannerGlue,
         sign: &SignGlue,
         scout: &ScoutGlue,
+        offense: &OffenseGlue,
     ) {
         let limits = &cfg.get().persist;
         if standard && (!self.mgr.dirty().is_empty() || self.mgr.plan_active(limits).is_some()) {
-            self.flush_work(now, cfg, planner, sign, scout);
+            self.flush_work(now, cfg, planner, sign, scout, offense);
         }
     }
 
@@ -443,11 +482,12 @@ impl Persist {
         planner: &PlannerGlue,
         sign: &SignGlue,
         scout: &ScoutGlue,
+        offense: &OffenseGlue,
     ) {
         let limits = cfg.get().persist;
         if !self.mgr.dirty().is_empty() {
             match read_segments() {
-                Ok(segs) => self.write(&segs, now, cfg, planner, sign, scout),
+                Ok(segs) => self.write(&segs, now, cfg, planner, sign, scout, offense),
                 Err(why) => {
                     self.fail(Op::Segments, now, why);
                     self.abort_test_write(now);
@@ -470,6 +510,7 @@ impl Persist {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &mut self,
         segs: &JsValue,
@@ -478,6 +519,7 @@ impl Persist {
         planner: &PlannerGlue,
         sign: &SignGlue,
         scout: &ScoutGlue,
+        offense: &OffenseGlue,
     ) {
         let (count, present) = match present_keys(segs) {
             Ok(k) => k,
@@ -507,6 +549,8 @@ impl Persist {
                 self.write_sign(segs, id, now, sign)
             } else if Some(id) == self.atlas_id {
                 self.write_atlas(segs, id, now, scout)
+            } else if Some(id) == self.allies_id {
+                self.write_allies(segs, id, now, offense)
             } else if Some(id) == self.test_id {
                 self.write_test(segs, id, now)
             } else {
@@ -655,6 +699,60 @@ impl Persist {
                 WriteResult::Failed
             }
         }
+    }
+
+    /// Writes the ally list (ADR-054). A failed JS write stays dirty and is tried again next tick
+    /// (logged once per global).
+    fn write_allies(
+        &mut self,
+        segs: &JsValue,
+        id: SegmentId,
+        now: u32,
+        offense: &OffenseGlue,
+    ) -> WriteResult {
+        self.scratch.clear();
+        offense.allies_payload(&mut self.scratch);
+        let encoded = frame::encode(
+            kind::ALLIES,
+            rustedscreep_core::offense::allies::SCHEMA,
+            now,
+            &self.scratch,
+            &mut self.text,
+        );
+        if encoded.is_err() {
+            // At most 100 names of at most 256 bytes each: always fits.
+            log::warn!("rustedscreep offense: the ally list does not fit a segment; not written");
+            return WriteResult::Rejected;
+        }
+        match set_segment(segs, id, &self.text) {
+            Ok(()) => WriteResult::Written,
+            Err(why) => {
+                self.fail(Op::Set, now, why);
+                WriteResult::Failed
+            }
+        }
+    }
+
+    /// The ally list changed: it is written on the next output step that runs the Standard tier.
+    pub fn allies_changed(&mut self) {
+        if let Some(id) = self.allies_id {
+            self.mgr.mark_dirty(id);
+        }
+    }
+
+    /// Requests the ally list, once a global, as the signer's record ([`Self::request_sign_load`]).
+    pub fn request_allies_load(&mut self) {
+        if !self.allies_requested
+            && let Some(id) = self.allies_id
+        {
+            self.allies_requested = true;
+            self.mgr.request_load(id);
+        }
+    }
+
+    /// Whether a segment keeps the ally list (a valid `PersistConfig::allies_segment`).
+    pub fn has_allies_segment(&self) -> bool {
+        self.allies_id.is_some()
     }
 
     /// The atlas changed: it is written on the next output step that runs the Standard tier.

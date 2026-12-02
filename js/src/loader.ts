@@ -118,6 +118,10 @@ export interface Glue {
   pixelsSummary?: () => string;
   /** One line about offense: the CPU share and launch cap, per home its yield, share, charges and first refusal (P10.1, ADR-053). */
   offenseSummary?: () => string;
+  /** One line about offense targets: the last ranking, the ally list, the homes, the left-out rooms, the first targets (ADR-054). */
+  targetsSummary?: () => string;
+  /** The ally list, or an edit of it: `op` "add", "remove" or "clear", and a player's name (ADR-054). */
+  allies?: (op?: string, name?: string) => string;
 }
 
 /** Loader state kept in Memory, so it survives a halt. Read at boot and written only on incidents. */
@@ -795,6 +799,25 @@ export class Loader {
     return this.summary('offenseSummary', 'offense summary');
   }
 
+  /** Console command `rustedscreep.targets()`: the wasm's offense target ranking (allies, homes, targets; ADR-054). */
+  targets(): string {
+    return this.summary('targetsSummary', 'targets summary');
+  }
+
+  /**
+   * Console command `rustedscreep.allies(op, name)`: with no argument the ally list; `"add"` or `"remove"` and a
+   * player's name, or `"clear"`. Only strings reach the wasm, which checks the operation and the name.
+   */
+  allies(op?: unknown, name?: unknown): string {
+    const call = this.glue.allies;
+    if (!call) return 'rustedscreep: this build has no allies export';
+    if (op === undefined && name === undefined) return this.guarded('allies', 'ally list', () => call());
+    if (typeof op !== 'string' || !(name === undefined || typeof name === 'string')) {
+      return 'rustedscreep: give "add" or "remove" and a player\'s name, or "clear", for example rustedscreep.allies("add", "name"); rustedscreep.allies() lists them';
+    }
+    return this.guarded('allies', 'ally list', () => call(op, name));
+  }
+
   /** Console command `rustedscreep.terminals()`: the wasm's terminal-balancing summary (settings, terminals, sends; ADR-047). */
   terminals(): string {
     return this.summary('terminalsSummary', 'terminals summary');
@@ -822,7 +845,7 @@ export class Loader {
       | 'constsSummary' | 'movementSummary' | 'spawnerSummary' | 'openingSummary' | 'plannerSummary'
       | 'remoteSummary' | 'signSummary' | 'scoutSummary' | 'claimsSummary' | 'mineralsSummary'
       | 'labsSummary' | 'factorySummary' | 'terminalsSummary' | 'marketSummary' | 'powerSummary'
-      | 'operatorsSummary' | 'pixelsSummary' | 'offenseSummary',
+      | 'operatorsSummary' | 'pixelsSummary' | 'offenseSummary' | 'targetsSummary',
     noun: string,
   ): string {
     const call = this.glue[name];

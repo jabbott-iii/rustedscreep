@@ -168,6 +168,14 @@ fn sample_atlas() -> Atlas {
         e.lairs = if core.is_some() { 4 } else { 0 };
         e.core = core;
         e.hostiles = i as u8;
+        // ADR-054's fields: the rooms another player holds named, two of them by one player.
+        if e.held_by_other(0) {
+            e.user = a.intern(["alice", "Bob"][i % 2]);
+        }
+        e.ramparts = (3 * i) as u8;
+        e.safe_charges = (i % 3) as u8;
+        e.safe_blocked_until = if i % 2 == 0 { 7000 + i as u32 } else { 0 };
+        e.downgrade_at = 80_000 + i as u32;
         assert!(a.put(e).is_none());
     }
     a
@@ -178,11 +186,18 @@ fn the_record_round_trips() {
     let a = sample_atlas();
     let mut out = Vec::new();
     assert_eq!(a.encode(&mut out, MAX_PAYLOAD), 0);
-    let want: usize = 2 + a
-        .entries()
-        .iter()
-        .map(|e| entry_len(e.source_count()))
-        .sum::<usize>();
+    // The entries' count, the entries, the names' count, and each name with its length.
+    let names: usize = (0..)
+        .map_while(|i| a.user_name(UserId::for_test(i)))
+        .map(|n| 1 + n.len())
+        .sum();
+    let want: usize = 2
+        + a.entries()
+            .iter()
+            .map(|e| entry_len(e.source_count()))
+            .sum::<usize>()
+        + 2
+        + names;
     assert_eq!(out.len(), want);
     assert_eq!(Atlas::decode(&out), Ok(a.clone()));
     // Entries stay in room order.
@@ -190,7 +205,7 @@ fn the_record_round_trips() {
     let mut sorted = packed.clone();
     sorted.sort_unstable();
     assert_eq!(packed, sorted);
-    assert_eq!(Atlas::decode(&[0, 0]), Ok(Atlas::default()));
+    assert_eq!(Atlas::decode(&[0, 0, 0, 0]), Ok(Atlas::default()));
 }
 
 #[test]
@@ -245,15 +260,227 @@ fn the_record_refuses_bad_payloads() {
     assert_eq!(Atlas::decode(&swapped), Err(RecordError::Order));
 }
 
+#[test]
+fn the_record_refuses_bad_names_and_user_indexes() {
+    let a = sample_atlas();
+    let mut good = Vec::new();
+    a.encode(&mut good, MAX_PAYLOAD);
+    // The last byte is the last name's last letter: not UTF-8 there refuses the record.
+    let mut bad = good.clone();
+    *bad.last_mut().expect("a name") = 0xFF;
+    assert_eq!(Atlas::decode(&bad), Err(RecordError::Name));
+    // An entry that names no player; an index past the two names refuses the record.
+    let i = a
+        .entries()
+        .iter()
+        .position(|e| e.user.is_none())
+        .expect("an unnamed entry");
+    let user = 2
+        + a.entries()[..i]
+            .iter()
+            .map(|e| entry_len(e.source_count()))
+            .sum::<usize>()
+        + entry_len_v1(a.entries()[i].source_count());
+    let mut bad = good.clone();
+    bad[user..user + 2].copy_from_slice(&5u16.to_le_bytes());
+    assert_eq!(Atlas::decode(&bad), Err(RecordError::User(5)));
+    // An empty name refuses it too: the names' table rebuilt with one empty name.
+    let names_at = good.len()
+        - 2
+        - (0..)
+            .map_while(|i| a.user_name(UserId::for_test(i)))
+            .map(|n| 1 + n.len())
+            .sum::<usize>();
+    let mut bad = good[..names_at].to_vec();
+    bad.extend_from_slice(&2u16.to_le_bytes());
+    bad.extend_from_slice(&[5, b'a', b'l', b'i', b'c', b'e', 0]);
+    assert_eq!(Atlas::decode(&bad), Err(RecordError::Name));
+    // A schema this build does not know.
+    assert_eq!(Atlas::decode_schema(&good, 3), Err(RecordError::Schema(3)));
+}
+
+/// `out`, an encoding of `a` (which names no player), in schema 1: each entry without ADR-054's
+/// 12 bytes, and no names' count.
+fn to_schema_1(a: &Atlas, out: &[u8]) -> Vec<u8> {
+    let mut v1 = out[..2].to_vec();
+    let mut at = 2;
+    for e in a.entries() {
+        let n = e.source_count();
+        v1.extend_from_slice(&out[at..at + entry_len_v1(n)]);
+        at += entry_len(n);
+    }
+    assert_eq!(&out[at..], &[0, 0], "no names");
+    v1
+}
+
+/// The sample atlas as schema 1 kept it: no names and none of ADR-054's fields.
+fn sample_v1() -> Atlas {
+    let mut a = Atlas::default();
+    for &e in sample_atlas().entries() {
+        a.put(RoomIntel {
+            user: None,
+            ramparts: 0,
+            safe_charges: 0,
+            safe_blocked_until: 0,
+            downgrade_at: 0,
+            ..e
+        });
+    }
+    a
+}
+
+#[test]
+fn a_schema_1_record_loads_without_names() {
+    let want = sample_v1();
+    let mut v2 = Vec::new();
+    want.encode(&mut v2, MAX_PAYLOAD);
+    let v1 = to_schema_1(&want, &v2);
+    assert_eq!(
+        v1.len(),
+        2 + want
+            .entries()
+            .iter()
+            .map(|e| entry_len_v1(e.source_count()))
+            .sum::<usize>()
+    );
+    assert_eq!(Atlas::decode_schema(&v1, SCHEMA_1), Ok(want.clone()));
+    // Read as schema 2, the same bytes are short.
+    assert!(Atlas::decode(&v1).is_err());
+    // Loaded, it is written again in schema 2.
+    let mut s = Scouting::default();
+    assert_eq!(s.loaded_schema(RecordLoad::Payload(&v1), SCHEMA_1), Ok(()));
+    assert_eq!(s.atlas(), &want);
+    assert!(s.is_dirty(), "written again in the new layout");
+}
+
+#[test]
+fn a_loaded_record_makes_the_unnamed_held_rooms_due_once() {
+    let mut w = World::new();
+    let now = w.time;
+    let refresh = w.cfg.refresh_ticks;
+    let mut a = Atlas::default();
+    // Seen recently: an owned room and a reserved one with no name, a named one, a neutral one.
+    let fresh = now - 10;
+    let mut owned = RoomIntel::new(room("E1N1"), fresh);
+    owned.known = true;
+    owned.controller = Controller::Foreign { level: 3 };
+    let mut reserved = RoomIntel::new(room("E3N3"), fresh);
+    reserved.known = true;
+    reserved.controller = Controller::Neutral;
+    reserved.reserved = Reserved::Other { until: now + 4000 };
+    let mut named = owned;
+    named.room = room("E1N3");
+    named.user = a.intern("carol");
+    let mut neutral = RoomIntel::new(room("E3N1"), fresh);
+    neutral.known = true;
+    neutral.controller = Controller::Neutral;
+    for e in [owned, reserved, named, neutral] {
+        a.put(e);
+    }
+    let mut out = Vec::new();
+    a.encode(&mut out, MAX_PAYLOAD);
+    w.scouting = Scouting::default();
+    w.scouting
+        .loaded_schema(RecordLoad::Payload(&out), SCHEMA)
+        .expect("loads");
+    for r in ["E1N1", "E3N3", "E1N3", "E3N1"] {
+        assert!(!w.scouting.atlas().due(room(r), now, refresh), "{r} fresh");
+    }
+    w.tick();
+    let due = |w: &World, r: &str| w.scouting.atlas().due(room(r), w.time, refresh);
+    assert!(due(&w, "E1N1") && due(&w, "E3N3"), "unnamed and held");
+    assert!(
+        !due(&w, "E1N3") && !due(&w, "E3N1"),
+        "named, or held by none"
+    );
+    // Once only: a room made due and seen again unnamed stays as read.
+    let seen_at = w.scouting.atlas().get(room("E1N1")).expect("kept").seen;
+    w.time += 1;
+    w.tick();
+    assert_eq!(
+        w.scouting.atlas().get(room("E1N1")).expect("kept").seen,
+        seen_at
+    );
+}
+
+#[test]
+fn a_read_names_its_holder_in_the_atlas() {
+    let mut w = World::new();
+    w.users = vec!["zed", "Alice"];
+    let r = room("E1N1");
+    let mut read = IntelRead {
+        read: true,
+        controller_at: Some(pos(r, 20, 20)),
+        user: Some(1),
+        ramparts: 7,
+        safe_charges: 2,
+        safe_blocked: 300,
+        downgrade: 9000,
+        ..IntelRead::default()
+    };
+    read.add_source(pos(r, 5, 5));
+    w.seen.push(Seen {
+        name: r,
+        controller: Controller::Foreign { level: 5 },
+        read: Some(read),
+    });
+    w.tick();
+    let atlas = w.scouting.atlas();
+    let e = atlas.get(r).expect("read");
+    let now = e.seen;
+    assert_eq!(e.user.and_then(|u| atlas.user_name(u)), Some("Alice"));
+    assert_eq!((e.ramparts, e.safe_charges), (7, 2));
+    assert_eq!(e.safe_blocked_until, now + 300);
+    assert_eq!(e.downgrade_at, now + 9000);
+    // The same name from another read is the same id.
+    let mut a = atlas.clone();
+    assert_eq!(a.intern("Alice"), e.user);
+    assert_ne!(
+        a.intern("alice"),
+        e.user,
+        "the atlas keeps the game's spelling"
+    );
+    assert_eq!(a.intern(""), None);
+    assert_eq!(
+        a.intern(&"x".repeat(256)),
+        None,
+        "a record holds at most 255 bytes"
+    );
+}
+
 /// Every room within `OBSERVER_RANGE` of one home, each with the most sources an entry keeps,
-/// fits under a quarter of one segment's payload.
+/// fits under a third of one segment's payload, and under half with a different 20-byte player's
+/// name for every room (each name its length and one byte more, ADR-054).
 ///
 /// Uses: `OBSERVER_RANGE`, `MAX_PAYLOAD`, `entry_len`, `MAX_SOURCES`.
 #[test]
-fn one_home_of_rooms_fits_a_quarter_of_a_segment() {
+fn one_home_of_rooms_fits_a_third_of_a_segment() {
     let side = 2 * OBSERVER_RANGE as usize + 1;
-    let len = 2 + side * side * entry_len(MAX_SOURCES);
-    assert!(len < MAX_PAYLOAD / 4, "{len} of {MAX_PAYLOAD}");
+    let rooms = side * side;
+    let len = 4 + rooms * entry_len(MAX_SOURCES);
+    assert!(len < MAX_PAYLOAD / 3, "{len} of {MAX_PAYLOAD}");
+    let named = len + rooms * (1 + 20);
+    assert!(named < MAX_PAYLOAD / 2, "{named} of {MAX_PAYLOAD}");
+    // An atlas of those rooms, each with its own name, encodes in full at that length.
+    let mut a = Atlas::default();
+    let home = room("E10N10");
+    for dx in -(OBSERVER_RANGE as i32)..=OBSERVER_RANGE as i32 {
+        for dy in -(OBSERVER_RANGE as i32)..=OBSERVER_RANGE as i32 {
+            let r = home.checked_add((dx, dy)).expect("room");
+            let mut e = RoomIntel::new(r, 1);
+            e.known = true;
+            e.controller = Controller::Foreign { level: 8 };
+            for (i, slot) in e.sources.iter_mut().enumerate() {
+                *slot = Some(tile(5 + i as u8, 5));
+            }
+            e.user = a.intern(&format!("player{:014}", r.packed_repr()));
+            a.put(e);
+        }
+    }
+    let mut out = Vec::new();
+    assert_eq!(a.encode(&mut out, MAX_PAYLOAD), 0);
+    assert_eq!(out.len(), named);
+    assert_eq!(Atlas::decode(&out), Ok(a));
 }
 
 #[test]
@@ -265,10 +492,16 @@ fn an_atlas_over_its_cap_keeps_the_newest_rooms() {
         v.sort_by_key(|e| core::cmp::Reverse(e.seen));
         v.into_iter().take(2).collect()
     };
-    let cap = 2 + newest
-        .iter()
-        .map(|e| entry_len(e.source_count()))
-        .sum::<usize>();
+    let cap = 4
+        + newest
+            .iter()
+            .map(|e| entry_len(e.source_count()))
+            .sum::<usize>()
+        + newest
+            .iter()
+            .filter_map(|e| e.user.and_then(|u| a.user_name(u)))
+            .map(|n| 1 + n.len())
+            .sum::<usize>();
     let mut out = Vec::new();
     assert_eq!(a.encode(&mut out, cap), a.len() - 2);
     assert!(out.len() <= cap);
@@ -304,7 +537,7 @@ fn a_read_becomes_an_entry() {
     };
     read.add_source(pos(r, 3, 3));
     read.add_source(pos(r, 44, 44));
-    let e = RoomIntel::from_read(r, Controller::Foreign { level: 4 }, &read, now);
+    let e = RoomIntel::from_read(r, Controller::Foreign { level: 4 }, &read, None, now);
     assert!(e.known && !e.unreachable);
     assert_eq!(e.seen, now);
     assert_eq!(e.status, RoomStatus::Novice);
@@ -327,10 +560,10 @@ fn a_read_becomes_an_entry() {
     assert!(e.towered(), "another owner's towers");
     // Another owner's safe mode ends at its ticks from now.
     read.safe_mode = 1234;
-    let e = RoomIntel::from_read(r, Controller::Foreign { level: 4 }, &read, now);
+    let e = RoomIntel::from_read(r, Controller::Foreign { level: 4 }, &read, None, now);
     assert_eq!(e.safe_until, now + 1234);
     // Towers in a room nobody owns (an invader core's) do not count as towered for the explorer.
-    let e = RoomIntel::from_read(r, Controller::Neutral, &read, now);
+    let e = RoomIntel::from_read(r, Controller::Neutral, &read, None, now);
     assert!(!e.towered());
 }
 
@@ -476,6 +709,8 @@ struct World {
     observers: Vec<RoomName>,
     /// Owned rooms that are no home (no spawn), with their level.
     claimed: Vec<(RoomName, u8)>,
+    /// The players' names the snapshot's reads index ([`IntelRead::user`]), in index order.
+    users: Vec<&'static str>,
     snap: Snapshot,
     movement: Movement,
     spawner: Spawner,
@@ -499,6 +734,7 @@ impl World {
             seen: Vec::new(),
             observers: Vec::new(),
             claimed: Vec::new(),
+            users: Vec::new(),
             snap: Snapshot::default(),
             movement,
             spawner: Spawner::default(),
@@ -619,6 +855,9 @@ impl World {
                 .expect("observer");
         }
         for s in self.seen.clone() {
+            for u in &self.users {
+                self.snap.rooms.intern_user((*u).to_owned());
+            }
             let row = self.snap.rooms.push(s.name, s.controller);
             if let Some(read) = s.read {
                 self.snap.rooms.set_intel(row, read);
