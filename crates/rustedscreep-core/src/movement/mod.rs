@@ -880,6 +880,102 @@ impl Movement {
         result
     }
 
+    /// Plans one step for `creep` onto `to`, a tile next to it in its room, and no other (P10.6,
+    /// ADR-058: a formation's member, `offense::formation`, whose every destination the formation
+    /// checked). The traffic manager moves it there or keeps it in place, never elsewhere; a
+    /// `priority` above every other job's keeps the bot's other creeps off `to` (a creep moving
+    /// into a member's destination can win it, V51). Commits one intent the first time in a tick,
+    /// as [`Self::request`] does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        snap: &Snapshot,
+        creep: CreepHandle,
+        to: Tile,
+        priority: u8,
+        tier: Tier,
+        cfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<Progress, MoveError> {
+        self.tick.requests += 1;
+        let creeps = &snap.creeps;
+        let row = creeps.row_of(creep).ok_or(MoveError::GoneCreep)?;
+        if !creeps.my().get(row).copied().unwrap_or(false) {
+            return Err(MoveError::NotMine);
+        }
+        if creeps.spawning().get(row).copied().unwrap_or(true) {
+            return Err(MoveError::Spawning);
+        }
+        let pos = creeps
+            .positions()
+            .get(row)
+            .copied()
+            .ok_or(MoveError::GoneCreep)?;
+        let room = pos.room_name();
+        let from = Tile::of(pos);
+        let now = self.time;
+        if let Some(r) = self.room_mut(room) {
+            r.wanted_at = Some(now);
+        }
+        let ri = self.room_index(room).ok_or(MoveError::RoomNotReady)?;
+        if !self.ensure_grid(ri, cfg) {
+            set_want(&mut self.wants, row, pinned(from), priority, tier, commit);
+            self.tick.errors += 1;
+            return Err(MoveError::RoomNotReady);
+        }
+        if creeps.fatigue().get(row).copied().unwrap_or(0) > 0 {
+            set_want(&mut self.wants, row, pinned(from), priority, tier, commit);
+            self.tick.tired += 1;
+            return Ok(Progress::Tired);
+        }
+        if from.range(to) != 1 {
+            set_want(&mut self.wants, row, pinned(from), priority, tier, commit);
+            self.tick.errors += 1;
+            return Err(MoveError::NoPath);
+        }
+        let first = !self
+            .wants
+            .get(row)
+            .copied()
+            .flatten()
+            .is_some_and(|w| matches!(w.plan, Plan::Move(_)));
+        set_want(
+            &mut self.wants,
+            row,
+            Plan::Move(Steps::from_tiles([to], 0)),
+            priority,
+            tier,
+            commit,
+        );
+        if first && let Some(r) = self.room_mut(room) {
+            r.movers += 1;
+        }
+        self.tick.moving += 1;
+        Ok(Progress::Moving)
+    }
+
+    /// Keeps `creep` on its tile this tick: no mover shoves it (P10.6, ADR-058: a formation's
+    /// member that holds, so the shape stays whole). It replaces any plan the creep had this tick.
+    /// Nothing is committed.
+    pub fn pin(&mut self, snap: &Snapshot, creep: CreepHandle) {
+        let creeps = &snap.creeps;
+        let Some(row) = creeps.row_of(creep) else {
+            return;
+        };
+        let Some(&pos) = creeps.positions().get(row) else {
+            return;
+        };
+        let mut nothing = Commit::default();
+        set_want(
+            &mut self.wants,
+            row,
+            pinned(Tile::of(pos)),
+            u8::MAX,
+            Tier::Critical,
+            &mut nothing,
+        );
+    }
+
     /// Lets `creep` make way this tick: a mover may shove it to an adjacent tile within `range` of
     /// `within` (anywhere when `None`). It replaces any plan the creep had this tick. Without this
     /// or a request, an own creep stays put. Nothing is committed: a shove commits at
@@ -1143,6 +1239,17 @@ impl Movement {
             nav.detour.clear();
             nav.stuck = 0;
             return match aim {
+                Aim::Block(t) => {
+                    // A block aim is a quad's (P10.6), which movement never plans; it holds as a
+                    // near aim of range 2 would.
+                    let plan = if nav.immobile(now) {
+                        pinned(from)
+                    } else {
+                        Plan::Hold(Some(Goal { tile: t, range: 2 }))
+                    };
+                    set_want(wants, row, plan, priority, tier, commit);
+                    Ok(Progress::Arrived)
+                }
                 Aim::Near(goal) => {
                     // A creep held as fixed stays put whatever its anchor says.
                     let plan = if nav.immobile(now) {

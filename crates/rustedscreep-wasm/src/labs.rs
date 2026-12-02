@@ -75,6 +75,11 @@ impl LabsGlue {
         &self.core
     }
 
+    /// The lab module's state, for the sorties' boost loads (P10.6, `Labs::set_boosts`).
+    pub fn core_mut(&mut self) -> &mut Labs {
+        &mut self.core
+    }
+
     /// Starts the tick: the rooms, their reads and their haulers from the snapshot.
     pub fn begin(&mut self, snapshot: &Snapshot, cfg: &LabsConfig) {
         self.core.begin(snapshot, cfg);

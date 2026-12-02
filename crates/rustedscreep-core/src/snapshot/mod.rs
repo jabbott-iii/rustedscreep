@@ -37,9 +37,9 @@ pub use tables::{
     MineralRead, MineralSite, MineralSites, MineralTerminal, ObjectClass, ObjectHandle, ObjectKind,
     ObjectRow, ObjectStatic, PowerRead, PowerSites, PowerSpawnState, PowerTerminal, RemoteRead,
     Reservation, RoomEnergy, RoomObjects, RoomStatus, Rooms, SIGN_TOWERS, SafeModeState, SignRead,
-    SignSeen, Spawns, StructureClass, StructureHandle, StructureStatic, Structures, TerminalRead,
-    TerminalSites, Towers, balanced_resource, factory_resource, known_structure_type, lab_resource,
-    position_from_packed,
+    SignSeen, SortieRead, Spawns, StructureClass, StructureHandle, StructureStatic, Structures,
+    TerminalRead, TerminalSites, Towers, balanced_resource, factory_resource, known_structure_type,
+    lab_resource, position_from_packed,
 };
 pub use tick::TickContext;
 

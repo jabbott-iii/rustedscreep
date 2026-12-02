@@ -66,7 +66,9 @@ The live server's constants are the ground truth for that server. At init, the b
   - Skip no-op intents, because every state-changing intent has a fixed CPU cost (verify the value).
 - CPU tiers (what runs at each bucket level):
   - **Critical** (spawning, defense, and harvesting) always runs.
-  - **Standard** (hauling, upgrading, building, and offense operations) runs unless the bucket is critical.
+  - **Standard** (hauling, upgrading, building, and offense operations) runs unless the bucket is critical. A squad that fights
+    in or next to its target room, or leaves it, runs in Critical instead, still inside offense's CPU share (ADR-058, the
+    user's "Critical in the fight": a squad that stops healing mid-fight loses members its plan keeps alive).
   - **Optional** (planning, market, scouting, visuals, pixel generation from a full bucket, and offense planning) runs only above bucket thresholds.
   - Heavy work is time-sliced (spread over several ticks).
 - Every threshold lives in `crates/rustedscreep-core/src/config.rs` and is mirrored in `docs/TUNING.md`. A test keeps the two in sync.

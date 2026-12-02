@@ -44,8 +44,13 @@
 //!
 //! A tower does one thing a tick (V536): heal, repair, or attack. Every tower that shoots slows
 //! nothing and every tower that repairs harms no one, so the defender's choice is a split. The
-//! simulation plays each split in turn ([`Defense`]): the `firing` towers that hit the squad
-//! hardest fire every tick and the rest repair every tick, from no tower firing to all of them.
+//! simulation plays each split in turn ([`Defense`]): `firing` towers fire every tick and the rest
+//! repair every tick, from no tower firing to all of them. For each count it plays the towers that
+//! hit the squad hardest firing ([`Order::Fire`]), and then the towers that repair the struck
+//! structure least firing, so the strongest repairers repair ([`Order::Repair`], ADR-057's audit,
+//! M2, added by P10.6): with towers at different ranges from the squad and from its target, the
+//! two can differ. A split whose firing towers are the same set as an earlier one is played once,
+//! so the atlas's battle (every tower alike) plays the same defenses as before.
 //! Each split is played with three aims, each chosen after seeing the tick's heals:
 //! - [`Aim::Kill`]: all fire on the member it brings nearest death;
 //! - [`Aim::Wear`]: all fire on the member the heals cover least, the one left with the most loss
@@ -89,9 +94,10 @@
 //! plan's does (ADR-056), and guesses the rest:
 //! - every tower within `TOWER_OPTIMAL_RANGE` of every member and of the struck structure
 //!   ([`AT_HAND`]);
-//! - no hostile creep's damage: the atlas reads no body. Where towers stand, the margin covers
-//!   some; in a room with none, nothing does (ADR-057's risks), and P10.6's read of the room
-//!   supplies [`Battle::foe_fire`];
+//! - no hostile creep's damage or repair: the atlas reads no body. Where towers stand, the margin
+//!   covers some; in a room with none, nothing does (ADR-057's risks). P10.6's read of the room
+//!   supplies [`Battle::foe_fire`] and [`Battle::foe_repair`] (the hostile creeps' WORK parts at
+//!   `REPAIR_POWER`, added to the towers' repair: ADR-057's audit, M5);
 //! - the structures ([`intel_objectives`]): for an owned room, one rampart of
 //!   `offense.rampart_hits` (at most its level's `RAMPART_HITS_MAX`) when the atlas counts any,
 //!   however many it counts, then every economy structure the room's level allows
@@ -107,10 +113,13 @@
 //!
 //! # What runs now
 //!
-//! The simulation is pure Rust with no allocation: [`judge`] on a battle, and the builders above.
-//! `rustedscreep.boosts()` shows the verdict for the best target's plan. P10.6's state machine
-//! judges a sortie before its launch and again from a read of the target room (the towers' tiles,
-//! the hostile creeps' bodies, the structures' hits), to retreat when the verdict turns.
+//! The simulation is pure Rust with no allocation in a play: [`judge`] on a battle, and the builders
+//! above. [`Judging`] plays the same defenses a few at a time, so a read room's battle, whose
+//! towers at different ranges make more distinct splits, is judged across ticks
+//! (`offense.judge_plays` a tick). `rustedscreep.boosts()` shows the verdict for the best target's
+//! plan. P10.6's sorties (`super::sorties`, ADR-058) judge a sortie before its launch and again
+//! from a read of the target room (the towers with energy, the hostile creeps' bodies, the
+//! structures' hits), and leave when the verdict turns.
 
 use std::cmp::Reverse;
 use std::fmt;
@@ -193,6 +202,9 @@ pub struct Battle<'a> {
     /// The hostile creeps' damage a tick that can land on one member: their melee and ranged
     /// attacks together, all in reach. Unit: hit points.
     pub foe_fire: u32,
+    /// The hostile creeps' repair a tick on the struck structure (WORK parts at `REPAIR_POWER`,
+    /// boosted), added to the repairing towers' (ADR-057's audit, M5; ADR-058). Unit: hit points.
+    pub foe_repair: u32,
     /// The structures to destroy, in order.
     pub objectives: &'a [Objective],
     /// The ticks the squad fights, at most `CREEP_LIFE_TIME` (a creep's whole life, which no
@@ -225,13 +237,29 @@ impl Aim {
     }
 }
 
-/// One defense to play: the `firing` towers that hit the squad hardest fire every tick, the rest
-/// repair every tick.
+/// Which `firing` towers of a [`Defense`] fire (module docs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// The towers that hit the squad hardest fire; the rest repair.
+    #[default]
+    Fire,
+    /// The towers that repair the struck structure least fire, so the strongest repairers repair
+    /// (ADR-057's audit, M2; ADR-058).
+    Repair,
+}
+
+impl Order {
+    pub const ALL: [Self; 2] = [Self::Fire, Self::Repair];
+}
+
+/// One defense to play: `firing` towers, chosen by `by`, fire every tick, the rest repair every
+/// tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Defense {
     /// Unit: towers.
     pub firing: u8,
     pub aim: Aim,
+    pub by: Order,
 }
 
 /// What one play found.
@@ -306,9 +334,10 @@ impl fmt::Display for Verdict {
         let w = &self.worst;
         write!(
             f,
-            "; worst of {} defenses: {} towers firing, {}; {} destroyed (value {})",
+            "; worst of {} defenses: {} towers firing{}, {}; {} destroyed (value {})",
             self.plays,
             w.defense.firing,
+            order_text(w.defense.by),
             w.defense.aim.as_str(),
             w.destroyed,
             w.value
@@ -324,14 +353,23 @@ impl fmt::Display for Verdict {
         if h.loss > w.loss {
             write!(
                 f,
-                "; heaviest loss {} lost (energy {}) to {} towers firing, {}",
+                "; heaviest loss {} lost (energy {}) to {} towers firing{}, {}",
                 h.lost,
                 h.loss,
                 h.defense.firing,
+                order_text(h.defense.by),
                 h.defense.aim.as_str()
             )?;
         }
         Ok(())
+    }
+}
+
+/// The text after "N towers firing" for an order: nothing for [`Order::Fire`].
+const fn order_text(by: Order) -> &'static str {
+    match by {
+        Order::Fire => "",
+        Order::Repair => " (the strongest repairing)",
     }
 }
 
@@ -376,47 +414,174 @@ pub fn aims(shots: usize) -> &'static [Aim] {
 }
 
 /// Plays every defense against `b` (module docs) and keeps the worst for the squad: the first of
-/// the worst, from no tower firing up, in [`Aim::ALL`]'s order.
+/// the worst, from no tower firing up, [`Order::Fire`] before [`Order::Repair`], in
+/// [`Aim::ALL`]'s order. [`Judging`] plays the same defenses a few at a time.
 ///
 /// Uses: see [`play`] and [`why`].
 pub fn judge(b: &Battle<'_>, cfg: &OffenseConfig) -> Verdict {
-    let towers = b.towers.len().min(MAX_TOWERS);
-    let mut worst: Option<Outcome> = None;
-    let mut heaviest: Option<Outcome> = None;
-    let mut plays = 0u32;
-    for firing in 0..=towers {
-        let shots = firing + usize::from(b.foe_fire > 0);
-        for &aim in aims(shots) {
-            let d = Defense {
-                firing: u8::try_from(firing).unwrap_or(u8::MAX),
-                aim,
-            };
-            let o = play(b, d, cfg);
-            plays = plays.saturating_add(1);
-            if worst.is_none_or(|w| badness(&o, cfg) > badness(&w, cfg)) {
-                worst = Some(o);
-            }
-            if heaviest.is_none_or(|h| o.loss > h.loss) {
-                heaviest = Some(o);
+    let mut j = Judging::default();
+    j.start(b, cfg);
+    match j.step(b, cfg, u32::MAX) {
+        Some(v) => v,
+        None => {
+            let o = play(b, Defense::default(), cfg);
+            Verdict {
+                abort: why(&o, cfg),
+                worst: o,
+                heaviest: o,
+                plays: 1,
             }
         }
     }
-    let worst = worst.unwrap_or_else(|| {
-        play(
-            b,
-            Defense {
-                firing: 0,
-                aim: Aim::Kill,
-            },
-            cfg,
-        )
-    });
-    Verdict {
-        abort: why(&worst, cfg),
-        worst,
-        heaviest: heaviest.unwrap_or(worst),
-        plays: plays.max(1),
+}
+
+impl Default for Defense {
+    /// No tower firing, [`Aim::Kill`].
+    fn default() -> Self {
+        Self {
+            firing: 0,
+            aim: Aim::Kill,
+            by: Order::Fire,
+        }
     }
+}
+
+/// [`judge`] spread over several calls (ADR-058): [`Self::start`] lists the defenses of a battle,
+/// and each [`Self::step`] plays up to a number of them, so a battle of many distinct splits (a
+/// read room's towers at different ranges) can be judged across ticks. The caller passes the same
+/// battle to every step of one judging.
+#[derive(Clone, Debug, Default)]
+pub struct Judging {
+    defenses: Vec<Defense>,
+    next: usize,
+    worst: Option<Outcome>,
+    heaviest: Option<Outcome>,
+    plays: u32,
+}
+
+impl Judging {
+    /// Starts judging `b` afresh: every distinct defense (module docs), from no tower firing up,
+    /// [`Order::Fire`] before [`Order::Repair`], each with the aims its sources of fire allow. A
+    /// split whose firing towers equal an earlier one's is played once.
+    pub fn start(&mut self, b: &Battle<'_>, cfg: &OffenseConfig) {
+        self.defenses.clear();
+        self.next = 0;
+        self.worst = None;
+        self.heaviest = None;
+        self.plays = 0;
+        let n = b.squad.len().min(MAX_MEMBERS);
+        let towers = b
+            .towers
+            .get(..b.towers.len().min(MAX_TOWERS))
+            .unwrap_or(&[]);
+        for firing in 0..=towers.len() {
+            let mut seen: [Option<u8>; 2] = [None; 2];
+            for (k, by) in Order::ALL.into_iter().enumerate() {
+                let order = firing_order(towers, n, by, cfg);
+                let mask = order
+                    .iter()
+                    .take(firing)
+                    .fold(0u8, |m, &t| m | 1u8.checked_shl(t as u32).unwrap_or(0));
+                if seen.iter().take(k).any(|&m| m == Some(mask)) {
+                    continue;
+                }
+                if let Some(slot) = seen.get_mut(k) {
+                    *slot = Some(mask);
+                }
+                let shots = firing + usize::from(b.foe_fire > 0);
+                for &aim in aims(shots) {
+                    self.defenses.push(Defense {
+                        firing: u8::try_from(firing).unwrap_or(u8::MAX),
+                        aim,
+                        by,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Defenses left to play. Unit: plays.
+    pub fn left(&self) -> usize {
+        self.defenses.len().saturating_sub(self.next)
+    }
+
+    /// Plays up to `max` more defenses of `b`; the verdict once every one has been played, else
+    /// `None`. With nothing started, `None`.
+    ///
+    /// Uses: see [`play`] and [`why`].
+    pub fn step(&mut self, b: &Battle<'_>, cfg: &OffenseConfig, max: u32) -> Option<Verdict> {
+        let mut budget = max;
+        while budget > 0 {
+            let Some(&d) = self.defenses.get(self.next) else {
+                break;
+            };
+            self.next += 1;
+            budget -= 1;
+            let o = play(b, d, cfg);
+            self.plays = self.plays.saturating_add(1);
+            if self
+                .worst
+                .is_none_or(|w| badness(&o, cfg) > badness(&w, cfg))
+            {
+                self.worst = Some(o);
+            }
+            if self.heaviest.is_none_or(|h| o.loss > h.loss) {
+                self.heaviest = Some(o);
+            }
+        }
+        if self.left() > 0 {
+            return None;
+        }
+        let worst = self.worst?;
+        Some(Verdict {
+            abort: why(&worst, cfg),
+            worst,
+            heaviest: self.heaviest.unwrap_or(worst),
+            plays: self.plays.max(1),
+        })
+    }
+}
+
+/// The towers in the order a defense picks its firing ones from (module docs): by `Order::Fire`
+/// the most fire on the `n` members first; by `Order::Repair` the least repair on the struck
+/// structure first, then the most fire; the lower index on a tie. Indexes into `towers`; entries
+/// past its length are unused.
+///
+/// Uses: [`fire_at`], [`repair_at`].
+fn firing_order(
+    towers: &[SimTower],
+    n: usize,
+    by: Order,
+    cfg: &OffenseConfig,
+) -> [usize; MAX_TOWERS] {
+    let mut order = [0usize; MAX_TOWERS];
+    for (i, o) in order.iter_mut().enumerate() {
+        *o = i;
+    }
+    let total_fire = |t: &SimTower| -> u64 {
+        t.to_members
+            .iter()
+            .take(n)
+            .map(|&r| u64::from(fire_at(r, cfg)))
+            .sum()
+    };
+    let len = towers.len().min(MAX_TOWERS);
+    if let Some(slice) = order.get_mut(..len) {
+        match by {
+            Order::Fire => {
+                slice.sort_by_key(|&i| (Reverse(towers.get(i).map_or(0, total_fire)), i));
+            }
+            Order::Repair => slice.sort_by_key(|&i| {
+                let t = towers.get(i);
+                (
+                    t.map_or(0, |t| repair_at(t.to_target, cfg)),
+                    Reverse(t.map_or(0, total_fire)),
+                    i,
+                )
+            }),
+        }
+    }
+    order
 }
 
 /// `amount` times `offense.fire_margin_pct` / 100, rounded up (ADR-056). Unit: hit points.
@@ -460,31 +625,36 @@ pub(crate) fn play_with(b: &Battle<'_>, d: Defense, cfg: &OffenseConfig, replay:
         .get(..b.towers.len().min(MAX_TOWERS))
         .unwrap_or(&[]);
 
-    // The towers that fire: those with the most fire on the squad, the first on a tie.
-    let mut order = [0usize; MAX_TOWERS];
-    for (i, o) in order.iter_mut().enumerate() {
-        *o = i;
-    }
-    let order = order.get_mut(..towers.len()).unwrap_or(&mut []);
-    let total_fire = |t: &SimTower| -> u64 {
+    // The towers that fire: the first `firing` of the defense's order (module docs).
+    let all = firing_order(towers, n, d.by, cfg);
+    let order = all.get(..towers.len()).unwrap_or(&[]);
+    let firing = usize::from(d.firing).min(towers.len());
+
+    // Each member's fire if chosen: the whole, and the strongest firing tower's shot alone (for a
+    // split). Under `Order::Repair` the order's first is the weakest repairer, not the strongest
+    // shot, so the strongest is looked for among the firing (the combat-math audit's L2).
+    let total = |t: &SimTower| -> u64 {
         t.to_members
             .iter()
             .take(n)
             .map(|&r| u64::from(fire_at(r, cfg)))
             .sum()
     };
-    order.sort_by_key(|&i| (Reverse(towers.get(i).map_or(0, total_fire)), i));
-    let firing = usize::from(d.firing).min(towers.len());
-
-    // Each member's fire if chosen: the whole, and the strongest tower's shot alone (for a split).
+    let strongest = order
+        .iter()
+        .take(firing)
+        .copied()
+        .enumerate()
+        .max_by_key(|&(k, t)| (towers.get(t).map_or(0, total), Reverse(k)))
+        .map(|(_, t)| t);
     let mut whole = [0u32; MAX_MEMBERS];
     let mut first = [0u32; MAX_MEMBERS];
-    for (k, &t) in order.iter().enumerate().take(firing) {
+    for &t in order.iter().take(firing) {
         let Some(tower) = towers.get(t) else { continue };
         for (i, (w, f)) in whole.iter_mut().zip(first.iter_mut()).enumerate().take(n) {
             let shot = tower.to_members.get(i).map_or(0, |&r| fire_at(r, cfg));
             *w = w.saturating_add(shot);
-            if k == 0 {
+            if Some(t) == strongest {
                 *f = shot;
             }
         }
@@ -504,7 +674,7 @@ pub(crate) fn play_with(b: &Battle<'_>, d: Defense, cfg: &OffenseConfig, replay:
         .iter()
         .skip(firing)
         .filter_map(|&t| towers.get(t))
-        .fold(0u32, |sum, t| {
+        .fold(b.foe_repair, |sum, t| {
             sum.saturating_add(repair_at(t.to_target, cfg))
         });
 

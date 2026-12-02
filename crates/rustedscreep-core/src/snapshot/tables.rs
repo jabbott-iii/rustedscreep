@@ -180,6 +180,24 @@ pub enum SignSeen {
 /// checks it).
 pub const SIGN_TOWERS: usize = 6;
 
+/// What the snapshot reads in a sortie's target room while a member stands in it (P10.6,
+/// ADR-058): its structures go into [`RoomObjects`] ([`ObjectKind::Hostile`], walls and
+/// containers), its hostile creeps' bodies and hits into [`Creeps`]; this holds the rest. Default
+/// (not read) for every other room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SortieRead {
+    /// The room was read for a sortie this tick.
+    pub read: bool,
+    /// Every structure's hits and the towers' energy were read (`offense.read_ticks`); otherwise
+    /// only the struck structure's.
+    pub whole: bool,
+    /// The controller's owner, or with none its reservation's holder, among this tick's names
+    /// ([`Rooms::intern_user`]); `None` when no player holds it.
+    pub holder: Option<u16>,
+    /// The holder's safe mode is active (V522).
+    pub safe_mode: bool,
+}
+
 /// What the snapshot reads in a room an own signer stands in (ADR-030): its controller's sign and
 /// the other owner's towers. Default (not read) for every other room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -304,6 +322,7 @@ pub struct Rooms {
     remote: Vec<RemoteRead>,
     sign: Vec<SignRead>,
     intel: Vec<IntelRead>,
+    sortie: Vec<SortieRead>,
     /// The players' names the intel reads give this tick, each once ([`IntelRead::user`]).
     users: Vec<String>,
     /// Whether every road's and own rampart's hits were read in the room this tick (P7.3,
@@ -320,6 +339,7 @@ impl Rooms {
         self.remote.clear();
         self.sign.clear();
         self.intel.clear();
+        self.sortie.clear();
         self.users.clear();
         self.upkeep.clear();
     }
@@ -336,6 +356,7 @@ impl Rooms {
         self.remote.push(RemoteRead::default());
         self.sign.push(SignRead::default());
         self.intel.push(IntelRead::default());
+        self.sortie.push(SortieRead::default());
         self.upkeep.push(false);
         row
     }
@@ -376,6 +397,18 @@ impl Rooms {
 
     pub fn intel_reads(&self) -> &[IntelRead] {
         &self.intel
+    }
+
+    /// Sets what was read for a sortie in the room at `row` (P10.6); nothing for a row that does
+    /// not exist.
+    pub fn set_sortie(&mut self, row: usize, read: SortieRead) {
+        if let Some(r) = self.sortie.get_mut(row) {
+            *r = read;
+        }
+    }
+
+    pub fn sortie_reads(&self) -> &[SortieRead] {
+        &self.sortie
     }
 
     /// The index of `name` among this tick's players' names, added when new; `None` for an empty
@@ -1272,6 +1305,10 @@ pub enum ObjectKind {
     /// is its `mineralAmount`, `total` its `ticksToRegeneration` (0 while it holds an amount,
     /// V391).
     Mineral,
+    /// Another player's structure of this type in a sortie's target room (P10.6, ADR-058; a
+    /// controller is never one): `hits` its hits, `total` its `hitsMax`, and `amount` a tower's
+    /// energy (0 for every other type), read as `SortieRead` says (V552, V553).
+    Hostile(StructureType),
 }
 
 impl ObjectKind {
@@ -1350,6 +1387,13 @@ impl RoomObjects {
 
     pub fn len(&self) -> usize {
         self.handle.len()
+    }
+
+    /// The kind an object of `key` had when first seen, while its handle lives (P10.6: a sortie
+    /// read's structure type, read once).
+    pub fn known_kind(&self, key: ObjectKey) -> Option<ObjectKind> {
+        let h = self.ids.get(key)?;
+        self.ids.data(h).map(|d| d.kind)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1598,6 +1642,9 @@ pub struct LabState {
     pub amount: u32,
     /// `cooldown` (V406): ticks until it can react again. Unit: ticks.
     pub cooldown: u32,
+    /// Its energy (`store[RESOURCE_ENERGY]`), which a boost takes `LAB_BOOST_ENERGY` a part of
+    /// (P10.6, V528). Unit: energy.
+    pub energy: u32,
 }
 
 /// An owned room's own terminal, as a lab read gives it (P9.2, ADR-045).
@@ -1607,6 +1654,8 @@ pub struct LabTerminal {
     pub at: Position,
     /// Its free room for anything (`store.getFreeCapacity()`; one pool, V401). Unit: units.
     pub free: u32,
+    /// Its energy, which the lab hauler takes to the labs that boost (P10.6). Unit: energy.
+    pub energy: u32,
 }
 
 /// One owned room's lab read (P9.2, ADR-045): its own terminal with its stock of every lab

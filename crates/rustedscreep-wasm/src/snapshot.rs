@@ -23,7 +23,8 @@
 //!   with a tower and an open threat last tick `hits`, with `hitsMax` once in its life (P7.2, for
 //!   the towers' heals); a defender (P7.5) or a remote defender (P7.6) skips the store and has its
 //!   `body` read once in its life (3N + 2), and a remote defender its `hits` every tick (`hitsMax`
-//!   once) for its own heals; the claimer (P8.3, no CARRY part) skips the store too;
+//!   once) for its own heals; a sortie's attacker or healer (P10.6, ADR-058) likewise, its body
+//!   read again on the tick after a boost; the claimer (P8.3, no CARRY part) skips the store too;
 //! - room: 8 with a controller (`get`, `name`, the name copy, `controller`, `my`, `level`, `find`,
 //!   `length`), 6 without, plus `energyAvailable` and `energyCapacityAvailable` when the bot owns
 //!   it (P2.3, V175), and for an owned room its controller's 3 progress and timer getters (3 more
@@ -33,7 +34,9 @@
 //!   its position and type);
 //!   hostile creep: 5 (`get`, `id`, the id copy, `pos`, `__packedPos`; hostile results never
 //!   include spawning creeps, V101), and in a remote room named by an own creep other than a scout
-//!   2 more, `getActiveBodyparts` for ATTACK and for RANGED_ATTACK (P6.3, V269); in an owned room,
+//!   2 more, `getActiveBodyparts` for ATTACK and for RANGED_ATTACK (P6.3, V269); in a sortie's
+//!   target room (P10.6) its `hits` and its body every tick (a body there may be boosted); in an
+//!   owned room,
 //!   and in such a remote room on a tick one of its hostiles is armed (P7.6, for the remote
 //!   defenders), 1 more, `hits` (P7.1), and while no body is known for its handle `body`, the
 //!   array's `length`, and per part the element, `type` and `boost` (3N + 2 for N parts, V289):
@@ -62,6 +65,11 @@
 //!   its controller's position, reservation and (another owner's) safe mode, its sources'
 //!   positions, its mineral's position, type and density, and its hostile towers, spawns, lairs
 //!   and invader core through four filtered `find` calls, about 25 calls;
+//! - sortie room (P10.6, ADR-058, `push_sortie`: a sortie's target room a member stands in, as
+//!   `Sorties::reads` asked last tick): the controller's holder and safe mode, about 4 calls; on a
+//!   whole read every structure of another player (but the controller), wall and container with
+//!   its hits, and a tower's energy, about 6 calls a structure; otherwise the towers and the struck
+//!   structure by id;
 //! - structure: 3 (`get`, `id`, the id copy), plus on the tick it is first seen `structureType`,
 //!   and `pos` and `__packedPos` when the type is known (again every tick while that read fails).
 //!   With `cache.structure_static` off (the naive baseline, P1.10) those three are read every tick.
@@ -109,8 +117,8 @@ use rustedscreep_core::snapshot::{
     OPERATOR_POWERS, ObjectKey, ObjectKind, ObjectRow, ObjectStatic, OperatorAccount,
     OperatorPower, OperatorRead, OperatorTerminal, OperatorWorld, PowerSpawnState, PowerTerminal,
     RemoteRead, Reservation, RoomEnergy, RoomStatus, SafeModeState, SignRead, SignSeen, SkipCounts,
-    SkipLog, SkipReason, SkipReport, Snapshot, StructureHandle, StructureStatic, TerminalRead,
-    TickContext, factory_resource, known_structure_type, lab_resource, operator_key,
+    SkipLog, SkipReason, SkipReport, Snapshot, SortieRead, StructureHandle, StructureStatic,
+    TerminalRead, TickContext, factory_resource, known_structure_type, lab_resource, operator_key,
     parse_room_name, position_from_packed,
 };
 use rustedscreep_core::spawning::{CreepName, Identity, Role};
@@ -381,6 +389,9 @@ pub struct JsWorld {
     /// Scratch: the rooms whose controller's `isPowerEnabled` this tick's room pass reads (P9.7):
     /// what the module asked, or on a global's first loop the rooms its operators stand in.
     operator_enable_rooms: Vec<RoomName>,
+    /// The sortie target rooms the next snapshot reads (P10.6, `Sorties::reads`): whether whole,
+    /// and the struck structure's id for a read that is not.
+    sortie_rooms: Vec<(RoomName, bool, Option<ObjectKey>)>,
 }
 
 impl JsWorld {
@@ -401,6 +412,16 @@ impl JsWorld {
         self.upkeep_ramparts.clear();
         self.upkeep_ramparts.extend_from_slice(ramparts);
         self.upkeep_ramparts.sort_unstable_by_key(|h| h.slot());
+    }
+
+    /// Sets the sortie target rooms the next snapshot reads (P10.6, ADR-058, `Sorties::reads`):
+    /// each with whether the read is whole and the struck structure's id.
+    pub fn set_sortie_reads(
+        &mut self,
+        rooms: impl IntoIterator<Item = (RoomName, bool, Option<ObjectKey>)>,
+    ) {
+        self.sortie_rooms.clear();
+        self.sortie_rooms.extend(rooms);
     }
 
     /// Sets the owned rooms whose mineral, container, extractor and terminal the next snapshot
@@ -620,8 +641,10 @@ pub fn take(
         // The claimer's name carries its room too (P8.3), but that room gets no remote read: remote
         // mining would take it as intel and mine the room being claimed. Only its controller is
         // pushed, while the claimer stands there.
+        // A sortie's members (P10.6) carry their target: its read is the sortie's, not remote
+        // mining's.
         if let Some(r) = id.remote
-            && id.role != Role::Claimer
+            && !matches!(id.role, Role::Claimer | Role::Attacker | Role::Healer)
         {
             insert_sorted(&mut js.remote_names, r);
             if id.role != Role::Scout {
@@ -743,6 +766,8 @@ fn push_room(
             .binary_search_by_key(&name.packed_repr(), |n| n.packed_repr())
             .is_ok();
     let hostile_count = hostiles.length();
+    // P10.6: a sortie's target room a member stands in.
+    let sortie = js.sortie_rooms.iter().find(|r| r.0 == name).copied();
     // P7.6: this room's first hostile row, and whether one is armed (a mined room only).
     let first_row = snapshot.creeps.len();
     let mut any_armed = false;
@@ -755,10 +780,16 @@ fn push_room(
         let Some(creep) = js.creeps.last() else {
             continue;
         };
-        if owned {
+        if owned || sortie.is_some() {
             // P7.1: its hits every tick, and its body while none is known for its handle. An
             // empty read, which the engine never gives, is not kept, so the next tick reads again
-            // and the creep counts as unread meanwhile.
+            // and the creep counts as unread meanwhile. P10.6: likewise in a sortie's target room,
+            // where a body may be boosted, so it is read every tick there.
+            // Read again only on a whole read (the hot-path review: a body every tick costs
+            // about 2 calls a part).
+            if !owned && boosts && sortie.is_some_and(|r| r.1) {
+                snapshot.creeps.forget_body(before);
+            }
             snapshot.creeps.set_assessed(before, creep.hits());
             if !snapshot.creeps.knows_body(before) {
                 let body = read_body(creep);
@@ -896,6 +927,18 @@ fn push_room(
         );
         snapshot.rooms.set_sign(row, read);
     }
+    // P10.6: a sortie's target room a member stands in.
+    if !owned && let Some((_, whole, struck)) = sortie {
+        let read = push_sortie(
+            snapshot,
+            js,
+            &room,
+            controller_object.as_ref(),
+            whole,
+            struck,
+        );
+        snapshot.rooms.set_sortie(row, read);
+    }
     // ADR-039: a due room the bot does not own, for the atlas.
     if !owned && intel.take(name, snapshot.tick.time) {
         let (mut read, user) = push_intel(
@@ -911,6 +954,135 @@ fn push_room(
         snapshot.rooms.set_intel(row, read);
     }
     js.rooms.push(room);
+}
+
+/// A sortie's target room (P10.6, ADR-058), while a member stands in it. Every tick: the
+/// controller's `owner` and its `username` (V503), with none its `reservation` and `username`, and
+/// for an owner `safeMode` (V522): about 4 calls. On a whole read (`offense.read_ticks`, and after
+/// a struck structure fell): `FIND_HOSTILE_STRUCTURES` and its `length` (V550), and per structure
+/// but the controller `get`, `id`, the copy, `structureType` while its handle is new, `hits` and
+/// `hitsMax`, and a tower's `store` and energy (V552, V553); then the room's walls and containers
+/// through the engine's filters (V551), each with `get`, `id`, the copy, `hits` and `hitsMax` (a
+/// container's `store` and energy too): about 6 calls a structure. Otherwise only the towers
+/// through the tower filter, and the struck structure by id (`Game.getObjectById`), likewise. The
+/// structures go into the objects table ([`ObjectKind::Hostile`], walls, containers); a handle
+/// not pushed on a tick is released, so a whole read gives the room's others new handles.
+fn push_sortie(
+    snapshot: &mut Snapshot,
+    js: &mut JsWorld,
+    room: &Room,
+    controller: Option<&StructureController>,
+    whole: bool,
+    struck: Option<ObjectKey>,
+) -> SortieRead {
+    let mut read = SortieRead {
+        read: true,
+        whole,
+        ..SortieRead::default()
+    };
+    if let Some(c) = controller {
+        let owner = owner_name(c);
+        if owner.is_some() {
+            read.safe_mode = c.safe_mode().is_some_and(|t| t > 0);
+        }
+        let holder = match owner {
+            Some(o) => Some(o),
+            None => reservation_of(snapshot, js, c).2,
+        };
+        read.holder = holder.and_then(|u| snapshot.rooms.intern_user(u));
+    }
+    let finder = room.unchecked_ref::<Findable>();
+    if whole {
+        let list = finder.find_array(find::HOSTILE_STRUCTURES.find_code());
+        for i in 0..list.length() {
+            push_hostile_structure(snapshot, js, list.get(i).unchecked_into());
+        }
+        push_walls(snapshot, js, finder);
+        let containers = finder.find_filtered(find::STRUCTURES.find_code(), js.container_filter());
+        for i in 0..containers.length() {
+            let object: RoomObject = containers.get(i).unchecked_into();
+            let row = ObjectRow {
+                amount: energy_in(object.unchecked_ref::<Stored>()),
+                total: 0,
+                hits: object.unchecked_ref::<Structure>().hits(),
+            };
+            push_object(snapshot, js, object, |_| Ok(ObjectKind::Container), row);
+        }
+    } else {
+        let towers = finder.find_filtered(find::HOSTILE_STRUCTURES.find_code(), js.tower_filter());
+        for i in 0..towers.length() {
+            push_hostile_structure(snapshot, js, towers.get(i).unchecked_into());
+        }
+        let pushed = struck.is_some_and(|key| {
+            snapshot
+                .objects
+                .handle_of(key)
+                .and_then(|h| snapshot.objects.row_of(h))
+                .is_some()
+        });
+        if !pushed
+            && let Some(key) = struck
+            && let Some(object) = game::get_object_by_id_erased(&RawObjectId::from_packed(key.0))
+        {
+            match object.unchecked_ref::<Structure>().structure_type() {
+                StructureType::Wall => push_road(snapshot, js, object),
+                StructureType::Container => {
+                    let row = ObjectRow {
+                        amount: energy_in(object.unchecked_ref::<Stored>()),
+                        total: 0,
+                        hits: object.unchecked_ref::<Structure>().hits(),
+                    };
+                    push_object(snapshot, js, object, |_| Ok(ObjectKind::Container), row);
+                }
+                _ => push_hostile_structure(snapshot, js, object),
+            }
+        }
+    }
+    read
+}
+
+/// One of another player's structures in a sortie's target room (P10.6): its type while its
+/// handle is new, `hits` and `hitsMax`, and a tower's energy. A controller, which has no hits
+/// (V552), is left out.
+fn push_hostile_structure(snapshot: &mut Snapshot, js: &mut JsWorld, object: RoomObject) {
+    let key = match key_of(Some(object.unchecked_ref::<WithId>().id_value())) {
+        Ok(key) => key,
+        Err(reason) => {
+            snapshot.skipped.record(reason);
+            return;
+        }
+    };
+    let kind = match snapshot.objects.known_kind(key) {
+        Some(ObjectKind::Hostile(k)) => k,
+        Some(_) => return,
+        None => object.unchecked_ref::<Structure>().structure_type(),
+    };
+    if kind == StructureType::Controller {
+        return;
+    }
+    let hits = object.unchecked_ref::<Structure>().hits();
+    let total = object
+        .unchecked_ref::<WithHitsMax>()
+        .hits_max_value()
+        .as_f64()
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .map_or(0, |t| t as u32);
+    let amount = if kind == StructureType::Tower {
+        energy_in(object.unchecked_ref::<Stored>())
+    } else {
+        0
+    };
+    push_object(
+        snapshot,
+        js,
+        object,
+        |_| Ok(ObjectKind::Hostile(kind)),
+        ObjectRow {
+            amount,
+            total,
+            hits,
+        },
+    );
 }
 
 /// A due room for the atlas (ADR-039): its status (`Game.map.getRoomStatus`, V168, and the
@@ -1110,7 +1282,8 @@ fn push_mineral(
 /// then for each key one of them handles (`LAB_RESOURCES`, `FACTORY_RESOURCES`, read as a plain
 /// value, so a key this build does not know is skipped) its amount (`store[key]`): 2 calls
 /// (`Object.keys` and its length), 2 a key (the key and its text) and 1 more a key used. Energy is
-/// read only for the factory. Returns the energy (0 without `factory`).
+/// read for the factory and, since P10.6, for the labs (a sortie's boosts take it). Returns the
+/// energy (0 when it holds none).
 fn read_terminal_stock(
     snapshot: &mut Snapshot,
     store: &Store,
@@ -1126,19 +1299,19 @@ fn read_terminal_stock(
         let for_labs = labs && kind != ResourceType::Energy && lab_resource(kind).is_some();
         let for_factory =
             factory && (kind == ResourceType::Energy || factory_resource(kind).is_some());
-        if !(for_labs || for_factory) {
+        // P10.6: the labs' read takes the terminal's energy too, for the boosts' loads.
+        let for_energy = kind == ResourceType::Energy && (labs || factory);
+        if !(for_labs || for_factory || for_energy) {
             continue;
         }
         let amount = store.get(kind).unwrap_or(0);
         if for_labs {
             snapshot.labs.set_stock(room, kind, amount);
         }
-        if for_factory {
-            if kind == ResourceType::Energy {
-                energy = amount;
-            } else {
-                snapshot.factory.set_stock(room, kind, amount);
-            }
+        if for_energy {
+            energy = amount;
+        } else if for_factory {
+            snapshot.factory.set_stock(room, kind, amount);
         }
     }
     energy
@@ -1230,8 +1403,9 @@ fn read_power_spawn(
 }
 
 /// An own lab in a room read for its labs (P9.2, ADR-045): `mineralType` as a plain value (V413;
-/// undefined while it holds no mineral), and with one its `store` and the amount (`store[type]`,
-/// V412), and `cooldown` (V406, V408): 2 calls for an empty lab, 4 for one holding a mineral.
+/// undefined while it holds no mineral), its `store`, with a mineral the amount (`store[type]`,
+/// V412), its energy (`getUsedCapacity`, P10.6: a boost takes `LAB_BOOST_ENERGY` a part, V528),
+/// and `cooldown` (V406, V408): 4 calls for an empty lab, 5 for one holding a mineral.
 fn read_lab(
     snapshot: &mut Snapshot,
     structure: &Structure,
@@ -1245,13 +1419,10 @@ fn read_lab(
             .mineral_type_value(),
     )
     .filter(|&k| lab_resource(k).is_some());
-    let amount = kind.map_or(0, |k| {
-        structure
-            .unchecked_ref::<Stored>()
-            .store_of()
-            .get(k)
-            .unwrap_or(0)
-    });
+    let store = structure.unchecked_ref::<Stored>().store_of();
+    let amount = kind.map_or(0, |k| store.get(k).unwrap_or(0));
+    // P10.6: its energy, which a boost takes `LAB_BOOST_ENERGY` a part of (V528).
+    let energy = store.get_used_capacity(Some(ResourceType::Energy));
     let cooldown = structure.unchecked_ref::<StructureLab>().cooldown();
     let Ok(row) = u32::try_from(row) else {
         return;
@@ -1263,6 +1434,7 @@ fn read_lab(
         kind,
         amount,
         cooldown,
+        energy,
     });
 }
 
@@ -1868,9 +2040,13 @@ fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool)
                     .map(|id| id.role);
                 let remote_defender = role == Some(Role::RemoteDefender);
                 let defender = role == Some(Role::Defender) || remote_defender;
+                // P10.6: a sortie's member: no CARRY part, its hits every tick and its body.
+                let member = matches!(role, Some(Role::Attacker | Role::Healer));
                 // P9.1: nor the mineral miner's (no CARRY part either).
-                let no_store =
-                    defender || role == Some(Role::Claimer) || role == Some(Role::MineralMiner);
+                let no_store = defender
+                    || member
+                    || role == Some(Role::Claimer)
+                    || role == Some(Role::MineralMiner);
                 // P2.4: `store`, `getUsedCapacity` and `getCapacity` for energy; a creep with no
                 // active CARRY part has a capacity of null, read as 0 (V196, V197).
                 if !no_store {
@@ -1944,6 +2120,7 @@ fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool)
                 // P7.2: `hits` and `hitsMax` in a room with an open threat, for the towers' heals;
                 // P7.6: a remote defender's every tick, for its own heals.
                 if remote_defender
+                    || member
                     || js
                         .threat_rooms
                         .binary_search_by_key(&pos.room_name().packed_repr(), |n| n.packed_repr())
@@ -1959,7 +2136,8 @@ fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool)
                 // P7.5: a defender's body once in its life (its RANGED_ATTACK parts are its
                 // power; the engine never changes a body but by boosts, which the bot gives none),
                 // and a remote defender's (its RANGED_ATTACK and HEAL parts, P7.6).
-                if defender && !snapshot.creeps.knows_body(row) {
+                // P10.6: a sortie member's too, read again after a boost (`forget_body`).
+                if (defender || member) && !snapshot.creeps.knows_body(row) {
                     let body = read_body(&creep);
                     if !body.is_empty() {
                         snapshot.creeps.set_body(row, body);
@@ -2155,7 +2333,12 @@ fn push_structure(
                         energy_seen = Some(energy);
                     }
                     if labs {
-                        snapshot.labs.set_terminal(LabTerminal { handle, at, free });
+                        snapshot.labs.set_terminal(LabTerminal {
+                            handle,
+                            at,
+                            free,
+                            energy,
+                        });
                     }
                     if factory {
                         snapshot.factory.set_terminal(FactoryTerminal {

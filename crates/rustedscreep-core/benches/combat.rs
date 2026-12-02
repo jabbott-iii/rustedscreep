@@ -165,6 +165,7 @@ fn combat(c: &mut Criterion) {
             squad: &fighters,
             towers: &ts,
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &objectives,
             ticks: intel_ticks(&p, 2),
         };

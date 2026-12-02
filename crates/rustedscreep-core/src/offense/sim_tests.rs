@@ -134,7 +134,55 @@ fn defenses(towers: usize, foes: bool) -> Vec<Defense> {
             out.push(Defense {
                 firing: firing as u8,
                 aim,
+                by: Order::Fire,
             });
+        }
+    }
+    out
+}
+
+/// Every defense [`judge`] plays for battle `b`, in its order, built apart from the simulation's
+/// own listing: for each count of firing towers, the set that hits the `b.squad` hardest
+/// ([`Order::Fire`]), then the set that repairs least ([`Order::Repair`]) unless it is the same
+/// set, each with the aims its sources of fire allow.
+fn defenses_of(b: &Battle<'_>, cfg: &OffenseConfig) -> Vec<Defense> {
+    let n = b.squad.len().min(MAX_MEMBERS);
+    // Each tower's amount times `offense.fire_margin_pct`, rounded up (ADR-056).
+    let m = |x: u32| (u64::from(x) * u64::from(cfg.fire_margin_pct)).div_ceil(100);
+    let fire = |t: &SimTower| -> u64 {
+        t.to_members[..n]
+            .iter()
+            .map(|&r| m(tower_amount(TOWER_POWER_ATTACK, r)))
+            .sum()
+    };
+    let repair = |t: &SimTower| m(tower_amount(TOWER_POWER_REPAIR, t.to_target));
+    let towers = &b.towers[..b.towers.len().min(MAX_TOWERS)];
+    let mut by_fire: Vec<usize> = (0..towers.len()).collect();
+    by_fire.sort_by_key(|&i| (std::cmp::Reverse(fire(&towers[i])), i));
+    let mut by_repair: Vec<usize> = (0..towers.len()).collect();
+    by_repair.sort_by_key(|&i| (repair(&towers[i]), std::cmp::Reverse(fire(&towers[i])), i));
+    let mut out = Vec::new();
+    for firing in 0..=towers.len() {
+        let mut a: Vec<usize> = by_fire[..firing].to_vec();
+        let mut r: Vec<usize> = by_repair[..firing].to_vec();
+        a.sort_unstable();
+        r.sort_unstable();
+        let shots = firing + usize::from(b.foe_fire > 0);
+        for (by, set) in [(Order::Fire, &a), (Order::Repair, &r)] {
+            if by == Order::Repair && r == a {
+                continue;
+            }
+            let _ = set;
+            for aim in Aim::ALL {
+                if (shots == 0 && aim != Aim::Kill) || (shots < 2 && aim == Aim::Split) {
+                    continue;
+                }
+                out.push(Defense {
+                    firing: firing as u8,
+                    aim,
+                    by,
+                });
+            }
         }
     }
     out
@@ -170,6 +218,7 @@ fn each_tower_shoots_by_its_range_with_the_margin() {
             squad: &squad,
             towers: &towers,
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &[endless(u32::MAX)],
             ticks: 1,
         };
@@ -178,6 +227,7 @@ fn each_tower_shoots_by_its_range_with_the_margin() {
             Defense {
                 firing: 6,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -220,6 +270,7 @@ fn a_lone_member_dies_when_kill_ticks_says() {
             squad: &squad,
             towers: &ts,
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &[endless(u32::MAX)],
             ticks: 10_000,
         };
@@ -228,6 +279,7 @@ fn a_lone_member_dies_when_kill_ticks_says() {
             Defense {
                 firing: towers as u8,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -322,6 +374,7 @@ fn structures_fall_under_repair_one_after_another() {
             squad: &squad,
             towers: &towers,
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &objectives,
             ticks: CREEP_LIFE_TIME,
         };
@@ -330,6 +383,7 @@ fn structures_fall_under_repair_one_after_another() {
             Defense {
                 firing: 0,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -346,6 +400,7 @@ fn structures_fall_under_repair_one_after_another() {
             Defense {
                 firing: 0,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -371,6 +426,7 @@ fn only_live_attack_parts_strike() {
             squad: &squad,
             towers: &[],
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &wall,
             ticks: 1,
         };
@@ -379,6 +435,7 @@ fn only_live_attack_parts_strike() {
             Defense {
                 firing: 0,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -407,6 +464,7 @@ fn a_strike_below_the_repair_destroys_nothing() {
         squad: &squad,
         towers: &towers,
         foe_fire: 0,
+        foe_repair: 0,
         objectives: &wall,
         ticks: CREEP_LIFE_TIME,
     };
@@ -431,6 +489,7 @@ fn the_verdict_weighs_loss_against_value() {
             defense: Defense {
                 firing: 0,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             ticks: 1,
             destroyed: u32::from(value > 0),
@@ -472,11 +531,14 @@ fn the_verdict_keeps_the_worst_defense() {
             squad: &squad,
             towers: &towers,
             foe_fire,
+            foe_repair: 0,
             objectives: &labs,
             ticks: 300,
         };
         let v = judge(&b, &cfg);
-        let all = defenses(towers.len(), foe_fire > 0);
+        let all = defenses_of(&b, &cfg);
+        // The near tower fires hardest and repairs most, so the strongest repairers' splits differ.
+        assert!(all.iter().any(|d| d.by == Order::Repair));
         assert_eq!(v.plays as usize, all.len());
         let rank = |o: &Outcome| {
             let r = match why(o, &cfg) {
@@ -596,10 +658,11 @@ fn settling_changes_no_outcome() {
             squad: &squad,
             towers: &towers,
             foe_fire: [0, 0, 120, 900][rng.below(4) as usize],
+            foe_repair: 0,
             objectives: &objectives,
             ticks: 1 + rng.below(u64::from(CREEP_LIFE_TIME)) as u32,
         };
-        for d in defenses(towers.len(), b.foe_fire > 0) {
+        for d in defenses_of(&b, &cfg) {
             let fast = super::sim::play_with(&b, d, &cfg, true);
             let slow = super::sim::play_with(&b, d, &cfg, false);
             settled += usize::from(fast.settled.is_some());
@@ -656,6 +719,7 @@ fn outcomes_keep_their_books() {
             squad: &squad,
             towers: &towers,
             foe_fire: rng.below(1_000) as u32,
+            foe_repair: 0,
             objectives: &objectives,
             ticks: rng.below(u64::from(CREEP_LIFE_TIME)) as u32,
         };
@@ -665,7 +729,7 @@ fn outcomes_keep_their_books() {
             .map(|o| u64::from(o.count) * o.value)
             .sum();
         let costs: u64 = squad.iter().map(|f| f.cost).sum();
-        for d in defenses(towers.len(), b.foe_fire > 0) {
+        for d in defenses_of(&b, &cfg) {
             let o = play(&b, d, &cfg);
             assert_eq!(o, play(&b, d, &cfg), "case {case}: deterministic");
             assert_eq!(o.defense, d);
@@ -885,6 +949,7 @@ fn every_boost_plan_loses_nothing_to_its_towers() {
                     squad: &fighters,
                     towers: &ts,
                     foe_fire: 0,
+                    foe_repair: 0,
                     objectives: &objectives,
                     ticks: intel_ticks(&p, 1),
                 };
@@ -939,6 +1004,7 @@ fn the_atlas_verdict_goes_when_the_rampart_breaks_in_time() {
                 squad: &fighters,
                 towers: &ts,
                 foe_fire: 0,
+                foe_repair: 0,
                 objectives: &objectives,
                 ticks,
             };
@@ -992,6 +1058,7 @@ fn a_loss_is_weighed_against_what_falls() {
             squad: &squad,
             towers: &towers,
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &labs,
             ticks: CREEP_LIFE_TIME,
         };
@@ -1000,6 +1067,7 @@ fn a_loss_is_weighed_against_what_falls() {
             Defense {
                 firing: 1,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -1023,6 +1091,7 @@ fn a_verdict_reads_as_the_console_shows_it() {
         defense: Defense {
             firing: 2,
             aim: Aim::Split,
+            by: Order::Fire,
         },
         ticks: 900,
         destroyed: 12,
@@ -1048,6 +1117,7 @@ fn a_verdict_reads_as_the_console_shows_it() {
         defense: Defense {
             firing: 0,
             aim: Aim::Kill,
+            by: Order::Fire,
         },
         destroyed: 0,
         value: 0,
@@ -1064,6 +1134,7 @@ fn a_verdict_reads_as_the_console_shows_it() {
             defense: Defense {
                 firing: 3,
                 aim: Aim::Wear,
+                by: Order::Fire,
             },
             lost: 2,
             loss: 9_000,
@@ -1100,6 +1171,7 @@ fn no_battle_outlasts_a_creep_life() {
             squad: &squad,
             towers: &[],
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &wall,
             ticks,
         };
@@ -1108,6 +1180,7 @@ fn no_battle_outlasts_a_creep_life() {
             Defense {
                 firing: 0,
                 aim: Aim::Kill,
+                by: Order::Fire,
             },
             &cfg,
         );
@@ -1142,6 +1215,7 @@ fn the_squad_heals_against_every_tower_not_the_split() {
         squad: &squad,
         towers: &towers,
         foe_fire: 0,
+        foe_repair: 0,
         objectives: &wall,
         ticks: 1,
     };
@@ -1150,6 +1224,7 @@ fn the_squad_heals_against_every_tower_not_the_split() {
         Defense {
             firing: 1,
             aim: Aim::Kill,
+            by: Order::Fire,
         },
         &cfg,
     );
@@ -1179,10 +1254,22 @@ fn a_split_lands_the_foes_fire_on_the_second_member() {
         squad: &squad,
         towers: &towers,
         foe_fire: foe,
+        foe_repair: 0,
         objectives: &wall,
         ticks: 1,
     };
-    let lost = |aim| play(&b, Defense { firing: 1, aim }, &cfg).lost;
+    let lost = |aim| {
+        play(
+            &b,
+            Defense {
+                firing: 1,
+                aim,
+                by: Order::Fire,
+            },
+            &cfg,
+        )
+        .lost
+    };
     assert_eq!(lost(Aim::Split), 2);
     assert_eq!(lost(Aim::Kill), 1);
     assert_eq!(lost(Aim::Wear), 1);
@@ -1228,6 +1315,7 @@ fn more_ticks_never_destroy_less() {
             squad: &squad,
             towers: &towers,
             foe_fire: [0, 300][case % 2],
+            foe_repair: 0,
             objectives: &objectives,
             ticks,
         };
@@ -1300,6 +1388,7 @@ fn a_plan_sized_for_the_breach_is_judged_go() {
                         squad: &fighters,
                         towers: &ts,
                         foe_fire: 0,
+                        foe_repair: 0,
                         objectives: &objectives,
                         ticks: p.ticks,
                     };
@@ -1315,4 +1404,93 @@ fn a_plan_sized_for_the_breach_is_judged_go() {
         }
     }
     assert!(judged >= 40, "{judged} plans judged");
+}
+
+/// ADR-058: [`Judging`] played a few defenses at a time gives [`judge`]'s verdict, after exactly as
+/// many steps as its plays need, and nothing before.
+#[test]
+fn judging_in_steps_matches_judge() {
+    let cfg = OFFENSE_MMO;
+    let striker = body(&[(Part::Attack, 30), (Part::Move, 10)]);
+    let healer = body(&[(Part::Heal, 5), (Part::Move, 5)]);
+    let squad = [
+        fighter(&striker, true, 0, 3_000),
+        fighter(&healer, false, 1, 1_500),
+    ];
+    let towers = [tower(0), tower(8), tower(30)];
+    let labs = [Objective {
+        kind: StructureType::Lab,
+        hits: 500,
+        hits_max: 500,
+        count: 10,
+        value: 50_000,
+    }];
+    for per in [1u32, 2, 5, 100] {
+        let b = Battle {
+            squad: &squad,
+            towers: &towers,
+            foe_fire: 300,
+            foe_repair: 0,
+            objectives: &labs,
+            ticks: 300,
+        };
+        let whole = judge(&b, &cfg);
+        let mut j = Judging::default();
+        assert_eq!(j.step(&b, &cfg, per), None, "nothing started");
+        j.start(&b, &cfg);
+        let plays = whole.plays as usize;
+        assert_eq!(j.left(), plays);
+        let mut steps = 0;
+        let v = loop {
+            steps += 1;
+            if let Some(v) = j.step(&b, &cfg, per) {
+                break v;
+            }
+            assert!(steps <= plays, "{per} a step");
+        };
+        assert_eq!(v, whole, "{per} a step");
+        assert_eq!(steps, plays.div_ceil(per as usize), "{per} a step");
+    }
+}
+
+/// ADR-058 (ADR-057's audit, M5): the hostile creeps' repair adds to the repairing towers' on the
+/// struck structure. A striker of `n` ATTACK parts that out-damages one repairing tower at hand
+/// by `net` a tick breaks a rampart of its strike plus `3 × net` hits in 4 ticks; with `net`
+/// repaired by the creeps as well, it breaks nothing.
+///
+/// Uses: ATTACK_POWER, TOWER_POWER_REPAIR (with the margin).
+#[test]
+fn the_foes_repair_adds_to_the_towers() {
+    let cfg = OffenseConfig {
+        fire_margin_pct: 100,
+        ..OFFENSE_MMO
+    };
+    let n = (TOWER_POWER_REPAIR / ATTACK_POWER + 1) as usize;
+    let striker = body(&[(Part::Attack, n), (Part::Move, n)]);
+    let squad = [fighter(&striker, true, 0, 1_000)];
+    let net = n as u32 * ATTACK_POWER - TOWER_POWER_REPAIR;
+    let hits = n as u32 * ATTACK_POWER + 3 * net;
+    let wall = [Objective {
+        kind: StructureType::Rampart,
+        hits,
+        hits_max: hits,
+        count: 1,
+        value: 1,
+    }];
+    let played = |foe_repair: u32| {
+        let b = Battle {
+            squad: &squad,
+            towers: &[tower(0)],
+            foe_fire: 0,
+            foe_repair,
+            objectives: &wall,
+            ticks: 50,
+        };
+        play(&b, Defense::default(), &cfg)
+    };
+    // The repair restores it to its maximum first (capped), so the first strike leaves `3 × net`
+    // and each later one takes `net` more.
+    let o = played(0);
+    assert_eq!((o.destroyed, o.cleared), (1, Some(4)));
+    assert_eq!(played(net).destroyed, 0);
 }

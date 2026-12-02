@@ -22,12 +22,13 @@ use core::fmt;
 
 use rustedscreep_consts::{
     CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_BUCKET_MAX, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME,
-    CREEP_RANGED_ACTION_RANGE, CREEP_SPAWN_TIME, ENERGY_REGEN_TIME, LAB_MINERAL_CAPACITY,
-    LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES, MAX_CREEP_SIZE, MOVE_COST_PLAIN,
-    MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE, POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL,
-    POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2,
-    ROOM_SIZE, SOURCE_ENERGY_CAPACITY, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY,
-    TOWER_FALLOFF, TOWER_POWER_ATTACK, extra, rampart_hits_max,
+    CREEP_RANGED_ACTION_RANGE, CREEP_SPAWN_TIME, ENERGY_REGEN_TIME, INTENT_CPU_COST,
+    LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES,
+    MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE,
+    POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT,
+    RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, SOURCE_ENERGY_CAPACITY,
+    TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY, TOWER_FALLOFF, TOWER_POWER_ATTACK, extra,
+    rampart_hits_max,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -1573,6 +1574,51 @@ pub struct OffenseConfig {
     /// the target's owner loses at least four times the energy the sortie does. 0 aborts on any
     /// expected death. Unit: percent. Safe range 0 to 1000.
     pub abort_loss_pct: u32,
+    /// The most sorties out at once, the bot over (P10.6, ADR-058). The default, 1, keeps the first
+    /// live sorties to one squad; the budgets already cap what more would spend. 0 launches none.
+    /// Unit: sorties. Safe range 0 to 4.
+    pub max_sorties: u32,
+    /// The ticks between launch attempts (P10.6): each walks the ranking, plans, checks the stock,
+    /// and judges from the atlas until a target goes. The default is `offense.score_ticks`', so
+    /// each ranking is tried about once. Unit: ticks. Safe range 1 to 10000.
+    pub launch_ticks: u32,
+    /// The CPU a member is expected to add a tick, for the launch's CPU check
+    /// (`OffenseBudget::check`, ADR-053): two intents (a move and an attack or heal) at
+    /// `INTENT_CPU_COST`, and 0.1 CPU for its reads and plan, a guess. Unit: hundredths of a CPU a
+    /// tick. Safe range 1 to 2000.
+    pub member_cpu: u32,
+    /// How many steps before the target room's edge, on the launch's path, the rally tile lies
+    /// (P10.6, ADR-058): the members gather there, in the last room before the target, where the
+    /// target's towers cannot reach (a tower acts in its own room). The default, 5, is a guess
+    /// that leaves room for four members to gather. Unit: tiles. Safe range 1 to 40.
+    pub rally_steps: u32,
+    /// How near the rally tile every member must stand before the squad goes in together. The
+    /// default is `CREEP_RANGED_ACTION_RANGE`, so a healer reaches every member with `rangedHeal`
+    /// while they wait. Unit: tiles. Safe range 1 to 10.
+    pub rally_range: u32,
+    /// The most ticks a sortie stages, from its launch, before it aborts (P10.6): the members
+    /// spawn one after another at the lowest priority. A quad of `MAX_CREEP_SIZE`-part bodies
+    /// takes `4 × MAX_CREEP_SIZE × CREEP_SPAWN_TIME` (600) ticks on one spawn; the default adds 400
+    /// for the waits for energy, a guess. Unit: ticks. Safe range 100 to `CREEP_LIFE_TIME`.
+    pub stage_ticks: u32,
+    /// The most ticks the boost phase takes before the sortie aborts (P10.6): the terminals' sends,
+    /// the lab hauler's loads and the members' visits to the labs. The default, 500, is a guess.
+    /// Unit: ticks. Safe range 50 to `CREEP_LIFE_TIME`.
+    pub boost_ticks: u32,
+    /// The ticks between two verdicts on a squad in its target room (P10.6, ADR-058); a tower count
+    /// change, a death or an objective down judges at once. The default, 20, is a guess. Unit:
+    /// ticks. Safe range 1 to `CREEP_LIFE_TIME`.
+    pub judge_ticks: u32,
+    /// The most defenses the in-room verdict plays a tick (`offense::sim::Judging`, P10.6): a
+    /// quad's play took about 0.3 ms natively against 3 towers (ADR-057's bench), so the default,
+    /// 4, keeps a tick's judging near a few CPU on the server, a guess. Unit: plays a tick. Safe
+    /// range 1 to 200.
+    pub judge_plays: u32,
+    /// The ticks between two whole reads of a sortie's target room (P10.6, ADR-058): every
+    /// structure's hits and the towers' energy; between them only the struck structure's hits are
+    /// read, and a whole read follows the fall of a struck structure. The default, 10, is a guess.
+    /// Unit: ticks. Safe range 1 to 100.
+    pub read_ticks: u32,
 }
 
 /// The MMO's offense budgets.
@@ -1594,7 +1640,23 @@ pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
     group_spread: CREEP_RANGED_ACTION_RANGE as u32,
     fire_margin_pct: 125,
     abort_loss_pct: 25,
+    max_sorties: 1,
+    launch_ticks: 100,
+    member_cpu: OFFENSE_MEMBER_CPU,
+    rally_steps: 5,
+    rally_range: CREEP_RANGED_ACTION_RANGE as u32,
+    stage_ticks: 4 * MAX_CREEP_SIZE * CREEP_SPAWN_TIME + 400,
+    boost_ticks: 500,
+    judge_ticks: 20,
+    judge_plays: 4,
+    read_ticks: 10,
 };
+
+/// `offense.member_cpu`'s default: two intents at `INTENT_CPU_COST` (V34) and 0.1 CPU for the
+/// member's reads and plan. Unit: hundredths of a CPU a tick.
+///
+/// Uses: rustedscreep_consts::INTENT_CPU_COST.
+const OFFENSE_MEMBER_CPU: u32 = (2.0 * INTENT_CPU_COST * 100.0) as u32 + 10;
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
 /// hit points.
@@ -1849,7 +1911,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 250;
+pub const FIELD_COUNT: usize = 260;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2612,6 +2674,37 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(offense, "OffenseConfig", group_spread, 1, 100, true),
     number!(offense, "OffenseConfig", fire_margin_pct, 100, 300, true),
     number!(offense, "OffenseConfig", abort_loss_pct, 0, 1_000, true),
+    number!(offense, "OffenseConfig", max_sorties, 0, 4, true),
+    number!(offense, "OffenseConfig", launch_ticks, 1, 10_000, true),
+    number!(offense, "OffenseConfig", member_cpu, 1, 2_000, true),
+    number!(offense, "OffenseConfig", rally_steps, 1, 40, true),
+    number!(offense, "OffenseConfig", rally_range, 1, 10, true),
+    number!(
+        offense,
+        "OffenseConfig",
+        stage_ticks,
+        100,
+        CREEP_LIFE_TIME,
+        true
+    ),
+    number!(
+        offense,
+        "OffenseConfig",
+        boost_ticks,
+        50,
+        CREEP_LIFE_TIME,
+        true
+    ),
+    number!(
+        offense,
+        "OffenseConfig",
+        judge_ticks,
+        1,
+        CREEP_LIFE_TIME,
+        true
+    ),
+    number!(offense, "OffenseConfig", judge_plays, 1, 200, true),
+    number!(offense, "OffenseConfig", read_ticks, 1, 100, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3180,6 +3273,16 @@ mod tests {
             group_spread: _,
             fire_margin_pct: _,
             abort_loss_pct: _,
+            max_sorties: _,
+            launch_ticks: _,
+            member_cpu: _,
+            rally_steps: _,
+            rally_range: _,
+            stage_ticks: _,
+            boost_ticks: _,
+            judge_ticks: _,
+            judge_plays: _,
+            read_ticks: _,
         } = OFFENSE_MMO;
         let expected: [(&str, &[&str]); 30] = [
             (
@@ -3540,6 +3643,16 @@ mod tests {
                     "group_spread",
                     "fire_margin_pct",
                     "abort_loss_pct",
+                    "max_sorties",
+                    "launch_ticks",
+                    "member_cpu",
+                    "rally_steps",
+                    "rally_range",
+                    "stage_ticks",
+                    "boost_ticks",
+                    "judge_ticks",
+                    "judge_plays",
+                    "read_ticks",
                 ],
             ),
         ];

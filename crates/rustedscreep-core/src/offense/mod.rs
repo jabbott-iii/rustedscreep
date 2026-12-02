@@ -41,13 +41,14 @@
 //! [`Targets`] (P10.2, ADR-054) ranks the rooms of the atlas that other players hold, from what
 //! the scouts last saw, and never ranks a room of a player on the ally list ([`Allies`], kept in
 //! its own segment and edited from the console) or a room no attack could touch (an active safe
-//! mode, a novice or respawn area). A sortie launches at the best one (P10.6). The ally list
+//! mode, a novice or respawn area). A sortie launches at the best one that goes (P10.6). The ally list
 //! applies to offense only: the towers and defenders still fire at every hostile (the user's
 //! "Offense only for now").
 //!
 //! # What a reset does
 //!
-//! The budgets and the ranking are not persisted (the ally list is). A global reset (the game
+//! The budgets, the ranking and the sorties are not persisted (the ally list is; a sortie's
+//! members rebuild it by name). A global reset (the game
 //! discarding the bot's JS heap) loses the charges, so each home counts as having spent its whole share at the reset: it funds no sortie
 //! for one creep life after the tick it is first seen ([`Refusal::Opens`]). That fails closed: a
 //! push to `main`, which resets the global, cannot hand out a fresh allowance. The base load's
@@ -61,7 +62,7 @@
 //! the attackers next to the target and a member about to die out of reach. [`heal`] decides which
 //! member each healer heals: the one that carries the most loss first (ADR-055 amendment 1, the
 //! user's "Most damaged first"), else in advance of the tick's damage. Both are pure functions that
-//! P10.6's sortie state machine calls; nothing calls them in play yet.
+//! the sorties call (below).
 //!
 //! # Boosts
 //!
@@ -70,8 +71,9 @@
 //! rampart it must break in its life (amendment 1, the user's "Size the plan's attack"), with the
 //! boosts that spend the fewest minerals of those that hold (the user's "Least that holds"); then
 //! the check that every terminal together holds them ("Any terminal") and the home lab that boosts
-//! each compound. P10.6's boost phase pauses the home's reactions to load the labs ("Pause
-//! reactions"); until then only `rustedscreep.boosts()` shows a plan.
+//! each compound. A sortie's boost phase pauses the home's reactions to load the labs ("Pause
+//! reactions", `economy::Labs::set_boosts`); `rustedscreep.boosts()` shows the plan for the best
+//! target.
 //!
 //! # The combat simulation
 //!
@@ -81,7 +83,21 @@
 //! sortie that destroys nothing in its ticks, or whose loss (the energy of the members it loses)
 //! exceeds `offense.abort_loss_pct` of the value (the build cost) of what it destroys (the user's
 //! "Loss against value"). Before a launch the battle comes from the atlas's counts at their worst;
-//! P10.6 judges again from a read of the target room. `rustedscreep.boosts()` shows the verdict.
+//! a sortie judges again from a read of the target room. `rustedscreep.boosts()` shows the verdict.
+//!
+//! # The sorties
+//!
+//! [`sortie`] and [`sorties`] (P10.6, ADR-058) run a squad through stage, boost, approach, breach,
+//! clear and leave ([`sortie::next`]), each phase with its exit and explicit aborts. A sortie
+//! launches at the best target that plans, has its stock and is judged go, through the budget's
+//! grant; its members (an attacker `a…` and a healer `b…`, remote roles whose names carry the home
+//! and the target) spawn at [`PRIORITY_OFFENSE`], the home's labs boost them, they gather at a
+//! rally in the room before the target and go in together, then break what is in the way and
+//! strike the towers, the spawns, then the rest by build cost a hit (the user's "Towers, spawns,
+//! value"). Every abort, and the clear, leaves: the members walk home and a spawn recycles each
+//! (the user's "Leave and recycle"). A squad that fights in or next to its target room, or leaves
+//! it, is Critical work (the user's "Critical in the fight"). After a reset the members' names
+//! rebuild the sortie (the user's "Rebuild from names"). `rustedscreep.sorties()` shows them.
 
 pub mod allies;
 pub mod boosts;
@@ -97,6 +113,10 @@ pub mod heal;
 pub mod sim;
 #[cfg(test)]
 mod sim_tests;
+pub mod sortie;
+#[cfg(test)]
+mod sortie_tests;
+pub mod sorties;
 pub mod targets;
 #[cfg(test)]
 mod targets_tests;

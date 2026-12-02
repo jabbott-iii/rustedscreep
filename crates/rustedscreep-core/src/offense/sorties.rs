@@ -1,0 +1,2411 @@
+//! The sorties (ROADMAP P10.6, ADR-058): the state machine of [`super::sortie`] run over the
+//! snapshot. [`Sorties`] launches each sortie through the budgets (ADR-053), keeps its members by
+//! name, decides its phase every tick ([`super::sortie::next`]), and orders what the phase does:
+//! the members' spawn requests, the labs' boost loads and `boostCreep` calls, the other
+//! terminals' sends, the moves, heals and strikes, and the spawns' recycles.
+//!
+//! One tick, as rustedscreep-wasm drives it:
+//! 1. [`Sorties::begin`] after the snapshot: each sortie's members this tick (attackers and
+//!    healers whose names carry its home and target), the deaths since the last tick, and a
+//!    sortie rebuilt for members no sortie knows (a global reset, the user's "Rebuild from
+//!    names").
+//! 2. [`Sorties::plan`] (Critical, before the spawn plan): each sortie's facts and its next phase,
+//!    its members' spawn requests while the Standard tier runs, and the labs' boost loads
+//!    ([`Sorties::boosts`]) and the haulers' bank for their energy ([`Sorties::banks`]).
+//! 3. [`Sorties::work`] (Critical, one unit a sortie, inside the offense CPU share): the moves,
+//!    heals and strikes of a squad that fights or leaves its target room (the user's "Critical in
+//!    the fight"), and of every other phase only while the Standard tier runs; the
+//!    [`Sorties::boost_orders`], [`Sorties::recycle_orders`] and [`Sorties::fetch_orders`] for the
+//!    act step.
+//! 4. [`Sorties::launch`] and [`Sorties::judge`] (Optional, heavy, inside the offense CPU share):
+//!    a launch every `offense.launch_ticks`, and the verdicts: from the atlas before the fight,
+//!    from the room's read in it, `offense.judge_plays` defenses a tick.
+//! 5. [`Sorties::reads`]: the target rooms the next snapshot reads, and whether whole.
+//!
+//! Everything is heap only. A sortie's grant is lost with a reset; the budget's ledger counts the
+//! home's whole share spent after one (ADR-053), and a rebuilt sortie spawns nothing more.
+
+use rustedscreep_consts::{
+    Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, StructureType,
+};
+
+use super::allies::Allies;
+use super::boosts::{
+    LabLoad, Load, PlanInput, Shape, SquadPlan, Stock, StockCheck, assign_labs, breach_for,
+    check_stock, home_stock, plan, pooled,
+};
+use super::budget::{Grant, OffenseBudget, Refusal};
+use super::formation::{Hold, MAX_MEMBERS, Member, quad_regroup};
+use super::sim::{
+    AT_HAND, Battle, Fighter, Judging, MAX_TOWERS, PlanSquad, Verdict, intel_objectives,
+    intel_ticks, judge,
+};
+use super::sortie::{
+    Abort, Bar, Building, Facts, Foe, Next, Phase, RoomBattle, SquadMember, Strike, StrikeScratch,
+    approach_field, armed_towers, choose_strike, formed, member_cost, next, objectives,
+    squad_orders, tough_gone,
+};
+use super::targets::{Target, TargetKind, Targets};
+use crate::config::{MovementConfig, OffenseConfig, ScoutConfig};
+use crate::economy::{BoostLoad, LabRoom, Labs};
+use crate::expansion::{Atlas, Reserved, RoomIntel};
+use crate::intents::{CreepIntent, IntentBuffer};
+use crate::movement::{MoveTo, Movement, RouteOutcome, Tile};
+use crate::scheduler::{Commit, Fault, Tier};
+use crate::snapshot::{
+    BodyPartRead, Controller as IntelController, CreepHandle, ObjectHandle, ObjectKind, RoomStatus,
+    Snapshot, StructureHandle,
+};
+use crate::spawning::{BodySpec, EnergyBudget, Role, SpawnRequest, Spawner, room_distance};
+
+/// How hard a member's ordinary moves push past other creeps: above every economy creep's, so
+/// the squad's walk is not shoved aside.
+const MOVE_PRIORITY: u8 = 200;
+
+/// A formation's steps outrank every other move (`Movement::step`).
+const FORMATION_PRIORITY: u8 = u8::MAX;
+
+/// The most sorties kept, whatever the config says (`offense.max_sorties`' safe range).
+const MAX_SORTIES: usize = 4;
+
+/// One member this tick.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    handle: CreepHandle,
+    row: usize,
+    attacker: bool,
+    pos: Position,
+    spawning: bool,
+    fatigue: u32,
+    hits: Option<u32>,
+    ttl: Option<u32>,
+}
+
+/// What a sortie has done, for its last line and the console.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Record {
+    /// The energy its launch charged. Unit: energy.
+    pub charged: u64,
+    /// Members spawned, and lost before they could leave. Unit: creeps.
+    pub spawned: u32,
+    pub lost: u32,
+    /// Members recycled. Unit: creeps.
+    pub recycled: u32,
+    /// Structures it saw fall while it struck them, and their build cost. Unit: structures;
+    /// energy.
+    pub destroyed: u32,
+    pub value: u64,
+}
+
+/// One sortie (module docs).
+#[derive(Debug)]
+pub struct Sortie {
+    pub home: RoomName,
+    pub target: RoomName,
+    pub shape: Shape,
+    /// The launch's plan; `None` for a sortie rebuilt after a reset.
+    pub plan: Option<SquadPlan>,
+    pub phase: Phase,
+    /// The tick the phase began, and the launch's (or the rebuild's). Unit: game tick.
+    pub since: u32,
+    pub launched: u32,
+    grant: Option<Grant>,
+    /// Where the members gather, and the first tiles inside the target room.
+    pub rally: Option<Position>,
+    pub landing: Option<Position>,
+    /// The members the sortie sends (the plan's, or those alive at a rebuild). Unit: creeps.
+    pub wanted: u32,
+    /// Every member seen, and whether it was charged to the grant.
+    known: Vec<CreepHandle>,
+    /// The members seen this tick, and whether one died since the last tick.
+    seen: Vec<Seen>,
+    died: bool,
+    /// The members went past the rally together.
+    going_in: bool,
+    /// A rebuilt sortie holds until the atlas's verdict on its members.
+    pending: bool,
+    /// What it strikes, kept while it stands and no whole read came, and its tile.
+    pub strike: Option<(ObjectHandle, Strike)>,
+    strike_at: Option<Tile>,
+    /// The tiles of barriers it broke, open though the room's grid blocks them until a rescan.
+    opened: Vec<Tile>,
+    /// The last whole read found objectives but no way to any of those it tried.
+    no_way: bool,
+    /// Members recycled (their disappearance is no loss).
+    recycled: Vec<CreepHandle>,
+    /// The last verdict, the tick it came, the verdict being played, and what starts the next.
+    pub verdict: Option<Verdict>,
+    pub judged_at: Option<u32>,
+    judging: Option<Judging>,
+    battle: RoomBattle,
+    judge_now: bool,
+    last_towers: Option<usize>,
+    /// The boost's lab loads (home lab and load), fixed on entering the boost phase.
+    loads: Vec<(StructureHandle, Load)>,
+    /// The fetches sent this boost phase: from, compound.
+    fetched: Vec<(RoomName, ResourceType)>,
+    /// The shortage the last stock check found.
+    short: Option<(ResourceType, u32)>,
+    pub abort: Option<Abort>,
+    pub record: Record,
+}
+
+impl Sortie {
+    /// Members alive now. Unit: creeps.
+    pub fn known_count(&self) -> u32 {
+        u32::try_from(self.known.len()).unwrap_or(u32::MAX)
+    }
+
+    fn members_alive(&self) -> u32 {
+        u32::try_from(self.seen.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the squad fights or leaves its target room this tick (the user's "Critical in the
+    /// fight"): a fight phase, or a member in the target room or a room next to it while it
+    /// approaches or leaves.
+    pub fn fighting(&self) -> bool {
+        self.phase.fights()
+            || (matches!(self.phase, Phase::Approach | Phase::Leave)
+                && self
+                    .seen
+                    .iter()
+                    .any(|m| room_distance(m.pos.room_name(), self.target) <= 1))
+    }
+}
+
+/// What the sorties did, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortieEvent {
+    Launched {
+        home: RoomName,
+        target: RoomName,
+        shape: Shape,
+        energy: u64,
+        boosts: u32,
+        ticks: u32,
+    },
+    /// A sortie for members no sortie knew (after a reset).
+    Rebuilt {
+        home: RoomName,
+        target: RoomName,
+        members: u32,
+        phase: Phase,
+    },
+    Phase {
+        home: RoomName,
+        target: RoomName,
+        from: Phase,
+        to: Phase,
+    },
+    Aborted {
+        home: RoomName,
+        target: RoomName,
+        phase: Phase,
+        why: Abort,
+    },
+    /// A verdict in the room or from the atlas.
+    Judged {
+        home: RoomName,
+        target: RoomName,
+        verdict: Verdict,
+    },
+    Done {
+        home: RoomName,
+        target: RoomName,
+        record: Record,
+    },
+}
+
+/// One `boostCreep` for the act step: the lab and the member (V531, V532).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoostOrder {
+    pub lab: StructureHandle,
+    pub lab_row: u32,
+    pub creep: CreepHandle,
+    pub creep_row: u32,
+}
+
+/// One `recycleCreep` for the act step: the spawn and the member (V538, V539).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecycleOrder {
+    pub spawn: StructureHandle,
+    pub spawn_row: u32,
+    pub creep: CreepHandle,
+    pub creep_row: u32,
+    /// The energy it returns (V541). Unit: energy.
+    pub energy: u64,
+}
+
+/// One terminal `send` for the act step: another room's terminal sends a boost's compound to the
+/// home (ADR-056's "Any terminal").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FetchOrder {
+    pub terminal: StructureHandle,
+    pub terminal_row: u32,
+    pub from: RoomName,
+    pub to: RoomName,
+    pub compound: ResourceType,
+    pub amount: u32,
+}
+
+/// Why the last launch attempt launched nothing, for the console.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoLaunch {
+    Off,
+    Full,
+    NoTarget,
+    /// Every target was tried: the last one's reason.
+    Plan(RoomName, super::boosts::NoPlan),
+    Stock(RoomName, ResourceType, u32),
+    Verdict(RoomName, Verdict),
+    Budget(RoomName, Refusal),
+    NoWay(RoomName),
+}
+
+/// The sorties of one global (module docs).
+#[derive(Default)]
+pub struct Sorties {
+    time: u32,
+    list: Vec<Sortie>,
+    events: Vec<SortieEvent>,
+    boosts: Vec<(RoomName, BoostLoad)>,
+    banks: Vec<(RoomName, StructureHandle, Position, u32)>,
+    boost_orders: Vec<BoostOrder>,
+    recycle_orders: Vec<RecycleOrder>,
+    fetch_orders: Vec<FetchOrder>,
+    reads: Vec<(RoomName, bool)>,
+    next_launch: u32,
+    pub last_refusal: Option<NoLaunch>,
+    /// Scratch.
+    buildings: Vec<Building>,
+    order: Vec<usize>,
+    foes: Vec<Foe>,
+    foe_tiles: Vec<(Tile, crate::defense::Power)>,
+    towers: Vec<(Tile, u32)>,
+    strike_scratch: StrikeScratch,
+    path: Vec<Position>,
+    avoid: Vec<RoomName>,
+    grid: crate::movement::CostGrid,
+    /// What the scratch's approach field was built for: room, grid version, target, quad, opened.
+    field_key: Option<(RoomName, u32, Tile, bool, usize)>,
+    objectives_buf: Vec<super::sim::Objective>,
+    fetch_buf: Vec<super::boosts::Fetch>,
+    assigned: Vec<LabLoad>,
+    whole_read_at: Vec<(RoomName, u32)>,
+}
+
+/// A creep's body from the snapshot, empty when unread.
+fn body_of(snap: &Snapshot, row: usize) -> &[BodyPartRead] {
+    snap.creeps.body(row).map_or(&[], |b| b.parts())
+}
+
+/// The position of tile `t` in `room`.
+fn tile_pos(t: Tile, room: RoomName) -> Option<Position> {
+    Some(Position::new(
+        RoomCoordinate::new(t.x()).ok()?,
+        RoomCoordinate::new(t.y()).ok()?,
+        room,
+    ))
+}
+
+/// The center of `room`, for routes into it.
+fn center(room: RoomName) -> Option<Position> {
+    tile_pos(Tile::new(ROOM_SIZE / 2, ROOM_SIZE / 2)?, room)
+}
+
+/// Why the atlas says `e` can no longer be attacked (module docs of [`super::sortie`]). With no
+/// entry (the atlas not loaded yet after a reset, or the room dropped from it) nothing is known,
+/// so nothing bars the sortie: a reset must not end every sortie out (the hot-path review).
+fn atlas_bar(e: Option<&RoomIntel>, atlas: &Atlas, allies: &Allies, now: u32) -> Option<Bar> {
+    let e = e?;
+    let held = matches!(e.controller, IntelController::Foreign { .. })
+        || matches!(e.reserved, Reserved::Other { until } if until > now);
+    let Some(name) = e.user.and_then(|u| atlas.user_name(u)).filter(|_| held) else {
+        return Some(Bar::Lost);
+    };
+    if allies.spares(name) {
+        Some(Bar::Ally)
+    } else if e.status != RoomStatus::Normal {
+        Some(Bar::Closed)
+    } else if now < e.safe_until {
+        Some(Bar::SafeMode)
+    } else {
+        None
+    }
+}
+
+/// The squad of `seen` as the simulation's fighters on a 2×2 block in `room`, with each one's cost
+/// (ADR-057's `PlanSquad`, for members as they are).
+fn squad_fighters<'a>(
+    snap: &'a Snapshot,
+    seen: &[Seen],
+    room: RoomName,
+    out: &mut [Fighter<'a>; MAX_MEMBERS],
+) -> usize {
+    let mut n = 0usize;
+    for (slot, m) in out.iter_mut().zip(seen.iter().filter(|m| !m.spawning)) {
+        let parts = body_of(snap, m.row);
+        let (x, y) = [(24, 24), (25, 24), (24, 25), (25, 25)]
+            .get(n)
+            .copied()
+            .unwrap_or((24, 24));
+        let pos = Tile::new(x, y)
+            .and_then(|t| tile_pos(t, room))
+            .unwrap_or(m.pos);
+        let hits_max = u32::try_from(parts.len())
+            .unwrap_or(u32::MAX)
+            .saturating_mul(rustedscreep_consts::extra::BODYPART_HITS);
+        *slot = Fighter {
+            member: Member {
+                pos,
+                hits: m.hits.unwrap_or(hits_max).min(hits_max),
+                fatigue: 0,
+                parts,
+            },
+            strikes: m.attacker,
+            cost: member_cost(parts),
+        };
+        n += 1;
+    }
+    n
+}
+
+impl Sorties {
+    /// Starts the tick (module docs, step 1).
+    pub fn begin(&mut self, snap: &Snapshot, cfg: &OffenseConfig) {
+        self.time = snap.tick.time;
+        let now = self.time;
+        self.events.clear();
+        self.boost_orders.clear();
+        self.recycle_orders.clear();
+        self.fetch_orders.clear();
+        for s in &mut self.list {
+            s.seen.clear();
+            s.died = false;
+        }
+        let creeps = &snap.creeps;
+        for (row, identity) in creeps.identities().iter().enumerate() {
+            let Some(id) = identity.filter(|id| matches!(id.role, Role::Attacker | Role::Healer))
+            else {
+                continue;
+            };
+            let Some(target) = id.remote else { continue };
+            if !creeps.my().get(row).copied().unwrap_or(false) {
+                continue;
+            }
+            let (Some(&handle), Some(&pos)) =
+                (creeps.handles().get(row), creeps.positions().get(row))
+            else {
+                continue;
+            };
+            let read = u32::try_from(row)
+                .ok()
+                .is_some_and(|r| creeps.own_hits_rows().binary_search(&r).is_ok());
+            let seen = Seen {
+                handle,
+                row,
+                attacker: id.role == Role::Attacker,
+                pos,
+                spawning: creeps.spawning().get(row).copied().unwrap_or(true),
+                fatigue: creeps.fatigue().get(row).copied().unwrap_or(0),
+                hits: read.then(|| creeps.hits().get(row).copied().unwrap_or(0)),
+                ttl: creeps.ticks_to_live(row, now),
+            };
+            let index = match self
+                .list
+                .iter()
+                .position(|s| s.home == id.home && s.target == target)
+            {
+                Some(i) => i,
+                None if self.list.len() < MAX_SORTIES => {
+                    // A rebuilt sortie (ADR-058, option c): it holds until judged.
+                    self.list.push(Sortie {
+                        home: id.home,
+                        target,
+                        shape: Shape::Duo,
+                        plan: None,
+                        phase: Phase::Approach,
+                        since: now,
+                        launched: now,
+                        grant: None,
+                        rally: None,
+                        landing: None,
+                        wanted: 0,
+                        known: Vec::new(),
+                        seen: Vec::new(),
+                        died: false,
+                        going_in: false,
+                        pending: true,
+                        strike: None,
+                        strike_at: None,
+                        opened: Vec::new(),
+                        no_way: false,
+                        recycled: Vec::new(),
+                        verdict: None,
+                        judged_at: None,
+                        judging: None,
+                        battle: RoomBattle::default(),
+                        judge_now: true,
+                        last_towers: None,
+                        loads: Vec::new(),
+                        fetched: Vec::new(),
+                        short: None,
+                        abort: None,
+                        record: Record::default(),
+                    });
+                    self.list.len() - 1
+                }
+                None => continue,
+            };
+            if let Some(s) = self.list.get_mut(index) {
+                s.seen.push(seen);
+            }
+        }
+        for s in &mut self.list {
+            s.seen.sort_by_key(|m| (!m.attacker, m.handle.slot()));
+            if s.plan.is_none() && s.known.is_empty() {
+                // Rebuilt this tick: the members as they are.
+                s.wanted = s.members_alive();
+                let attackers = s.seen.iter().filter(|m| m.attacker).count();
+                s.shape = if s.seen.len() > 2 || attackers > 1 {
+                    Shape::Quad
+                } else {
+                    Shape::Duo
+                };
+                if s.seen.iter().any(|m| m.pos.room_name() == s.target) {
+                    s.phase = Phase::Breach;
+                    s.pending = false;
+                }
+                self.events.push(SortieEvent::Rebuilt {
+                    home: s.home,
+                    target: s.target,
+                    members: s.wanted,
+                    phase: s.phase,
+                });
+            }
+            let seen = &s.seen;
+            let recycled = &s.recycled;
+            let gone = s
+                .known
+                .iter()
+                .filter(|h| !seen.iter().any(|m| m.handle == **h) && !recycled.contains(h))
+                .count();
+            if gone > 0 {
+                s.died = true;
+                // A death in any phase is a loss; a recycled member is not (the audit's L7).
+                s.record.lost = s
+                    .record
+                    .lost
+                    .saturating_add(u32::try_from(gone).unwrap_or(u32::MAX));
+                s.judge_now = true;
+            }
+            s.known.retain(|h| seen.iter().any(|m| m.handle == *h));
+            for m in seen {
+                if !s.known.contains(&m.handle) {
+                    s.known.push(m.handle);
+                    s.record.spawned = s.record.spawned.saturating_add(1);
+                    if let (Some(grant), Some(p)) = (s.grant.as_mut(), s.plan.as_ref()) {
+                        let body = if m.attacker { &p.attacker } else { &p.healer };
+                        let _ = grant.spend(u64::from(body.cost()));
+                    }
+                }
+            }
+        }
+        let _ = cfg;
+    }
+
+    /// This tick's sorties.
+    pub fn list(&self) -> &[Sortie] {
+        &self.list
+    }
+
+    pub fn events(&self) -> &[SortieEvent] {
+        &self.events
+    }
+
+    /// One `work` unit a sortie.
+    pub fn units(&self) -> u32 {
+        u32::try_from(self.list.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The labs' boost loads this tick (`economy::Labs::set_boosts`).
+    pub fn boosts(&self) -> &[(RoomName, BoostLoad)] {
+        &self.boosts
+    }
+
+    /// The haulers' banks for the boosts' energy (`economy::Hauling::set_banks`).
+    pub fn banks(&self) -> &[(RoomName, StructureHandle, Position, u32)] {
+        &self.banks
+    }
+
+    pub fn boost_orders(&self) -> &[BoostOrder] {
+        &self.boost_orders
+    }
+
+    pub fn recycle_orders(&self) -> &[RecycleOrder] {
+        &self.recycle_orders
+    }
+
+    pub fn fetch_orders(&self) -> &[FetchOrder] {
+        &self.fetch_orders
+    }
+
+    /// Whether any member of a sortie is out (the snapshot reads members' hits and bodies).
+    pub fn any(&self) -> bool {
+        !self.list.is_empty()
+    }
+
+    /// The facts and the next phase of every sortie, its spawn requests while `standard` (the
+    /// Standard tier runs), and the boosts' loads and banks (module docs, step 2). Call before the
+    /// spawn plan.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan(
+        &mut self,
+        snap: &Snapshot,
+        budget: &mut OffenseBudget,
+        atlas: &Atlas,
+        allies: &Allies,
+        labs: &Labs,
+        spawner: &mut Spawner,
+        standard: bool,
+        cfg: &OffenseConfig,
+    ) {
+        let now = self.time;
+        self.boosts.clear();
+        self.banks.clear();
+        let mut i = 0;
+        while i < self.list.len() {
+            let Some(s) = self.list.get_mut(i) else { break };
+            let facts = facts_of(
+                s,
+                snap,
+                budget,
+                atlas,
+                allies,
+                labs,
+                &mut self.fetch_buf,
+                now,
+                cfg,
+            );
+            match next(s.phase, s.since, s.launched, now, &facts, cfg) {
+                Next::Stay => {}
+                Next::Go(to) => {
+                    self.events.push(SortieEvent::Phase {
+                        home: s.home,
+                        target: s.target,
+                        from: s.phase,
+                        to,
+                    });
+                    enter(s, to, now);
+                }
+                Next::Abort(why) => {
+                    self.events.push(SortieEvent::Aborted {
+                        home: s.home,
+                        target: s.target,
+                        phase: s.phase,
+                        why,
+                    });
+                    s.abort = Some(why);
+                    enter(s, Phase::Leave, now);
+                }
+                Next::Done => {
+                    let s = self.list.remove(i);
+                    self.events.push(SortieEvent::Done {
+                        home: s.home,
+                        target: s.target,
+                        record: s.record,
+                    });
+                    if let Some(grant) = s.grant {
+                        budget.settle(grant);
+                    }
+                    continue;
+                }
+            }
+            let Some(s) = self.list.get_mut(i) else { break };
+            if s.phase == Phase::Stage && standard {
+                request_members(s, spawner);
+            }
+            if s.phase == Phase::Boost {
+                self.assigned.clear();
+                boost_loads(s, labs, &mut self.assigned);
+                for &(lab, load) in &s.loads {
+                    self.boosts.push((
+                        s.home,
+                        BoostLoad {
+                            lab,
+                            compound: load.compound,
+                            units: load.units,
+                            energy: load.energy,
+                        },
+                    ));
+                }
+                if let Some(bank) = boost_bank(s, labs) {
+                    self.banks.push(bank);
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// Unit `unit`'s work this tick (module docs, step 3). `standard`: the Standard tier runs, so
+    /// a sortie that does not fight acts too. `trusted`: the ally list has loaded (or been edited);
+    /// until then no strike is ordered (combat.md: the list is checked before every attack), while
+    /// the heals and moves go on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn work(
+        &mut self,
+        unit: u32,
+        snap: &Snapshot,
+        movement: &mut Movement,
+        buffer: &mut IntentBuffer,
+        labs: &Labs,
+        standard: bool,
+        trusted: bool,
+        cfg: &OffenseConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<(), Fault> {
+        let i = usize::try_from(unit).map_err(|_| Fault::new("unit out of range", unit))?;
+        let Self {
+            list,
+            boost_orders,
+            recycle_orders,
+            fetch_orders,
+            buildings,
+            order,
+            foes,
+            foe_tiles,
+            towers,
+            strike_scratch,
+            grid,
+            field_key,
+            ..
+        } = self;
+        let s = list
+            .get_mut(i)
+            .ok_or(Fault::new("no sortie for the unit", unit))?;
+        let fight = s.fighting();
+        if !fight && !standard {
+            return Ok(());
+        }
+        let tier = if fight {
+            Tier::Critical
+        } else {
+            Tier::Standard
+        };
+        match s.phase {
+            Phase::Stage => {
+                for m in s.seen.iter().filter(|m| !m.spawning) {
+                    movement.give_way(snap, m.handle, None);
+                }
+            }
+            Phase::Boost => {
+                boost_work(
+                    s,
+                    snap,
+                    movement,
+                    labs,
+                    boost_orders,
+                    fetch_orders,
+                    tier,
+                    mcfg,
+                    commit,
+                );
+            }
+            Phase::Approach => {
+                approach_work(s, snap, movement, buffer, tier, cfg, mcfg, commit);
+            }
+            Phase::Breach | Phase::Clear => {
+                fight_work(
+                    s,
+                    snap,
+                    movement,
+                    buffer,
+                    buildings,
+                    order,
+                    foes,
+                    foe_tiles,
+                    towers,
+                    strike_scratch,
+                    grid,
+                    field_key,
+                    trusted,
+                    cfg,
+                    mcfg,
+                    commit,
+                )?;
+            }
+            Phase::Leave => {
+                leave_work(
+                    s,
+                    snap,
+                    movement,
+                    buffer,
+                    recycle_orders,
+                    tier,
+                    mcfg,
+                    commit,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A launch attempt, every `offense.launch_ticks` (module docs, step 4; ADR-058): down the
+    /// ranking, the first target with a plan within its home's balance, its stock, a verdict that
+    /// goes, the budget's yes and a way. A heavy unit (a route search).
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch(
+        &mut self,
+        snap: &Snapshot,
+        budget: &mut OffenseBudget,
+        targets: &Targets,
+        atlas: &Atlas,
+        labs: &Labs,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) {
+        let now = self.time;
+        if now < self.next_launch {
+            return;
+        }
+        self.next_launch = now.saturating_add(cfg.launch_ticks.max(1));
+        if !cfg.enabled {
+            self.last_refusal = Some(NoLaunch::Off);
+            return;
+        }
+        let max = usize::try_from(cfg.max_sorties)
+            .unwrap_or(0)
+            .min(MAX_SORTIES);
+        if self.list.len() >= max {
+            self.last_refusal = Some(NoLaunch::Full);
+            return;
+        }
+        commit.heavy();
+        let mut refusal = NoLaunch::NoTarget;
+        for t in targets.list() {
+            if self.list.iter().any(|s| s.target == t.room) {
+                continue;
+            }
+            match self.try_launch(
+                t, snap, budget, atlas, labs, movement, cfg, scout, mcfg, commit,
+            ) {
+                Ok(()) => {
+                    self.last_refusal = None;
+                    return;
+                }
+                // One route search an attempt (a PathFinder search each): the next target waits
+                // for the next attempt (the hot-path review).
+                Err(r @ NoLaunch::NoWay(_)) => {
+                    refusal = r;
+                    break;
+                }
+                Err(r) => refusal = r,
+            }
+        }
+        self.last_refusal = Some(refusal);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_launch(
+        &mut self,
+        t: &Target,
+        snap: &Snapshot,
+        budget: &mut OffenseBudget,
+        atlas: &Atlas,
+        labs: &Labs,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<(), NoLaunch> {
+        let now = self.time;
+        let rooms = labs.rooms();
+        let home_room = rooms.iter().find(|r| r.name == t.home);
+        let capacity = snap
+            .rooms
+            .row_of(t.home)
+            .and_then(|row| snap.rooms.energy().get(row))
+            .map_or(0, |e| e.capacity);
+        let at_home = home_room
+            .and_then(|r| r.seen.map(|s| home_stock(&s.stock, &r.labs)))
+            .unwrap_or([0; crate::snapshot::LAB_RESOURCES.len()]);
+        let others: Vec<(RoomName, Stock)> = rooms
+            .iter()
+            .filter(|r| r.name != t.home)
+            .filter_map(|r| {
+                r.seen
+                    .filter(|s| s.terminal.is_some())
+                    .map(|s| (r.name, s.stock))
+            })
+            .collect();
+        let pool = pooled(std::iter::once(&at_home).chain(others.iter().map(|(_, s)| s)));
+        let balance = budget.home(t.home).map_or(0, |h| h.balance(now));
+        let input = PlanInput {
+            towers: t.towers,
+            capacity,
+            labs: home_room.map_or(0, |r| u32::try_from(r.labs.len()).unwrap_or(u32::MAX)),
+            stock: &pool,
+            max_energy: balance,
+            breach: breach_for(t.kind, t.ramparts, cfg),
+            distance: t.distance,
+        };
+        let p = plan(&input, cfg).map_err(|why| NoLaunch::Plan(t.room, why))?;
+        if let StockCheck::Short { compound, missing } =
+            check_stock(&p, t.home, &at_home, &others, &mut self.fetch_buf)
+        {
+            return Err(NoLaunch::Stock(t.room, compound, missing));
+        }
+        let verdict = atlas_verdict(&p, t, atlas, cfg, &mut self.objectives_buf);
+        if !verdict.go() {
+            return Err(NoLaunch::Verdict(t.room, verdict));
+        }
+        let cpu = f64::from(p.shape.members()) * f64::from(cfg.member_cpu) / 100.0;
+        budget
+            .check(t.home, p.energy, cpu, cfg)
+            .map_err(|r| NoLaunch::Budget(t.room, r))?;
+        let (rally, landing) = self
+            .way(
+                snap, t.home, t.room, atlas, movement, cfg, scout, mcfg, commit,
+            )
+            .ok_or(NoLaunch::NoWay(t.room))?;
+        let grant = budget
+            .launch(t.home, p.energy, cpu, cfg)
+            .map_err(|r| NoLaunch::Budget(t.room, r))?;
+        self.events.push(SortieEvent::Launched {
+            home: t.home,
+            target: t.room,
+            shape: p.shape,
+            energy: p.energy,
+            boosts: p.compounds(),
+            ticks: p.ticks,
+        });
+        self.events.push(SortieEvent::Judged {
+            home: t.home,
+            target: t.room,
+            verdict,
+        });
+        self.list.push(Sortie {
+            home: t.home,
+            target: t.room,
+            shape: p.shape,
+            plan: Some(p),
+            phase: Phase::Stage,
+            since: now,
+            launched: now,
+            grant: Some(grant),
+            rally: Some(rally),
+            landing: Some(landing),
+            wanted: p.shape.members(),
+            known: Vec::new(),
+            seen: Vec::new(),
+            died: false,
+            going_in: false,
+            pending: false,
+            strike: None,
+            strike_at: None,
+            opened: Vec::new(),
+            no_way: false,
+            recycled: Vec::new(),
+            verdict: Some(verdict),
+            judged_at: Some(now),
+            judging: None,
+            battle: RoomBattle::default(),
+            judge_now: false,
+            last_towers: None,
+            loads: Vec::new(),
+            fetched: Vec::new(),
+            short: None,
+            abort: None,
+            record: Record {
+                charged: p.energy,
+                ..Record::default()
+            },
+        });
+        Ok(())
+    }
+
+    /// The rally and the landing (module docs): a route search from `from_room`'s first own spawn
+    /// (or its center) into `target`, never through another towered room; the rally
+    /// `offense.rally_steps` steps before the path's first tile in the target room (in the room
+    /// before it), the landing two tiles after it.
+    #[allow(clippy::too_many_arguments)]
+    fn way(
+        &mut self,
+        snap: &Snapshot,
+        from_room: RoomName,
+        target: RoomName,
+        atlas: &Atlas,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Option<(Position, Position)> {
+        let from = snap
+            .spawns
+            .rows()
+            .iter()
+            .filter_map(|&r| snap.structures.positions().get(r as usize).copied())
+            .find(|p| p.room_name() == from_room)
+            .or_else(|| center(from_room))?;
+        self.way_from(from, target, atlas, movement, cfg, scout, mcfg, commit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn way_from(
+        &mut self,
+        from: Position,
+        target: RoomName,
+        atlas: &Atlas,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Option<(Position, Position)> {
+        let start = from.room_name();
+        self.avoid.clear();
+        self.avoid.extend(
+            atlas
+                .entries()
+                .iter()
+                .filter(|e| e.towers > 0 && e.room != target && e.room != start)
+                .map(|e| e.room),
+        );
+        let to = atlas
+            .get(target)
+            .and_then(|e| e.controller_tile)
+            .and_then(|t| tile_pos(t, target))
+            .or_else(|| center(target))?;
+        let limits = (
+            scout.route_max_ops,
+            u8::try_from(scout.route_max_rooms).unwrap_or(u8::MAX),
+        );
+        let outcome = movement.search_route(
+            from,
+            to,
+            1,
+            limits,
+            &self.avoid,
+            mcfg,
+            commit,
+            &mut self.path,
+        );
+        if outcome != Some(RouteOutcome::Found) && outcome != Some(RouteOutcome::Incomplete) {
+            return None;
+        }
+        let first_in = self.path.iter().position(|p| p.room_name() == target)?;
+        let landing = self
+            .path
+            .get(first_in.saturating_add(2))
+            .filter(|p| p.room_name() == target)
+            .or_else(|| self.path.get(first_in))
+            .copied()?;
+        let back = usize::try_from(cfg.rally_steps).unwrap_or(1).max(1);
+        let before = first_in.checked_sub(1)?;
+        let prev_room = self.path.get(before)?.room_name();
+        let mut k = before.saturating_sub(back);
+        // The rally stays in the room before the target, and off its edge.
+        while k < before {
+            match self.path.get(k) {
+                Some(p) if p.room_name() == prev_room && !Tile::of(*p).is_edge() => break,
+                _ => k += 1,
+            }
+        }
+        let rally = self.path.get(k).copied().unwrap_or(from);
+        Some((rally, landing))
+    }
+
+    /// The verdicts (module docs, step 4): a rebuilt or approaching sortie's from the atlas, once
+    /// (again after a death); a fighting one's from the room's read, `offense.judge_plays` a
+    /// tick, started every `offense.judge_ticks` and on an event. A rebuilt sortie also searches
+    /// its way. Runs in the Optional tier; marks the unit heavy when it plays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn judge(
+        &mut self,
+        unit: u32,
+        snap: &Snapshot,
+        atlas: &Atlas,
+        targets: &Targets,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<(), Fault> {
+        let now = self.time;
+        let i = usize::try_from(unit).map_err(|_| Fault::new("unit out of range", unit))?;
+        let needs_way = self
+            .list
+            .get(i)
+            .is_some_and(|s| s.rally.is_none() && s.phase == Phase::Approach);
+        if needs_way {
+            let (from, target) = {
+                let s = self.list.get(i).ok_or(Fault::new("no sortie", unit))?;
+                (s.seen.first().map(|m| m.pos), s.target)
+            };
+            if let Some(from) = from {
+                let way = self.way_from(from, target, atlas, movement, cfg, scout, mcfg, commit);
+                if let Some(s) = self.list.get_mut(i) {
+                    match way {
+                        Some((rally, landing)) => {
+                            s.rally = Some(rally);
+                            s.landing = Some(landing);
+                        }
+                        None => s.abort = Some(Abort::NoWay),
+                    }
+                }
+            }
+        }
+        let Self {
+            list,
+            events,
+            buildings,
+            order,
+            foes,
+            objectives_buf,
+            ..
+        } = self;
+        let s = list.get_mut(i).ok_or(Fault::new("no sortie", unit))?;
+        match s.phase {
+            // Again every `offense.judge_ticks` while it approaches: the life drained at the rally
+            // shortens the fight (the audit's M3).
+            Phase::Approach
+                if s.judge_now
+                    || s.pending
+                    || s.judged_at
+                        .is_none_or(|at| now >= at.saturating_add(cfg.judge_ticks.max(1))) =>
+            {
+                commit.heavy();
+                s.judge_now = false;
+                let kind = targets
+                    .list()
+                    .iter()
+                    .find(|t| t.room == s.target)
+                    .map(|t| (t.kind, t.ramparts, t.towers, t.distance));
+                let e = atlas.get(s.target);
+                let (kind, ramparts, towers) = match (kind, e) {
+                    (Some((k, r, t, _)), _) => (k, r, t),
+                    (None, Some(e)) => (
+                        match e.controller {
+                            IntelController::Foreign { level } => TargetKind::Owned { level },
+                            _ => TargetKind::Reserved { until: 0 },
+                        },
+                        e.ramparts,
+                        e.towers,
+                    ),
+                    (None, None) => return Ok(()),
+                };
+                let sources = e.map_or(0, RoomIntel::source_count);
+                let here = s.seen.first().map_or(s.home, |m| m.pos.room_name());
+                let walk = room_distance(here, s.target).saturating_mul(u32::from(ROOM_SIZE));
+                let ticks = s
+                    .seen
+                    .iter()
+                    .filter_map(|m| m.ttl)
+                    .min()
+                    .unwrap_or(0)
+                    .saturating_sub(walk);
+                let mut fighters = [Fighter {
+                    member: Member {
+                        pos: Position::from_packed(0),
+                        hits: 0,
+                        fatigue: 0,
+                        parts: &[],
+                    },
+                    strikes: false,
+                    cost: 0,
+                }; MAX_MEMBERS];
+                let n = squad_fighters(snap, &s.seen, s.target, &mut fighters);
+                intel_objectives(kind, ramparts, sources, cfg, objectives_buf);
+                let tower_list = [AT_HAND; MAX_TOWERS];
+                let battle = Battle {
+                    squad: fighters.get(..n).unwrap_or(&[]),
+                    towers: tower_list.get(..usize::from(towers)).unwrap_or(&tower_list),
+                    foe_fire: 0,
+                    foe_repair: 0,
+                    objectives: objectives_buf,
+                    ticks,
+                };
+                let v = judge(&battle, cfg);
+                s.verdict = Some(v);
+                s.judged_at = Some(now);
+                s.pending = false;
+                events.push(SortieEvent::Judged {
+                    home: s.home,
+                    target: s.target,
+                    verdict: v,
+                });
+            }
+            Phase::Breach | Phase::Clear => {
+                let due = s
+                    .judged_at
+                    .is_none_or(|at| now >= at.saturating_add(cfg.judge_ticks.max(1)));
+                // A battle comes only from a whole read: a partial one holds the towers and the
+                // struck structure alone, and would undercount the payoff (the hot-path review).
+                let whole = snap
+                    .rooms
+                    .row_of(s.target)
+                    .and_then(|row| snap.rooms.sortie_reads().get(row))
+                    .is_some_and(|r| r.read && r.whole);
+                if s.judging.is_none() && (due || s.judge_now) && whole {
+                    // A fresh battle from this tick's read.
+                    room_buildings(snap, s.target, buildings);
+                    let from = s
+                        .seen
+                        .first()
+                        .map(|m| Tile::of(m.pos))
+                        .or_else(|| Tile::new(ROOM_SIZE / 2, ROOM_SIZE / 2))
+                        .ok_or(Fault::new("no room center", unit))?;
+                    objectives(buildings, from, order);
+                    room_foes(snap, s.target, foes);
+                    let strike = s
+                        .strike
+                        .and_then(|(h, _)| buildings.iter().position(|b| b.handle == h));
+                    let mut members: Vec<(SquadMember<'_>, u64)> = Vec::with_capacity(MAX_MEMBERS);
+                    for m in s.seen.iter().filter(|m| !m.spawning) {
+                        let parts = body_of(snap, m.row);
+                        let hits_max = u32::try_from(parts.len())
+                            .unwrap_or(u32::MAX)
+                            .saturating_mul(rustedscreep_consts::extra::BODYPART_HITS);
+                        members.push((
+                            SquadMember {
+                                member: Member {
+                                    pos: m.pos,
+                                    hits: m.hits.unwrap_or(hits_max),
+                                    fatigue: m.fatigue,
+                                    parts,
+                                },
+                                attacker: m.attacker,
+                            },
+                            member_cost(parts),
+                        ));
+                    }
+                    let ticks = s.seen.iter().filter_map(|m| m.ttl).min().unwrap_or(0);
+                    // A reserved room's containers carry their source's yield (the audit's M2).
+                    let reserved = snap
+                        .rooms
+                        .row_of(s.target)
+                        .and_then(|row| snap.rooms.controllers().get(row))
+                        .is_some_and(|c| !matches!(c, IntelController::Foreign { .. }));
+                    s.battle
+                        .fill(&members, buildings, strike, order, foes, ticks, reserved);
+                    let mut j = Judging::default();
+                    s.battle.with(|b| j.start(b, cfg));
+                    s.judging = Some(j);
+                    s.judge_now = false;
+                }
+                if let Some(j) = s.judging.as_mut() {
+                    commit.heavy();
+                    let done = s.battle.with(|b| j.step(b, cfg, cfg.judge_plays.max(1)));
+                    if let Some(v) = done {
+                        s.verdict = Some(v);
+                        s.judged_at = Some(now);
+                        s.judging = None;
+                        events.push(SortieEvent::Judged {
+                            home: s.home,
+                            target: s.target,
+                            verdict: v,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The target rooms the next snapshot reads (module docs, step 5): each a member of a sortie
+    /// stands in, with whether the read is whole (every `offense.read_ticks`, and on the tick
+    /// after the strike target fell or the read began).
+    pub fn reads(&mut self, cfg: &OffenseConfig) -> &[(RoomName, bool)] {
+        let next = self.time.saturating_add(1);
+        self.reads.clear();
+        for s in &self.list {
+            // Leave reads nothing (the hot-path review): nothing it decides needs the room.
+            if s.phase == Phase::Leave || !s.seen.iter().any(|m| m.pos.room_name() == s.target) {
+                continue;
+            }
+            let last = self
+                .whole_read_at
+                .iter()
+                .find(|(r, _)| *r == s.target)
+                .map(|&(_, t)| t);
+            // Forming in Approach: the controller and the towers only.
+            let whole = s.phase.fights()
+                && (s.strike.is_none()
+                    || last.is_none_or(|t| next >= t.saturating_add(cfg.read_ticks.max(1))));
+            self.reads.push((s.target, whole));
+        }
+        for &(room, whole) in &self.reads {
+            if whole {
+                match self.whole_read_at.iter_mut().find(|(r, _)| *r == room) {
+                    Some(entry) => entry.1 = next,
+                    None => self.whole_read_at.push((room, next)),
+                }
+            }
+        }
+        let list = &self.list;
+        self.whole_read_at
+            .retain(|(r, _)| list.iter().any(|s| s.target == *r));
+        &self.reads
+    }
+
+    /// The act step's result for boost order `index`: an OK call re-reads the member's body.
+    /// Returns the creep's row to forget its body, when it was OK.
+    pub fn boost_done(&self, index: usize, ok: bool) -> Option<usize> {
+        let o = self.boost_orders.get(index)?;
+        ok.then_some(o.creep_row as usize)
+    }
+
+    /// The act step's result for recycle order `index`.
+    pub fn recycled(&mut self, index: usize, ok: bool) {
+        if !ok {
+            return;
+        }
+        let Some(o) = self.recycle_orders.get(index).copied() else {
+            return;
+        };
+        if let Some(s) = self.list.iter_mut().find(|s| s.known.contains(&o.creep)) {
+            s.record.recycled = s.record.recycled.saturating_add(1);
+            s.recycled.push(o.creep);
+        }
+    }
+
+    /// The act step's result for fetch order `index`: an OK send is not sent again this phase.
+    pub fn fetched(&mut self, index: usize, ok: bool) {
+        if !ok {
+            return;
+        }
+        let Some(o) = self.fetch_orders.get(index).copied() else {
+            return;
+        };
+        if let Some(s) = self
+            .list
+            .iter_mut()
+            .find(|s| s.home == o.to && s.phase == Phase::Boost)
+        {
+            s.fetched.push((o.from, o.compound));
+        }
+    }
+}
+
+/// Enters phase `to` at `now`.
+fn enter(s: &mut Sortie, to: Phase, now: u32) {
+    s.phase = to;
+    s.since = now;
+    if to == Phase::Boost {
+        s.fetched.clear();
+        s.loads.clear();
+    }
+    if to == Phase::Approach {
+        s.judge_now = true;
+        s.going_in = false;
+    }
+    if to.fights() {
+        s.judge_now = true;
+    }
+}
+
+/// The atlas's verdict on plan `p` against target `t` (ADR-057).
+fn atlas_verdict(
+    p: &SquadPlan,
+    t: &Target,
+    atlas: &Atlas,
+    cfg: &OffenseConfig,
+    objectives_buf: &mut Vec<super::sim::Objective>,
+) -> Verdict {
+    let squad = PlanSquad::new(p);
+    let mut fighters = Vec::new();
+    squad.fighters(t.room, &mut fighters);
+    let sources = atlas.get(t.room).map_or(0, RoomIntel::source_count);
+    intel_objectives(t.kind, t.ramparts, sources, cfg, objectives_buf);
+    let towers = [AT_HAND; MAX_TOWERS];
+    let battle = Battle {
+        squad: &fighters,
+        towers: towers.get(..usize::from(t.towers)).unwrap_or(&towers),
+        foe_fire: 0,
+        foe_repair: 0,
+        objectives: objectives_buf,
+        ticks: intel_ticks(p, t.distance),
+    };
+    judge(&battle, cfg)
+}
+
+/// The room's structures from the snapshot's objects (another player's, walls, containers).
+fn room_buildings(snap: &Snapshot, room: RoomName, out: &mut Vec<Building>) {
+    out.clear();
+    let o = &snap.objects;
+    for (i, (&kind, &pos)) in o.kinds().iter().zip(o.positions()).enumerate() {
+        if pos.room_name() != room {
+            continue;
+        }
+        let Some(&handle) = o.handles().get(i) else {
+            continue;
+        };
+        let hits = o.hits().get(i).copied().unwrap_or(0);
+        let total = o.totals().get(i).copied().unwrap_or(0);
+        let amount = o.amounts().get(i).copied().unwrap_or(0);
+        let tile = Tile::of(pos);
+        match kind {
+            ObjectKind::Hostile(k) => out.push(Building {
+                handle,
+                kind: k,
+                tile,
+                hits,
+                hits_max: total.max(hits),
+                energy: amount,
+            }),
+            ObjectKind::Wall => out.push(Building {
+                handle,
+                kind: StructureType::Wall,
+                tile,
+                hits,
+                hits_max: total.max(hits),
+                energy: 0,
+            }),
+            ObjectKind::Container => out.push(Building::of_container(handle, tile, hits)),
+            _ => {}
+        }
+    }
+}
+
+/// The hostile creeps in `room` whose bodies the snapshot holds.
+fn room_foes(snap: &Snapshot, room: RoomName, out: &mut Vec<Foe>) {
+    out.clear();
+    let c = &snap.creeps;
+    for (row, (&pos, &mine)) in c.positions().iter().zip(c.my()).enumerate() {
+        if mine || pos.room_name() != room {
+            continue;
+        }
+        let Some(body) = c.body(row) else { continue };
+        let hits = c.hits().get(row).copied().unwrap_or(0);
+        out.push(Foe::of(Tile::of(pos), body.parts(), hits));
+    }
+}
+
+/// A sortie's facts this tick (module docs of [`super::sortie`]).
+#[allow(clippy::too_many_arguments)]
+fn facts_of(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    budget: &OffenseBudget,
+    atlas: &Atlas,
+    allies: &Allies,
+    labs: &Labs,
+    fetches: &mut Vec<super::boosts::Fetch>,
+    now: u32,
+    cfg: &OffenseConfig,
+) -> Facts {
+    let mut f = Facts {
+        alive: s.members_alive(),
+        out: u32::try_from(s.seen.iter().filter(|m| !m.spawning).count()).unwrap_or(0),
+        wanted: s.wanted,
+        died: s.died,
+        threat: budget.home(s.home).is_some_and(|h| h.threat()),
+        boosts: s.plan.is_some_and(|p| p.compounds() > 0),
+        ..Facts::default()
+    };
+    // The bar: the room's read while a member stands there, else the atlas.
+    let read = snap
+        .rooms
+        .row_of(s.target)
+        .and_then(|row| snap.rooms.sortie_reads().get(row))
+        .filter(|r| r.read);
+    f.bar = match read {
+        Some(r) => match r.holder.and_then(|u| snap.rooms.user_name(u)) {
+            None => Some(Bar::Lost),
+            Some(name) if allies.spares(name) => Some(Bar::Ally),
+            Some(_) if r.safe_mode => Some(Bar::SafeMode),
+            Some(_) => None,
+        },
+        None => atlas_bar(atlas.get(s.target), atlas, allies, now),
+    };
+    if s.phase == Phase::Boost {
+        if let Some(p) = s.plan {
+            let rooms = labs.rooms();
+            if let Some(home) = rooms.iter().find(|r| r.name == s.home)
+                && let Some(read) = home.seen
+            {
+                let at_home = home_stock(&read.stock, &home.labs);
+                let others: Vec<(RoomName, Stock)> = rooms
+                    .iter()
+                    .filter(|r| r.name != s.home)
+                    .filter_map(|r| {
+                        r.seen
+                            .filter(|x| x.terminal.is_some())
+                            .map(|x| (r.name, x.stock))
+                    })
+                    .collect();
+                s.short = match check_stock(&p, s.home, &at_home, &others, fetches) {
+                    StockCheck::Short { compound, missing } => Some((compound, missing)),
+                    _ => None,
+                };
+            }
+            f.short = s.short;
+            f.boosted = boosted(s, snap);
+        } else {
+            f.boosted = true;
+        }
+    }
+    if s.phase == Phase::Approach {
+        f.no_way = s.abort == Some(Abort::NoWay);
+        f.verdict = if s.pending {
+            None
+        } else {
+            s.verdict.and_then(|v| v.abort)
+        };
+        let here = s.seen.first().map_or(s.home, |m| m.pos.room_name());
+        let walk = room_distance(here, s.target).saturating_mul(u32::from(ROOM_SIZE));
+        let ttl = s.seen.iter().filter_map(|m| m.ttl).min();
+        f.life_short = ttl.is_some_and(|t| t <= walk);
+        f.formed = in_formation(s, snap);
+        // In the room before it formed, a member whose TOUGH is gone ends it (the audit's M3).
+        f.tough = s.seen.iter().filter(|m| !m.spawning).any(|m| {
+            m.pos.room_name() == s.target
+                && m.hits.is_some_and(|hits| {
+                    tough_gone(&Member {
+                        pos: m.pos,
+                        hits,
+                        fatigue: 0,
+                        parts: body_of(snap, m.row),
+                    })
+                })
+        });
+        if f.formed {
+            f.strike = Some(Strike::Objective);
+        }
+    }
+    if s.phase.fights() {
+        f.no_way = s.no_way;
+        f.verdict = s.verdict.and_then(|v| v.abort);
+        f.tough = s.seen.iter().filter(|m| !m.spawning).any(|m| {
+            let parts = body_of(snap, m.row);
+            m.hits.is_some_and(|hits| {
+                tough_gone(&Member {
+                    pos: m.pos,
+                    hits,
+                    fatigue: 0,
+                    parts,
+                })
+            })
+        });
+        // The strike is chosen in the work, after this: with none kept, the room is cleared only
+        // when a whole read this tick shows no objective left; otherwise the phase stays.
+        let kept = if s.phase == Phase::Breach {
+            Strike::Barrier
+        } else {
+            Strike::Objective
+        };
+        f.strike = match s.strike {
+            Some((_, k)) => Some(k),
+            None if read.is_some_and(|r| r.whole) && !has_objective(snap, s.target) => None,
+            None => Some(kept),
+        };
+    }
+    let _ = cfg;
+    f
+}
+
+/// Whether this tick's read of `room` shows an objective (module docs of [`super::sortie`]): one
+/// of another player's structures, or a container, that the squad strikes.
+fn has_objective(snap: &Snapshot, room: RoomName) -> bool {
+    let mut buildings = Vec::new();
+    room_buildings(snap, room, &mut buildings);
+    buildings.iter().any(Building::objective)
+}
+
+/// Whether every member stands formed in the target room.
+fn in_formation(s: &Sortie, snap: &Snapshot) -> bool {
+    if s.seen.is_empty()
+        || s.seen
+            .iter()
+            .any(|m| m.spawning || m.pos.room_name() != s.target)
+    {
+        return false;
+    }
+    let mut members = [Member {
+        pos: Position::from_packed(0),
+        hits: 0,
+        fatigue: 0,
+        parts: &[],
+    }; MAX_MEMBERS];
+    let mut n = 0;
+    for (slot, m) in members.iter_mut().zip(&s.seen) {
+        *slot = Member {
+            pos: m.pos,
+            hits: m.hits.unwrap_or(0),
+            fatigue: m.fatigue,
+            parts: body_of(snap, m.row),
+        };
+        n += 1;
+    }
+    let edge = s.seen.iter().any(|m| Tile::of(m.pos).is_edge());
+    !edge && formed(members.get(..n).unwrap_or(&[]))
+}
+
+/// Whether every member carries every planned boost on the parts it has of each load's type.
+fn boosted(s: &Sortie, snap: &Snapshot) -> bool {
+    let Some(p) = s.plan else { return true };
+    s.seen.iter().all(|m| {
+        if m.spawning {
+            return false;
+        }
+        let Some(body) = snap.creeps.body(m.row) else {
+            return false;
+        };
+        p.loads().all(|load| {
+            body.parts()
+                .iter()
+                .filter(|b| b.part == load.part)
+                .all(|b| b.boost == Some(load.compound))
+        })
+    })
+}
+
+/// The members a staging sortie still lacks, requested this tick (attackers first).
+fn request_members(s: &mut Sortie, spawner: &mut Spawner) {
+    let Some(p) = s.plan else { return };
+    let attackers = u32::try_from(s.seen.iter().filter(|m| m.attacker).count()).unwrap_or(0);
+    let healers = u32::try_from(s.seen.len())
+        .unwrap_or(0)
+        .saturating_sub(attackers);
+    let left = s.grant.as_ref().map_or(0, Grant::left);
+    let mut ask = |role: Role, body: crate::spawning::Body| {
+        if u64::from(body.cost()) > left {
+            return;
+        }
+        let _ = spawner.request(SpawnRequest {
+            home: s.home,
+            role,
+            remote: Some(s.target),
+            body: BodySpec::Exact(body),
+            budget: EnergyBudget::Capacity,
+            priority: super::PRIORITY_OFFENSE,
+        });
+    };
+    if attackers < p.shape.attackers() {
+        ask(Role::Attacker, p.attacker);
+    } else if healers < p.shape.healers() {
+        ask(Role::Healer, p.healer);
+    }
+}
+
+/// The boost phase's lab loads (ADR-056's `assign_labs`), fixed on the first tick they can be.
+fn boost_loads(s: &mut Sortie, labs: &Labs, scratch: &mut Vec<LabLoad>) {
+    let Some(p) = s.plan else { return };
+    let Some(home) = labs.rooms().iter().find(|r| r.name == s.home) else {
+        return;
+    };
+    let stands = |h: StructureHandle| home.labs.iter().any(|l| l.handle == h);
+    if !s.loads.is_empty() && s.loads.iter().all(|(h, _)| stands(*h)) {
+        return;
+    }
+    s.loads.clear();
+    if assign_labs(p.loads(), &home.labs, scratch) {
+        for l in scratch.iter() {
+            if let Some(lab) = home.labs.get(l.lab) {
+                s.loads.push((lab.handle, l.load));
+            }
+        }
+    }
+}
+
+/// The haulers' bank for the boosts' energy: the energy the boosting labs still take, beyond what
+/// the home's terminal holds (`economy::Hauling::set_banks`).
+fn boost_bank(s: &Sortie, labs: &Labs) -> Option<(RoomName, StructureHandle, Position, u32)> {
+    let home = labs.rooms().iter().find(|r| r.name == s.home)?;
+    let terminal = home.seen?.terminal?;
+    let need: u32 = s
+        .loads
+        .iter()
+        .map(|(h, load)| {
+            let have = home
+                .labs
+                .iter()
+                .find(|l| l.handle == *h)
+                .map_or(0, |l| l.energy);
+            load.energy.saturating_sub(have)
+        })
+        .sum();
+    let want = need.saturating_sub(terminal.energy).min(terminal.free);
+    (want > 0).then_some((s.home, terminal.handle, terminal.at, want))
+}
+
+/// The boost phase's work (module docs): the fetches from the other terminals, then each member's
+/// walk to the next lab it needs and that lab's `boostCreep` once it holds the member's share.
+#[allow(clippy::too_many_arguments)]
+fn boost_work(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    labs: &Labs,
+    orders: &mut Vec<BoostOrder>,
+    fetch_orders: &mut Vec<FetchOrder>,
+    tier: Tier,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) {
+    let rooms = labs.rooms();
+    // The fetches (ADR-056's "Any terminal"): each once a phase.
+    if let Some(p) = s.plan {
+        let home = rooms.iter().find(|r| r.name == s.home);
+        if let Some(home) = home
+            && let Some(read) = home.seen
+        {
+            let at_home = home_stock(&read.stock, &home.labs);
+            let others: Vec<(RoomName, Stock)> = rooms
+                .iter()
+                .filter(|r| r.name != s.home)
+                .filter_map(|r| {
+                    r.seen
+                        .filter(|x| x.terminal.is_some())
+                        .map(|x| (r.name, x.stock))
+                })
+                .collect();
+            let mut fetches = Vec::new();
+            if check_stock(&p, s.home, &at_home, &others, &mut fetches) == StockCheck::Fetch {
+                for f in fetches {
+                    if s.fetched.contains(&(f.from, f.compound)) {
+                        continue;
+                    }
+                    let Some(t) = rooms
+                        .iter()
+                        .find(|r| r.name == f.from)
+                        .and_then(|r| r.seen)
+                        .and_then(|x| x.terminal)
+                    else {
+                        continue;
+                    };
+                    let Some(row) = snap.structures.row_of(t.handle) else {
+                        continue;
+                    };
+                    commit.intents(1);
+                    fetch_orders.push(FetchOrder {
+                        terminal: t.handle,
+                        terminal_row: u32::try_from(row).unwrap_or(u32::MAX),
+                        from: f.from,
+                        to: s.home,
+                        compound: f.compound,
+                        amount: f.amount,
+                    });
+                }
+            }
+        }
+    }
+    let home: Option<&LabRoom> = rooms.iter().find(|r| r.name == s.home);
+    let mut used: Vec<StructureHandle> = Vec::new();
+    for m in s.seen.iter().filter(|m| !m.spawning) {
+        let Some(body) = snap.creeps.body(m.row) else {
+            movement.give_way(snap, m.handle, None);
+            continue;
+        };
+        // The first load this member still needs.
+        let need = s.loads.iter().find(|(_, load)| {
+            body.parts()
+                .iter()
+                .any(|b| b.part == load.part && b.boost.is_none())
+        });
+        let Some(&(lab, load)) = need else {
+            movement.give_way(snap, m.handle, None);
+            continue;
+        };
+        let Some(state) = home.and_then(|h| h.labs.iter().find(|l| l.handle == lab)) else {
+            continue;
+        };
+        let near = state.at.room_name() == m.pos.room_name()
+            && Tile::of(state.at).range(Tile::of(m.pos)) <= 1;
+        if !near {
+            let _ = movement.request(
+                snap,
+                m.handle,
+                MoveTo {
+                    target: state.at,
+                    range: 1,
+                    priority: MOVE_PRIORITY,
+                    tier,
+                },
+                mcfg,
+                commit,
+            );
+            continue;
+        }
+        let parts = u32::try_from(
+            body.parts()
+                .iter()
+                .filter(|b| b.part == load.part && b.boost.is_none())
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let ready = state.kind == Some(load.compound)
+            && state.amount >= parts.saturating_mul(rustedscreep_consts::LAB_BOOST_MINERAL)
+            && state.energy >= parts.saturating_mul(rustedscreep_consts::LAB_BOOST_ENERGY);
+        movement.give_way(snap, m.handle, Some((state.at, 1)));
+        if ready && !used.contains(&lab) {
+            used.push(lab);
+            commit.intents(1);
+            orders.push(BoostOrder {
+                lab,
+                lab_row: state.row,
+                creep: m.handle,
+                creep_row: u32::try_from(m.row).unwrap_or(u32::MAX),
+            });
+        }
+    }
+}
+
+/// The approach's work (module docs): to the rally, together through it once all stand there,
+/// then form inside the target room. Healers heal the squad on the way.
+#[allow(clippy::too_many_arguments)]
+fn approach_work(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    buffer: &mut IntentBuffer,
+    tier: Tier,
+    cfg: &OffenseConfig,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) {
+    if s.pending {
+        for m in s.seen.iter().filter(|m| !m.spawning) {
+            movement.give_way(snap, m.handle, None);
+        }
+        return;
+    }
+    walk_heals(s, snap, buffer, commit);
+    let (Some(rally), Some(landing)) = (s.rally, s.landing) else {
+        return;
+    };
+    let range = u8::try_from(cfg.rally_range).unwrap_or(u8::MAX);
+    let rallied = s.seen.iter().all(|m| {
+        !m.spawning
+            && (m.pos.room_name() == s.target
+                || (m.pos.room_name() == rally.room_name()
+                    && Tile::of(m.pos).range(Tile::of(rally)) <= range))
+    });
+    if rallied {
+        s.going_in = true;
+    }
+    let inside = s.seen.iter().all(|m| m.pos.room_name() == s.target);
+    if inside && s.seen.iter().all(|m| !Tile::of(m.pos).is_edge()) {
+        regroup(s, snap, movement, tier, mcfg, commit);
+        return;
+    }
+    for m in s.seen.iter().filter(|m| !m.spawning) {
+        let (goal, r) = if s.going_in {
+            (landing, 2)
+        } else {
+            (rally, range)
+        };
+        let _ = movement.request(
+            snap,
+            m.handle,
+            MoveTo {
+                target: goal,
+                range: r,
+                priority: MOVE_PRIORITY,
+                tier,
+            },
+            mcfg,
+            commit,
+        );
+    }
+}
+
+/// Members walk to a formation again (module docs): a quad's (or three's) members to the block
+/// `quad_regroup` finds, a duo's healer next to its attacker.
+fn regroup(
+    s: &Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    tier: Tier,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) {
+    let mut members = [Member {
+        pos: Position::from_packed(0),
+        hits: 0,
+        fatigue: 0,
+        parts: &[],
+    }; MAX_MEMBERS];
+    let mut n = 0;
+    for (slot, m) in members.iter_mut().zip(&s.seen) {
+        *slot = Member {
+            pos: m.pos,
+            hits: m.hits.unwrap_or(0),
+            fatigue: m.fatigue,
+            parts: body_of(snap, m.row),
+        };
+        n += 1;
+    }
+    let members = members.get(..n).unwrap_or(&[]);
+    if formed(members) {
+        for m in &s.seen {
+            movement.pin(snap, m.handle);
+        }
+        return;
+    }
+    if n >= 3 {
+        let room = s.target;
+        let taken = |t: Tile| {
+            snap.creeps
+                .positions()
+                .iter()
+                .zip(snap.creeps.my())
+                .any(|(p, &mine)| !mine && p.room_name() == room && Tile::of(*p) == t)
+        };
+        let tiles = movement
+            .room_grid(room, mcfg, commit)
+            .and_then(|(g, _)| quad_regroup(members, 0, g, taken));
+        let mut go = |m: &Seen, to: Position, range: u8, commit: &mut Commit| {
+            let _ = movement.request(
+                snap,
+                m.handle,
+                MoveTo {
+                    target: to,
+                    range,
+                    priority: MOVE_PRIORITY,
+                    tier,
+                },
+                mcfg,
+                commit,
+            );
+        };
+        match tiles {
+            Some(tiles) => {
+                for (m, t) in s.seen.iter().zip(tiles) {
+                    if let Some(to) = t.and_then(|t| tile_pos(t, room)) {
+                        go(m, to, 0, commit);
+                    }
+                }
+            }
+            None => {
+                // No block near the lead: all close on it.
+                if let Some(lead) = s.seen.first() {
+                    for m in s.seen.iter().skip(1) {
+                        go(m, lead.pos, 1, commit);
+                    }
+                }
+            }
+        }
+    } else if let (Some(a), Some(b)) = (s.seen.first(), s.seen.get(1)) {
+        movement.pin(snap, a.handle);
+        let _ = movement.request(
+            snap,
+            b.handle,
+            MoveTo {
+                target: a.pos,
+                range: 1,
+                priority: MOVE_PRIORITY,
+                tier,
+            },
+            mcfg,
+            commit,
+        );
+    }
+}
+
+/// While walking, each healer heals the member with the most loss in reach (`heal` next to it,
+/// `rangedHeal` within 3), itself first on a tie.
+fn walk_heals(s: &Sortie, snap: &Snapshot, buffer: &mut IntentBuffer, commit: &mut Commit) {
+    let hurt: Vec<(CreepHandle, Position, u32)> = s
+        .seen
+        .iter()
+        .filter(|m| !m.spawning)
+        .filter_map(|m| {
+            let max = u32::try_from(body_of(snap, m.row).len())
+                .unwrap_or(0)
+                .saturating_mul(rustedscreep_consts::extra::BODYPART_HITS);
+            let hits = m.hits?;
+            (hits < max).then_some((m.handle, m.pos, max - hits))
+        })
+        .collect();
+    if hurt.is_empty() {
+        return;
+    }
+    for h in s.seen.iter().filter(|m| !m.attacker && !m.spawning) {
+        let best = hurt
+            .iter()
+            .filter(|(_, p, _)| p.room_name() == h.pos.room_name())
+            .map(|&(c, p, loss)| (c, Tile::of(p).range(Tile::of(h.pos)), loss))
+            .filter(|&(_, r, _)| r <= 3)
+            .max_by_key(|&(c, r, loss)| (loss, c == h.handle, core::cmp::Reverse(r)));
+        if let Some((target, r, _)) = best {
+            let intent = if r <= 1 {
+                CreepIntent::Heal { target }
+            } else {
+                CreepIntent::RangedHeal { target }
+            };
+            let _ = buffer.push(snap, h.handle, intent, commit);
+        }
+    }
+}
+
+/// The fight's work (module docs of [`super::sortie`]): the strike target, the squad's orders,
+/// and their intents and moves. Records what fell. Whatever stops the strike (no member in the
+/// room yet, no grid, no strike before the next whole read), the healers still heal
+/// ([`walk_heals`]): a Critical fight never stops its heals (ADR-058).
+#[allow(clippy::too_many_arguments)]
+fn fight_work(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    buffer: &mut IntentBuffer,
+    buildings: &mut Vec<Building>,
+    order: &mut Vec<usize>,
+    foes: &mut Vec<Foe>,
+    foe_tiles: &mut Vec<(Tile, crate::defense::Power)>,
+    towers: &mut Vec<(Tile, u32)>,
+    scratch: &mut StrikeScratch,
+    grid: &mut crate::movement::CostGrid,
+    field_key: &mut Option<(RoomName, u32, Tile, bool, usize)>,
+    trusted: bool,
+    cfg: &OffenseConfig,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) -> Result<(), Fault> {
+    let room = s.target;
+    let read = snap
+        .rooms
+        .row_of(room)
+        .and_then(|row| snap.rooms.sortie_reads().get(row).copied())
+        .unwrap_or_default();
+    room_buildings(snap, room, buildings);
+    // A struck structure gone since the last tick fell (a partial read reads it by id).
+    if let Some((h, kind)) = s.strike
+        && read.read
+        && !buildings.iter().any(|b| b.handle == h)
+    {
+        match kind {
+            Strike::Objective => s.record.destroyed = s.record.destroyed.saturating_add(1),
+            // Its tile is open now, though the room's grid blocks it until the next rescan.
+            Strike::Barrier => {
+                if let Some(t) = s.strike_at
+                    && !s.opened.contains(&t)
+                {
+                    s.opened.push(t);
+                }
+                movement.invalidate(room);
+            }
+        }
+        s.strike = None;
+        s.strike_at = None;
+        s.judge_now = true;
+    }
+    let mut members = [SquadMember {
+        member: Member {
+            pos: Position::from_packed(0),
+            hits: 0,
+            fatigue: 0,
+            parts: &[],
+        },
+        attacker: false,
+    }; MAX_MEMBERS];
+    let mut n = 0;
+    for (slot, m) in members
+        .iter_mut()
+        .zip(s.seen.iter().filter(|m| !m.spawning))
+    {
+        let parts = body_of(snap, m.row);
+        let max = u32::try_from(parts.len())
+            .unwrap_or(0)
+            .saturating_mul(rustedscreep_consts::extra::BODYPART_HITS);
+        *slot = SquadMember {
+            member: Member {
+                pos: m.pos,
+                hits: m.hits.unwrap_or(max),
+                fatigue: m.fatigue,
+                parts,
+            },
+            attacker: m.attacker,
+        };
+        n += 1;
+    }
+    let members = members.get(..n).unwrap_or(&[]);
+    let in_room = n > 0
+        && members
+            .iter()
+            .all(|m| m.member.pos.room_name() == room && !Tile::of(m.member.pos).is_edge());
+    if !in_room || !read.read {
+        // Members outside (a rebuild with the squad split, or a crossing) walk in; those inside off
+        // the edge hold for them.
+        walk_heals(s, snap, buffer, commit);
+        for m in s.seen.iter().filter(|m| !m.spawning) {
+            let inside = m.pos.room_name() == room && !Tile::of(m.pos).is_edge();
+            match s.landing {
+                Some(l) if !inside => {
+                    let _ = movement.request(
+                        snap,
+                        m.handle,
+                        MoveTo {
+                            target: l,
+                            range: 2,
+                            priority: MOVE_PRIORITY,
+                            tier: Tier::Critical,
+                        },
+                        mcfg,
+                        commit,
+                    );
+                }
+                _ => movement.pin(snap, m.handle),
+            }
+        }
+        return Ok(());
+    }
+    // The way starts at a quad's anchor (its block's top-left tile, as `quad_anchor` gives it,
+    // also for three left), or at a duo's attacker (the audit's L3).
+    let plain_members: [Member<'_>; MAX_MEMBERS] = {
+        let mut out = [Member {
+            pos: Position::from_packed(0),
+            hits: 0,
+            fatigue: 0,
+            parts: &[],
+        }; MAX_MEMBERS];
+        for (o, m) in out.iter_mut().zip(members) {
+            *o = m.member;
+        }
+        out
+    };
+    let anchor = if n >= 3 {
+        super::formation::quad_anchor(plain_members.get(..n).unwrap_or(&[])).map(|(a, _)| a)
+    } else {
+        members
+            .iter()
+            .find(|m| m.attacker)
+            .or(members.first())
+            .map(|m| Tile::of(m.member.pos))
+    };
+    let Some(anchor) = anchor else {
+        // A quad not on one block: regroup before choosing.
+        walk_heals(s, snap, buffer, commit);
+        regroup(s, snap, movement, Tier::Critical, mcfg, commit);
+        return Ok(());
+    };
+    let attack: u32 = members
+        .iter()
+        .filter(|m| m.attacker)
+        .map(|m| m.member.power().melee_damage())
+        .sum();
+    let version = match movement.room_grid(room, mcfg, commit) {
+        Some((g, v)) => {
+            grid.copy_from(g);
+            v
+        }
+        None => {
+            walk_heals(s, snap, buffer, commit);
+            return Ok(());
+        }
+    };
+    // The barriers broken since the room's last scan are walkable again, unless one stands there
+    // again or another obstacle does.
+    if !s.opened.is_empty() {
+        let p = crate::movement::profile(mcfg);
+        let terrain = movement.room_terrain(room);
+        for &t in &s.opened {
+            let stands = buildings
+                .iter()
+                .any(|b| b.tile == t && (b.barrier() || b.kind.is_obstacle()));
+            let cost = terrain.map(|tg| match tg.kind(t) {
+                crate::movement::TerrainKind::Swamp => p.swamp,
+                crate::movement::TerrainKind::Plain => p.plain,
+                crate::movement::TerrainKind::Wall => crate::movement::BLOCKED,
+            });
+            if !stands && let Some(c) = cost {
+                grid.set_cost(t, c);
+            }
+        }
+    }
+    let grid: &crate::movement::CostGrid = grid;
+    let quad = n >= 3;
+    // The strike is chosen only on a whole read: a partial read holds the towers and the struck
+    // structure alone.
+    if read.whole {
+        let first = members.first().map_or(anchor, |m| Tile::of(m.member.pos));
+        objectives(buildings, first, order);
+        let plain = crate::movement::profile(mcfg).plain;
+        let chosen = choose_strike(
+            buildings,
+            order,
+            grid,
+            quad,
+            anchor,
+            attack.max(1),
+            plain,
+            scratch,
+        );
+        // Objectives stand but no way reaches any of those tried: the squad cannot strike (the
+        // audit's H2); it leaves on the next tick rather than wait under fire.
+        s.no_way = chosen.is_none() && !order.is_empty();
+        s.strike = chosen.and_then(|(i, k)| buildings.get(i).map(|b| (b.handle, k)));
+        s.strike_at = chosen.and_then(|(i, _)| buildings.get(i).map(|b| b.tile));
+        // `choose_strike` used the scratch's field.
+        *field_key = None;
+        commit.heavy();
+    }
+    let target = s
+        .strike
+        .and_then(|(h, _)| buildings.iter().find(|b| b.handle == h).copied());
+    let (Some((strike, _)), Some(target)) = (s.strike, target) else {
+        walk_heals(s, snap, buffer, commit);
+        for m in s.seen.iter().filter(|m| !m.spawning) {
+            movement.pin(snap, m.handle);
+        }
+        return Ok(());
+    };
+    room_foes(snap, room, foes);
+    foe_tiles.clear();
+    foe_tiles.extend(foes.iter().map(|f| (f.tile, f.power)));
+    armed_towers(buildings, towers);
+    if s.last_towers.is_some_and(|t| t != towers.len()) {
+        s.judge_now = true;
+    }
+    s.last_towers = Some(towers.len());
+    // The field toward the strike, kept while the grid, the target and the opened tiles stay.
+    let key = (room, version, target.tile, quad, s.opened.len());
+    if *field_key != Some(key) {
+        approach_field(grid, quad, target.tile, scratch);
+        *field_key = Some(key);
+    }
+    let taken = |t: Tile| {
+        snap.creeps
+            .positions()
+            .iter()
+            .zip(snap.creeps.my())
+            .zip(snap.creeps.handles())
+            .any(|((p, &mine), h)| {
+                p.room_name() == room
+                    && Tile::of(*p) == t
+                    && (!mine || !s.seen.iter().any(|m| m.handle == *h))
+            })
+    };
+    let orders = squad_orders(
+        members,
+        target.tile,
+        towers,
+        foe_tiles,
+        grid,
+        scratch,
+        taken,
+        cfg,
+    );
+    // No heal is ordered while nothing can hurt the squad and no member carries a loss: it would
+    // be a billed no-op.
+    let quiet = !buildings.iter().any(|b| b.kind == StructureType::Tower)
+        && foe_tiles.is_empty()
+        && members.iter().all(|m| m.member.hits >= m.member.hits_max());
+    // Heals and strikes.
+    for (k, m) in s.seen.iter().filter(|m| !m.spawning).enumerate() {
+        if !quiet
+            && let Some(Some(h)) = orders.heals.get(k)
+            && let Some(t) = s
+                .seen
+                .iter()
+                .filter(|x| !x.spawning)
+                .nth(usize::from(h.target))
+        {
+            let intent = if h.ranged {
+                CreepIntent::RangedHeal { target: t.handle }
+            } else {
+                CreepIntent::Heal { target: t.handle }
+            };
+            let _ = buffer.push(snap, m.handle, intent, commit);
+        }
+        if trusted && orders.strikes.get(k).copied().unwrap_or(false) {
+            let _ = buffer.push(
+                snap,
+                m.handle,
+                CreepIntent::Attack { target: strike },
+                commit,
+            );
+        }
+    }
+    // Moves.
+    if orders.hold == Some(Hold::Apart) {
+        regroup(s, snap, movement, Tier::Critical, mcfg, commit);
+        return Ok(());
+    }
+    for (k, m) in s.seen.iter().filter(|m| !m.spawning).enumerate() {
+        match orders.moves.get(k).copied().flatten() {
+            Some(d) => {
+                if let Some(to) = Tile::of(m.pos).step(d) {
+                    let _ = movement.step(
+                        snap,
+                        m.handle,
+                        to,
+                        FORMATION_PRIORITY,
+                        Tier::Critical,
+                        mcfg,
+                        commit,
+                    );
+                }
+            }
+            None => movement.pin(snap, m.handle),
+        }
+    }
+    Ok(())
+}
+
+/// The leave's work (module docs): every member walks to its home's nearest spawn and, next to
+/// it, is recycled (one a spawn a tick); healers heal on the way.
+#[allow(clippy::too_many_arguments)]
+fn leave_work(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    buffer: &mut IntentBuffer,
+    orders: &mut Vec<RecycleOrder>,
+    tier: Tier,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) {
+    walk_heals(s, snap, buffer, commit);
+    // A room holds at most 3 spawns (`CONTROLLER_STRUCTURES`), so no allocation.
+    let mut spawn_buf: [Option<(StructureHandle, u32, Position)>; 3] = [None; 3];
+    let found = snap
+        .spawns
+        .handles()
+        .iter()
+        .zip(snap.spawns.rows())
+        .filter_map(|(&h, &r)| {
+            let p = snap.structures.positions().get(r as usize).copied()?;
+            (p.room_name() == s.home).then_some((h, r, p))
+        });
+    for (slot, f) in spawn_buf.iter_mut().zip(found) {
+        *slot = Some(f);
+    }
+    let spawns = spawn_buf.iter().flatten().copied();
+    let Some((_, _, first)) = spawns.clone().next() else {
+        return;
+    };
+    for m in s.seen.iter().filter(|m| !m.spawning) {
+        let here = Tile::of(m.pos);
+        let next_to = spawns
+            .clone()
+            .filter(|(_, _, p)| p.room_name() == m.pos.room_name())
+            .find(|(_, _, p)| Tile::of(*p).range(here) <= 1);
+        if let Some((spawn, spawn_row, _)) = next_to
+            && !orders.iter().any(|o| o.spawn == spawn)
+        {
+            let parts = body_of(snap, m.row);
+            orders.push(RecycleOrder {
+                spawn,
+                spawn_row,
+                creep: m.handle,
+                creep_row: u32::try_from(m.row).unwrap_or(u32::MAX),
+                energy: super::sortie::recycle_energy(parts, m.ttl.unwrap_or(0)),
+            });
+            commit.intents(1);
+            movement.pin(snap, m.handle);
+            continue;
+        }
+        let goal = spawns
+            .clone()
+            .filter(|(_, _, p)| p.room_name() == m.pos.room_name())
+            .min_by_key(|(_, _, p)| Tile::of(*p).range(here))
+            .map_or(first, |(_, _, p)| p);
+        let _ = movement.request(
+            snap,
+            m.handle,
+            MoveTo {
+                target: goal,
+                range: 1,
+                priority: MOVE_PRIORITY,
+                tier,
+            },
+            mcfg,
+            commit,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::{ObjectKey, ObjectRow, ObjectStatic, SortieRead, TickContext};
+
+    fn room(name: &str) -> RoomName {
+        name.parse().expect("room")
+    }
+
+    fn at(r: RoomName, x: u8, y: u8) -> Position {
+        Position::new(
+            RoomCoordinate::new(x).expect("x"),
+            RoomCoordinate::new(y).expect("y"),
+            r,
+        )
+    }
+
+    /// A snapshot of the target room read whole, with `kinds` as its objects.
+    fn read_room(target: RoomName, kinds: &[ObjectKind]) -> Snapshot {
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::default());
+        let row = snap
+            .rooms
+            .push(target, crate::snapshot::Controller::Foreign { level: 3 });
+        snap.rooms.set_sortie(
+            row,
+            SortieRead {
+                read: true,
+                whole: true,
+                holder: None,
+                safe_mode: false,
+            },
+        );
+        for (i, &kind) in kinds.iter().enumerate() {
+            let x = 10 + u8::try_from(i).expect("small");
+            snap.objects
+                .push(
+                    ObjectKey(1 + i as u128),
+                    || {
+                        Ok(ObjectStatic {
+                            kind,
+                            pos: at(target, x, 10),
+                        })
+                    },
+                    ObjectRow {
+                        amount: 0,
+                        total: 1_000,
+                        hits: 1_000,
+                    },
+                )
+                .expect("pushed");
+        }
+        snap
+    }
+
+    /// A whole read shows an objective while another player's spawn or a container stands; walls,
+    /// ramparts and roads are no objective, so a room of only those is cleared.
+    #[test]
+    fn a_whole_read_shows_what_is_left() {
+        let target = room("E5N5");
+        let left = read_room(
+            target,
+            &[
+                ObjectKind::Wall,
+                ObjectKind::Hostile(StructureType::Rampart),
+                ObjectKind::Hostile(StructureType::Spawn),
+            ],
+        );
+        assert!(has_objective(&left, target));
+        let container = read_room(target, &[ObjectKind::Container]);
+        assert!(has_objective(&container, target));
+        let cleared = read_room(
+            target,
+            &[
+                ObjectKind::Wall,
+                ObjectKind::Hostile(StructureType::Rampart),
+            ],
+        );
+        assert!(!has_objective(&cleared, target));
+        assert!(
+            !has_objective(&left, room("E6N5")),
+            "another room's objects"
+        );
+    }
+}

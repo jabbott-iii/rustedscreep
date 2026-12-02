@@ -139,7 +139,7 @@ impl Member<'_> {
         effective_hits(self.parts, self.hits)
     }
 
-    fn tile(&self) -> Tile {
+    pub(crate) fn tile(&self) -> Tile {
         Tile::of(self.pos)
     }
 }

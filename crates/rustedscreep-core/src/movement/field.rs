@@ -46,6 +46,11 @@ impl Goal {
 pub enum Aim {
     Near(Goal),
     Exit(Goal),
+    /// For a quad's flow field on the grid of 2×2 blocks (P10.6, ADR-058; ADR-055's audit, L1):
+    /// the walkable anchors (a block's top-left tile) whose block has a tile next to this tile, so
+    /// a member there can strike it. Those are the anchors from 2 left of it to 1 right, and from 2
+    /// above to 1 below.
+    Block(Tile),
 }
 
 impl From<Goal> for Aim {
@@ -58,6 +63,8 @@ impl Aim {
     pub fn goal(self) -> Goal {
         match self {
             Self::Near(g) | Self::Exit(g) => g,
+            // The square around the target that holds every anchor of the goal.
+            Self::Block(t) => Goal { tile: t, range: 2 },
         }
     }
 
@@ -66,6 +73,13 @@ impl Aim {
     pub fn reaches(self, grid: &CostGrid, t: Tile) -> bool {
         match self {
             Self::Near(g) => g.contains(t) && grid.walkable(t),
+            Self::Block(target) => {
+                let near = |a: u8, b: u8| {
+                    let d = i16::from(a) - i16::from(b);
+                    (-2..=1).contains(&d)
+                };
+                near(t.x(), target.x()) && near(t.y(), target.y()) && grid.walkable(t)
+            }
             Self::Exit(g) => {
                 g.contains(t)
                     && grid.open_exit(t)

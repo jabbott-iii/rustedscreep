@@ -298,6 +298,20 @@ impl CostGrid {
         self.cost(t) != BLOCKED
     }
 
+    /// Makes this grid a copy of `other`, reusing its buffer.
+    pub fn copy_from(&mut self, other: &CostGrid) {
+        self.cost.copy_from_slice(&other.cost[..]);
+        self.exits = other.exits;
+        self.exit_cost = other.exit_cost;
+    }
+
+    /// Sets the cost of stepping onto `t` (or [`BLOCKED`]); open exits are left as they are. For a
+    /// grid built from another, such as a sortie's breach grid (P10.6, ADR-058), where a barrier
+    /// costs the ticks to break it.
+    pub fn set_cost(&mut self, t: Tile, cost: u8) {
+        self.set(t, cost);
+    }
+
     fn set(&mut self, t: Tile, cost: u8) {
         if let Some(cell) = self.cost.get_mut(t.index()) {
             *cell = cost;

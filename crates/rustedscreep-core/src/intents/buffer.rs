@@ -160,6 +160,12 @@ pub enum CreepIntent {
     RangedHeal {
         target: CreepHandle,
     },
+    /// `attack(structure)` on a structure of a sortie's target room (P10.6, ADR-058): another
+    /// player's structure ([`ObjectKind::Hostile`]), a wall or a container there. A rampart on the
+    /// target's tile takes the hit (V520). Range 1 (V546).
+    Attack {
+        target: ObjectHandle,
+    },
     /// `rangedAttack(creep)` on another player's creep (P7.5, ADR-036). The game accepts an own
     /// creep as its target and the processor damages it (V339, V340), so [`IntentBuffer::push`]
     /// refuses one ([`Rejected::WrongTarget`]).
@@ -258,6 +264,7 @@ impl CreepIntent {
             Self::Heal { .. } => CreepAction::Heal,
             Self::RangedHeal { .. } => CreepAction::RangedHeal,
             Self::RangedAttack { .. } => CreepAction::RangedAttack,
+            Self::Attack { .. } => CreepAction::Attack,
             Self::Move { .. } | Self::MoveToward { .. } => CreepAction::Move,
             Self::Repair { .. } | Self::RepairObject { .. } => CreepAction::Repair,
             Self::Say { .. } => CreepAction::Say,
@@ -299,6 +306,7 @@ impl CreepIntent {
             | Self::Pull { target }
             | Self::MoveToward { target } => Some(Target::Creep(target)),
             Self::WithdrawObject { target, .. }
+            | Self::Attack { target }
             | Self::Harvest { target }
             | Self::Build { target }
             | Self::Pickup { target }
@@ -320,6 +328,7 @@ impl CreepIntent {
             | Self::Harvest { .. }
             | Self::Pickup { .. }
             | Self::Heal { .. }
+            | Self::Attack { .. }
             | Self::Pull { .. }
             | Self::MoveToward { .. }
             | Self::ReserveController { .. }
@@ -826,6 +835,10 @@ const fn accepts_object(intent: &CreepIntent, kind: ObjectKind) -> bool {
         CreepIntent::ReserveController { .. }
         | CreepIntent::ClaimController { .. }
         | CreepIntent::SignController { .. } => matches!(kind, ObjectKind::Controller),
+        CreepIntent::Attack { .. } => matches!(
+            kind,
+            ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
+        ),
         _ => false,
     }
 }
@@ -1718,6 +1731,7 @@ mod tests {
             | CreepIntent::Build { target }
             | CreepIntent::Pickup { target }
             | CreepIntent::RepairObject { target }
+            | CreepIntent::Attack { target }
             | CreepIntent::ReserveController { target }
             | CreepIntent::ClaimController { target }
             | CreepIntent::SignController { target } => {
@@ -1742,6 +1756,11 @@ mod tests {
                     ),
                     CreepIntent::Harvest { .. } => kind == ObjectKind::Source,
                     CreepIntent::Build { .. } => matches!(kind, ObjectKind::Site(_)),
+                    // P10.6: another player's structure, a wall or a container.
+                    CreepIntent::Attack { .. } => matches!(
+                        kind,
+                        ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
+                    ),
                     _ => matches!(kind, ObjectKind::Energy | ObjectKind::OtherResource),
                 };
                 if !ok {
@@ -1839,7 +1858,8 @@ mod tests {
             let o = things[rng.next(things.len())];
             let amount = [None, Some(0), Some(7)][rng.next(3)];
             let d = [Direction::Top, Direction::Left, Direction::BottomRight][rng.next(3)];
-            match rng.next(19) {
+            match rng.next(20) {
+                19 => CreepIntent::Attack { target: o },
                 18 => CreepIntent::RangedAttack { target: c },
                 17 => CreepIntent::RepairObject { target: o },
                 12 => CreepIntent::Harvest { target: o },

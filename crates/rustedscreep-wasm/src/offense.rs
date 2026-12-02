@@ -23,19 +23,29 @@
 //!   terminal's stock and the home's labs, and the home's energy capacity; then the combat
 //!   simulation's verdict on it from the atlas's counts (P10.5, ADR-057). No JS call.
 //!
-//! No sortie launches yet: the sortie's state machine comes in P10.6, which judges a sortie
-//! before its launch and in the target room, and spends only through the budget.
+//! - The sorties (P10.6, ADR-058, `offense::sorties::Sorties`): their tick starts with the
+//!   budgets'; the Critical `sorties` job (one step, only with a sortie out) decides each
+//!   sortie's phase and its members' spawn requests before the labs' and the spawn plans, and
+//!   gives the labs their boost loads and the haulers their bank; the Critical `sortie work` job
+//!   (one unit a sortie, inside the offense CPU share) orders the moves, heals and strikes; the
+//!   Optional `launch` and `judge` jobs (inside the share) launch a sortie every
+//!   `offense.launch_ticks` and play the verdicts. In the act step, each lab's `boostCreep`, each
+//!   spawn's `recycleCreep` and each fetch's terminal `send` ([`OffenseGlue::issue_sorties`]).
+//!   `rustedscreep.sorties()` shows them.
 
 use std::fmt::Write as _;
 
 use rustedscreep_consts::{Part, RoomName};
-use rustedscreep_core::config::OffenseConfig;
-use rustedscreep_core::economy::{Labs, Upgrading};
+use rustedscreep_core::config::{MovementConfig, OffenseConfig, SchedulerConfig, ScoutConfig};
+use rustedscreep_core::economy::{BoostLoad, Labs, Upgrading};
 use rustedscreep_core::expansion::{RoomIntel, Scouting};
+use rustedscreep_core::intents::{ActLog, IntentBuffer, Outcome, error_name};
+use rustedscreep_core::movement::Movement;
 use rustedscreep_core::offense::boosts::{
     Stock, breach_for, check_stock, home_stock, plan, pooled,
 };
 use rustedscreep_core::offense::sim::MAX_TOWERS;
+use rustedscreep_core::offense::sorties::{NoLaunch, SortieEvent, Sorties};
 use rustedscreep_core::offense::targets::SHOWN;
 use rustedscreep_core::offense::{
     AT_HAND, Allies, AllyState, Battle, OffenseBudget, PlanInput, PlanSquad, StockCheck,
@@ -44,16 +54,76 @@ use rustedscreep_core::offense::{
 use rustedscreep_core::persist::frame::{DecodeError, Frame};
 use rustedscreep_core::persist::{LoadError, kind};
 use rustedscreep_core::scheduler::{Clock, Job, JobState, Step, TickCpu, TickRecord, Tier};
+use rustedscreep_core::scheduler::{Fault, FaultRecord, Scheduler};
 use rustedscreep_core::signing::RecordLoad;
+use rustedscreep_core::snapshot::{ObjectKey, StructureHandle};
 use rustedscreep_core::snapshot::{RoomStatus, Snapshot};
+use rustedscreep_core::spawning::Spawner;
+use screeps::{Position, ResourceType};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 use crate::route::{Status, read_status};
+use crate::snapshot::JsWorld;
 
 /// The target ranking: Optional (SPEC §3, "offense planning").
 const TARGETS_JOB: Job = Job {
     name: "targets",
     tier: Tier::Optional,
 };
+
+/// The sorties' phases and spawn requests: Critical, with the other spawn requests (ADR-058).
+const SORTIES_JOB: Job = Job {
+    name: "sorties",
+    tier: Tier::Critical,
+};
+
+/// The squads' moves, heals and strikes: Critical (the user's "Critical in the fight"); a sortie
+/// that does not fight acts only while the Standard tier runs.
+const SORTIE_WORK_JOB: Job = Job {
+    name: "sortie work",
+    tier: Tier::Critical,
+};
+
+/// A launch attempt: Optional (offense planning).
+const LAUNCH_JOB: Job = Job {
+    name: "launch",
+    tier: Tier::Optional,
+};
+
+/// The verdicts: Optional (offense planning), time-sliced.
+const JUDGE_JOB: Job = Job {
+    name: "judge",
+    tier: Tier::Optional,
+};
+
+/// The act step's sortie calls, for their faults.
+const SORTIE_CALLS: &str = "sortie calls";
+
+#[wasm_bindgen]
+extern "C" {
+    /// A lab, for `boostCreep(creep)` with no count (V290, V530, V532): bound with `catch`.
+    type BoostActor;
+
+    #[wasm_bindgen(method, catch, js_name = boostCreep)]
+    fn boost_creep(this: &BoostActor, creep: &JsValue) -> Result<f64, JsValue>;
+
+    /// A spawn, for `recycleCreep(creep)` (V538, V539): bound with `catch`.
+    type RecycleActor;
+
+    #[wasm_bindgen(method, catch, js_name = recycleCreep)]
+    fn recycle_creep(this: &RecycleActor, creep: &JsValue) -> Result<f64, JsValue>;
+
+    /// A terminal, for a fetch's `send(resourceType, amount, destination)` (V435).
+    type FetchActor;
+
+    #[wasm_bindgen(method, catch, js_name = send)]
+    fn send(
+        this: &FetchActor,
+        resource: ResourceType,
+        amount: u32,
+        destination: &js_sys::JsString,
+    ) -> Result<f64, JsValue>;
+}
 
 /// The offense state of this global.
 #[derive(Default)]
@@ -67,6 +137,12 @@ pub struct OffenseGlue {
     statuses_at: Option<u32>,
     /// `Game.map.getRoomStatus` calls for the homes since the global started.
     status_reads: u32,
+    /// The sorties (P10.6, ADR-058) and their jobs' states.
+    sorties: Sorties,
+    sorties_job: JobState,
+    work_job: JobState,
+    launch_job: JobState,
+    judge_job: JobState,
 }
 
 /// A room's status for the checks; one that could not be read, or is unknown, counts as closed.
@@ -102,6 +178,414 @@ impl OffenseGlue {
         self.core.begin(snapshot, last, cfg);
         self.core.set_threats(threats);
         self.targets.begin();
+        self.sorties.begin(snapshot, cfg);
+    }
+
+    /// The Critical `sorties` job (module docs; only with a sortie out): each sortie's phase, its
+    /// members' spawn requests while the Standard tier runs, the labs' boost loads and the
+    /// haulers' bank. Call after the threat assessment and before the labs' and spawn plans.
+    pub fn plan_sorties<C: Clock>(
+        &mut self,
+        tick: &mut TickCpu<'_, C>,
+        snapshot: &Snapshot,
+        scout: &Scouting,
+        labs: &Labs,
+        spawner: &mut Spawner,
+        cfg: &OffenseConfig,
+    ) {
+        if !self.sorties.any() {
+            return;
+        }
+        let standard = tick.allows(Tier::Standard);
+        let Self {
+            core,
+            allies,
+            sorties,
+            sorties_job,
+            ..
+        } = self;
+        tick.run_steps(&SORTIES_JOB, sorties_job, |_, _commit| {
+            sorties.plan(
+                snapshot,
+                core,
+                scout.atlas(),
+                allies,
+                labs,
+                spawner,
+                standard,
+                cfg,
+            );
+            Ok(Step::Done)
+        });
+    }
+
+    /// This tick's boost loads for the labs (`Labs::set_boosts`).
+    pub fn sortie_boosts(&self) -> &[(RoomName, BoostLoad)] {
+        self.sorties.boosts()
+    }
+
+    /// This tick's banks for the haulers: the boosts' energy (`Hauling::set_banks`).
+    pub fn sortie_banks(&self) -> &[(RoomName, StructureHandle, Position, u32)] {
+        self.sorties.banks()
+    }
+
+    /// The Critical `sortie work` job (module docs): one unit a sortie, inside the offense CPU
+    /// share (ADR-053: a squad is one unit, so it moves whole).
+    #[allow(clippy::too_many_arguments)]
+    pub fn work_sorties<C: Clock>(
+        &mut self,
+        tick: &mut TickCpu<'_, C>,
+        snapshot: &Snapshot,
+        movement: &mut Movement,
+        buffer: &mut IntentBuffer,
+        labs: &Labs,
+        cfg: &OffenseConfig,
+        mcfg: &MovementConfig,
+    ) {
+        let units = self.sorties.units();
+        if units == 0 {
+            return;
+        }
+        let standard = tick.allows(Tier::Standard);
+        let trusted = self.allies.trusted();
+        let Self {
+            core,
+            sorties,
+            work_job,
+            ..
+        } = self;
+        tick.run_units_in(
+            &SORTIE_WORK_JOB,
+            work_job,
+            units,
+            core.share_mut(),
+            |unit, commit| {
+                sorties.work(
+                    unit, snapshot, movement, buffer, labs, standard, trusted, cfg, mcfg, commit,
+                )
+            },
+        );
+    }
+
+    /// The Optional `launch` and `judge` jobs (module docs), inside the offense CPU share. The
+    /// share is taken out of the budget for the jobs, since a launch charges the budget.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sortie_optional<C: Clock>(
+        &mut self,
+        tick: &mut TickCpu<'_, C>,
+        snapshot: &Snapshot,
+        scout: &Scouting,
+        labs: &Labs,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scfg: &ScoutConfig,
+        mcfg: &MovementConfig,
+    ) {
+        if !tick.allows(Tier::Optional) || !scout.is_loaded() {
+            return;
+        }
+        let mut share = std::mem::take(self.core.share_mut());
+        let Self {
+            core,
+            targets,
+            sorties,
+            launch_job,
+            judge_job,
+            ..
+        } = self;
+        if cfg.enabled {
+            tick.run_steps_in(&LAUNCH_JOB, launch_job, &mut share, |_, commit| {
+                sorties.launch(
+                    snapshot,
+                    core,
+                    targets,
+                    scout.atlas(),
+                    labs,
+                    movement,
+                    cfg,
+                    scfg,
+                    mcfg,
+                    commit,
+                );
+                Ok(Step::Done)
+            });
+        }
+        let units = sorties.units();
+        if units > 0 {
+            tick.run_units_in(&JUDGE_JOB, judge_job, units, &mut share, |unit, commit| {
+                sorties.judge(
+                    unit,
+                    snapshot,
+                    scout.atlas(),
+                    targets,
+                    movement,
+                    cfg,
+                    scfg,
+                    mcfg,
+                    commit,
+                )
+            });
+        }
+        *self.core.share_mut() = share;
+    }
+
+    /// The target rooms the next snapshot reads (`Sorties::reads`), with the struck structure's id
+    /// for a read that is not whole.
+    pub fn set_sortie_reads(&mut self, js: &mut JsWorld, snapshot: &Snapshot, cfg: &OffenseConfig) {
+        let reads: Vec<(RoomName, bool)> = self.sorties.reads(cfg).to_vec();
+        let list = self.sorties.list();
+        js.set_sortie_reads(reads.into_iter().map(|(room, whole)| {
+            let struck: Option<ObjectKey> = list
+                .iter()
+                .find(|s| s.target == room)
+                .and_then(|s| s.strike)
+                .and_then(|(h, _)| snapshot.objects.key_of(h));
+            (room, whole, struck)
+        }));
+    }
+
+    /// The act step's sortie calls (module docs): each lab's `boostCreep`, each spawn's
+    /// `recycleCreep`, and each fetch's terminal `send`, with their outcomes recorded. A member
+    /// boosted is read again next tick (its body changed). Returns the creep rows whose bodies to
+    /// forget.
+    pub fn issue_sorties(
+        &mut self,
+        snapshot: &Snapshot,
+        js: &JsWorld,
+        log: &mut ActLog,
+        sched: &mut Scheduler,
+        cfg: &SchedulerConfig,
+    ) -> Vec<usize> {
+        let mut forget = Vec::new();
+        let boosts = self.sorties.boost_orders().to_vec();
+        for (index, o) in boosts.iter().enumerate() {
+            let (Some(lab), Some(creep)) = (
+                js.structures.get(o.lab_row as usize),
+                js.creeps.get(o.creep_row as usize),
+            ) else {
+                sortie_fault(sched, cfg, snapshot, "no JS object for a boost", index);
+                log.missing();
+                continue;
+            };
+            let outcome = match lab
+                .unchecked_ref::<BoostActor>()
+                .boost_creep(creep.as_ref())
+            {
+                Ok(v) => Outcome::from_return(v),
+                Err(_) => {
+                    sortie_fault(sched, cfg, snapshot, "boostCreep threw", index);
+                    Outcome::Threw
+                }
+            };
+            log.record_structure(outcome);
+            if let Some(row) = self.sorties.boost_done(index, outcome == Outcome::Ok) {
+                forget.push(row);
+            } else if let Outcome::Failed(code) = outcome {
+                log::info!(
+                    "rustedscreep offense: a boostCreep was refused at tick {}: {}",
+                    snapshot.tick.time,
+                    error_name(code)
+                );
+            }
+        }
+        let recycles = self.sorties.recycle_orders().to_vec();
+        for (index, o) in recycles.iter().enumerate() {
+            let (Some(spawn), Some(creep)) = (
+                js.structures.get(o.spawn_row as usize),
+                js.creeps.get(o.creep_row as usize),
+            ) else {
+                sortie_fault(sched, cfg, snapshot, "no JS object for a recycle", index);
+                log.missing();
+                continue;
+            };
+            let outcome = match spawn
+                .unchecked_ref::<RecycleActor>()
+                .recycle_creep(creep.as_ref())
+            {
+                Ok(v) => Outcome::from_return(v),
+                Err(_) => {
+                    sortie_fault(sched, cfg, snapshot, "recycleCreep threw", index);
+                    Outcome::Threw
+                }
+            };
+            log.record_structure(outcome);
+            self.sorties.recycled(index, outcome == Outcome::Ok);
+        }
+        let fetches = self.sorties.fetch_orders().to_vec();
+        for (index, o) in fetches.iter().enumerate() {
+            let Some(terminal) = js.structures.get(o.terminal_row as usize) else {
+                sortie_fault(sched, cfg, snapshot, "no JS object for a fetch", index);
+                log.missing();
+                continue;
+            };
+            let to = js_sys::JsString::from(o.to.to_string());
+            let outcome = match terminal
+                .unchecked_ref::<FetchActor>()
+                .send(o.compound, o.amount, &to)
+            {
+                Ok(v) => Outcome::from_return(v),
+                Err(_) => {
+                    sortie_fault(sched, cfg, snapshot, "send threw", index);
+                    Outcome::Threw
+                }
+            };
+            log.record_structure(outcome);
+            if outcome == Outcome::Ok {
+                log::info!(
+                    "rustedscreep offense: {} sends {} {} to {} for a sortie's boosts",
+                    o.from,
+                    o.amount,
+                    o.compound,
+                    o.to
+                );
+            }
+            self.sorties.fetched(index, outcome == Outcome::Ok);
+        }
+        forget
+    }
+
+    /// The sorties' log lines (the P10 gate's "every phase logged").
+    pub fn log_sortie_events(&self) {
+        for &e in self.sorties.events() {
+            match e {
+                SortieEvent::Launched {
+                    home,
+                    target,
+                    shape,
+                    energy,
+                    boosts,
+                    ticks,
+                } => log::info!(
+                    "rustedscreep offense: {home} launches a {} at {target} ({energy} energy, {boosts} compounds, {ticks} ticks at the post planned)",
+                    shape.as_str()
+                ),
+                SortieEvent::Rebuilt {
+                    home,
+                    target,
+                    members,
+                    phase,
+                } => log::info!(
+                    "rustedscreep offense: a sortie of {home} at {target} rebuilt from {members} members' names, in {}",
+                    phase.as_str()
+                ),
+                SortieEvent::Phase {
+                    home,
+                    target,
+                    from,
+                    to,
+                } => log::info!(
+                    "rustedscreep offense: the sortie of {home} at {target}: {} to {}",
+                    from.as_str(),
+                    to.as_str()
+                ),
+                SortieEvent::Aborted {
+                    home,
+                    target,
+                    phase,
+                    why,
+                } => log::info!(
+                    "rustedscreep offense: the sortie of {home} at {target} aborts in {}: {}; it leaves",
+                    phase.as_str(),
+                    why.as_str()
+                ),
+                SortieEvent::Judged {
+                    home,
+                    target,
+                    verdict,
+                } => {
+                    log::info!("rustedscreep offense: the sortie of {home} at {target}: {verdict}")
+                }
+                SortieEvent::Done {
+                    home,
+                    target,
+                    record,
+                } => log::info!(
+                    "rustedscreep offense: the sortie of {home} at {target} ends: charged {} energy, {} spawned, {} lost, {} recycled, {} destroyed",
+                    record.charged,
+                    record.spawned,
+                    record.lost,
+                    record.recycled,
+                    record.destroyed
+                ),
+            }
+        }
+    }
+
+    /// `rustedscreep.sorties()` (P10.6, ADR-058): the settings, the last launch attempt's
+    /// refusal, then each sortie: home, target, shape, phase and since, members, the strike, the
+    /// last verdict, and its record.
+    pub fn sorties_summary(&self, cfg: &OffenseConfig) -> String {
+        let mut out = format!(
+            "rustedscreep sorties: offense {} | at most {} | {} out",
+            if cfg.enabled { "on" } else { "off" },
+            cfg.max_sorties,
+            self.sorties.list().len()
+        );
+        if let Some(r) = self.sorties.last_refusal {
+            out.push_str(" | last launch: ");
+            match r {
+                NoLaunch::Off => out.push_str("offense off"),
+                NoLaunch::Full => out.push_str("as many out as allowed"),
+                NoLaunch::NoTarget => out.push_str("no target"),
+                NoLaunch::Plan(room, why) => {
+                    let _ = write!(out, "{room}: no plan ({})", why.as_str());
+                }
+                NoLaunch::Stock(room, c, n) => {
+                    let _ = write!(out, "{room}: stock short {n} {c}");
+                }
+                NoLaunch::Verdict(room, v) => {
+                    let _ = write!(out, "{room}: {v}");
+                }
+                NoLaunch::Budget(room, why) => {
+                    let _ = write!(out, "{room}: {why}");
+                }
+                NoLaunch::NoWay(room) => {
+                    let _ = write!(out, "{room}: no way found");
+                }
+            }
+        }
+        let now = self.core.time();
+        for s in self.sorties.list() {
+            let _ = write!(
+                out,
+                " | {} at {}: {} in {} for {} ticks, {} of {} members",
+                s.home,
+                s.target,
+                s.shape.as_str(),
+                s.phase.as_str(),
+                now.saturating_sub(s.since),
+                s.known_count(),
+                s.wanted
+            );
+            if let Some((_, k)) = s.strike {
+                let _ = write!(
+                    out,
+                    ", striking a {}",
+                    match k {
+                        rustedscreep_core::offense::sortie::Strike::Barrier => "barrier",
+                        rustedscreep_core::offense::sortie::Strike::Objective => "structure",
+                    }
+                );
+            }
+            if let Some(why) = s.abort {
+                let _ = write!(out, ", aborted: {}", why.as_str());
+            }
+            if let Some(v) = s.verdict {
+                let _ = write!(
+                    out,
+                    ", verdict at {}: {}",
+                    s.judged_at.unwrap_or(0),
+                    if v.go() { "go" } else { "abort" }
+                );
+            }
+            let r = s.record;
+            let _ = write!(
+                out,
+                ", charged {}, {} lost, {} recycled, {} destroyed",
+                r.charged, r.lost, r.recycled, r.destroyed
+            );
+        }
+        out
     }
 
     /// Each home's yield from its upgraders' last plan, then the upgraders' upkeep for the sorties
@@ -269,6 +753,7 @@ impl OffenseGlue {
             homes,
             statuses_at,
             status_reads,
+            ..
         } = self;
         tick.run_steps_in(&TARGETS_JOB, job, core.share_mut(), |_, commit| {
             commit.heavy();
@@ -535,6 +1020,7 @@ impl OffenseGlue {
             squad: &fighters,
             towers: towers.get(..usize::from(t.towers)).unwrap_or(&towers),
             foe_fire: 0,
+            foe_repair: 0,
             objectives: &objectives,
             ticks,
         };
@@ -648,4 +1134,20 @@ fn describe(t: &rustedscreep_core::offense::Target, scout: &Scouting, now: u32) 
         if t.safe_ready { "ready" } else { "not ready" },
         now.saturating_sub(t.seen)
     )
+}
+
+/// Records a fault of the act step's sortie calls.
+fn sortie_fault(
+    sched: &mut Scheduler,
+    cfg: &SchedulerConfig,
+    snapshot: &Snapshot,
+    what: &'static str,
+    index: usize,
+) {
+    let record = FaultRecord {
+        time: snapshot.tick.time,
+        job: SORTIE_CALLS,
+        fault: Fault::new(what, u32::try_from(index).unwrap_or(u32::MAX)),
+    };
+    sched.faults_mut().record(record, cfg);
 }

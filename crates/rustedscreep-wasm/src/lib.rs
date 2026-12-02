@@ -322,6 +322,29 @@ pub fn game_loop() {
                     spawn.spawner_mut(),
                     &cfg.defense,
                 );
+                // P10.6 (ADR-058): Critical: the sorties' phases and their members' spawn requests,
+                // before the spawn plan, and the labs' boost loads, before the labs' job.
+                offense.plan_sorties(
+                    &mut tick,
+                    snapshot,
+                    scout.core(),
+                    labs.core(),
+                    spawn.spawner_mut(),
+                    &cfg.offense,
+                );
+                labs.core_mut().set_boosts(offense.sortie_boosts());
+                // Critical (the user's "Critical in the fight"): the squads' moves, heals and
+                // strikes, inside the offense CPU share; a sortie that does not fight acts only
+                // while the Standard tier runs.
+                offense.work_sorties(
+                    &mut tick,
+                    snapshot,
+                    &mut movement.core,
+                    &mut act.buffer,
+                    labs.core(),
+                    &cfg.offense,
+                    &cfg.movement,
+                );
                 // Critical: the remote defenders' heals, shots and moves (P7.6).
                 defense.work_remote(
                     &mut tick,
@@ -379,7 +402,17 @@ pub fn game_loop() {
                 {
                     let standard = tick.allows(Tier::Standard);
                     let (hauling, _) = opening.haul_parts();
-                    let banks = terminals.banks(hauling, factory.banks(), standard, &cfg.terminals);
+                    // P10.6: and the boosts' energy for a sortie's labs (ADR-058).
+                    let sortie_banks = offense.sortie_banks();
+                    let mut extra = Vec::new();
+                    let other: &[_] = if sortie_banks.is_empty() {
+                        factory.banks()
+                    } else {
+                        extra.extend_from_slice(factory.banks());
+                        extra.extend_from_slice(sortie_banks);
+                        &extra
+                    };
+                    let banks = terminals.banks(hauling, other, standard, &cfg.terminals);
                     opening.set_banks(banks);
                 }
                 // Critical: power processing's jobs and the power hauler's request (P9.6, ADR-049;
@@ -617,6 +650,18 @@ pub fn game_loop() {
                 );
                 // Optional: the offense targets' ranking (P10.2, ADR-054), when one is due.
                 offense.work(&mut tick, scout.core(), snapshot.tick.time, &cfg.offense);
+                // Optional: a sortie's launch and the verdicts (P10.6, ADR-058), inside the
+                // offense CPU share.
+                offense.sortie_optional(
+                    &mut tick,
+                    snapshot,
+                    scout.core(),
+                    labs.core(),
+                    &mut movement.core,
+                    &cfg.offense,
+                    &cfg.scout,
+                    &cfg.movement,
+                );
                 // An ally list edited on the console since the last tick is written (ADR-054).
                 if offense.take_allies_save() {
                     persist.allies_changed();
@@ -639,6 +684,8 @@ pub fn game_loop() {
                 // has an open threat or a naive span runs; last, so it spends only what is left.
                 pixels.work(&mut tick, snapshot, overrides_in_force, threat, &cfg);
                 tick.finish();
+                // P10.6: the sortie target rooms the next snapshot reads.
+                offense.set_sortie_reads(js, snapshot, &cfg.offense);
                 // P9.1: the rooms the next snapshot reads for their minerals.
                 js.set_mineral_reads(minerals.reads(&cfg.minerals));
                 // P9.2: the rooms the next snapshot reads for their labs.
@@ -663,6 +710,7 @@ pub fn game_loop() {
                 scout.log_events(&cfg.scout);
                 claim.log_events(&cfg.claim);
                 offense.log_events(scout.core());
+                offense.log_sortie_events();
                 defense.log_events(snapshot, js, &cfg.defense);
                 probe.decide();
                 // After the decide step: the scheduler reads the CPU clock no more (scheduler docs); the
@@ -736,6 +784,12 @@ pub fn game_loop() {
                     &cfg.scheduler,
                     &cfg.factory,
                 );
+                // The sorties' boosts, recycles and fetches (P10.6, ADR-058); a member boosted is
+                // read again next tick.
+                for row in offense.issue_sorties(snapshot, js, act.log_mut(), sched, &cfg.scheduler)
+                {
+                    snapshot.creeps.forget_body(row);
+                }
                 // The terminals' sends (P9.4, ADR-047).
                 terminals.issue(
                     snapshot,
@@ -1126,6 +1180,19 @@ pub fn boosts_summary() -> String {
             Err(_) => String::from("rustedscreep boosts: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep boosts: state unavailable"))
+}
+
+/// Exported to JS as `sortiesSummary`, for the `rustedscreep.sorties()` console command (P10.6,
+/// ADR-058): one line with the settings and the last launch attempt, then each sortie's home,
+/// target, shape, phase, members, strike, verdict and record.
+#[wasm_bindgen(js_name = "sortiesSummary")]
+pub fn sorties_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state.offense.sorties_summary(&state.config.get().offense),
+            Err(_) => String::from("rustedscreep sorties: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep sorties: state unavailable"))
 }
 
 /// Exported to JS as `allies`, for the `rustedscreep.allies(op, name)` console command (ADR-054):

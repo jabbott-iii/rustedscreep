@@ -585,6 +585,7 @@ impl World {
                     handle: h,
                     at: pos(home, TERMINAL.0, TERMINAL.1),
                     free: self.free(),
+                    energy: 0,
                 });
                 for (i, &n) in self.stock.iter().enumerate() {
                     if n > 0 {
@@ -618,6 +619,7 @@ impl World {
                     kind: l.kind.filter(|_| l.amount > 0),
                     amount: l.amount,
                     cooldown: l.cooldown_until.saturating_sub(self.time),
+                    energy: 0,
                 }));
             }
         }

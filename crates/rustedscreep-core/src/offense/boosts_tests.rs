@@ -847,6 +847,7 @@ fn lab(snap: &mut Snapshot, i: u32, kind: Option<ResourceType>, amount: u32) -> 
         kind,
         amount,
         cooldown: 0,
+        energy: 0,
     }
 }
 

@@ -41,7 +41,9 @@ paths:
   with entry and exit conditions and a tested abort path. Abort or retreat when expected loss exceeds the configured threshold.
 - Offense has its own energy and CPU budget in the Standard/Optional tiers (CPU priority levels below Critical, which stop as the
   bucket of saved CPU runs low). It never starves Critical work, and its
-  spawn priority is below economy and defense.
+  spawn priority is below economy and defense. The one exception is a squad that fights in or next to its target room, or
+  leaves it: its heals, strikes, moves and retreat run in Critical, still inside offense's CPU share (ADR-058, the user's
+  "Critical in the fight"), so a low bucket never stops a fight's heals.
 
 ## Siege breaker specifics
 - The solver outputs body, boost list, expected time-to-kill, and expected survival time. Body order is TOUGH first, then WORK, with MOVE last.

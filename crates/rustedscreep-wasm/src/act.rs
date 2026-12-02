@@ -76,6 +76,11 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = rangedAttack)]
     fn ranged_attack(this: &Actor, target: &JsValue) -> Result<f64, JsValue>;
 
+    /// `attack(target)` (P10.6, V546): a structure of a sortie's target room. Bound on the plain
+    /// JS object, since the crate's bound (`Attackable`) leaves out `Structure` (V545).
+    #[wasm_bindgen(method, catch, js_name = attack)]
+    fn attack(this: &Actor, target: &JsValue) -> Result<f64, JsValue>;
+
     #[wasm_bindgen(method, catch, js_name = repair)]
     fn repair(this: &Actor, target: &JsValue) -> Result<f64, JsValue>;
 
@@ -308,6 +313,7 @@ fn call(actor: &Actor, issue: &Issue, js: &JsWorld) -> Option<Result<f64, JsValu
         CreepIntent::Heal { .. } => actor.heal(target()?),
         CreepIntent::RangedHeal { .. } => actor.ranged_heal(target()?),
         CreepIntent::RangedAttack { .. } => actor.ranged_attack(target()?),
+        CreepIntent::Attack { .. } => actor.attack(target()?),
         CreepIntent::Repair { .. } | CreepIntent::RepairObject { .. } => actor.repair(target()?),
         CreepIntent::UpgradeController { .. } => actor.upgrade_controller(target()?),
         CreepIntent::Pull { .. } => actor.pull(target()?),
@@ -347,6 +353,7 @@ const fn threw(intent: &CreepIntent) -> &'static str {
         CreepIntent::Heal { .. } => "the heal call threw",
         CreepIntent::RangedHeal { .. } => "the rangedHeal call threw",
         CreepIntent::RangedAttack { .. } => "the rangedAttack call threw",
+        CreepIntent::Attack { .. } => "the attack call threw",
         CreepIntent::Repair { .. } | CreepIntent::RepairObject { .. } => "the repair call threw",
         CreepIntent::UpgradeController { .. } => "the upgradeController call threw",
         CreepIntent::Pull { .. } => "the pull call threw",

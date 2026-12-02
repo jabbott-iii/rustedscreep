@@ -6,8 +6,9 @@
 //! canonical form (`W`/`E` and `N`/`S` uppercase, no leading zeros), `-`, then the serial in base 36
 //! with lowercase digits and no leading zeros. For example `wW1N1-5vosf7k` for a worker of W1N1 ordered first on tick 50000000.
 //! A remote role ([`Role::is_remote`]: the scout, the reserver, the remote miner and the remote
-//! hauler, P6.2, ADR-029, the remote defender, P7.6, ADR-037, and the claimer, P8.3, ADR-042, whose
-//! remote room is the room it claims) puts the remote room it works, in
+//! hauler, P6.2, ADR-029, the remote defender, P7.6, ADR-037, the claimer, P8.3, ADR-042, whose
+//! remote room is the room it claims, and a sortie's attacker and healer, P10.6, ADR-058, whose
+//! remote room is the sortie's target) puts the remote room it works, in
 //! the same canonical form, right after the home: `rE7N57E8N57-9wv2p6o` for a reserver of E7N57 that holds E8N57. Each room name starts with
 //! `W` or `E`, so the two never run together; every other role has no remote room, so the names
 //! creeps alive before P6.2 carry parse as they did (an additive change).
@@ -87,11 +88,18 @@ pub enum Role {
     /// terminal to the power spawn whenever the power spawn has room for a whole load. At most
     /// one a room.
     PowerHauler,
+    /// An attacker (P10.6, ADR-058): TOUGH, ATTACK and MOVE parts of a sortie's boost plan
+    /// (`offense::boosts`, ADR-056); it strikes the target room's structures next to its healers.
+    /// A remote role: its name carries the target room.
+    Attacker,
+    /// A healer (P10.6, ADR-058): TOUGH, HEAL and MOVE parts of a sortie's boost plan; it heals the
+    /// squad's members. A remote role: its name carries the target room.
+    Healer,
 }
 
 impl Role {
     /// Every role, in a fixed order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Worker,
         Self::Miner,
         Self::Hauler,
@@ -110,6 +118,8 @@ impl Role {
         Self::LabHauler,
         Self::FactoryHauler,
         Self::PowerHauler,
+        Self::Attacker,
+        Self::Healer,
     ];
 
     /// The first byte of the role's creep names. Never change or reuse one (see the module docs).
@@ -133,6 +143,8 @@ impl Role {
             Self::LabHauler => b'l',
             Self::FactoryHauler => b'f',
             Self::PowerHauler => b'o',
+            Self::Attacker => b'a',
+            Self::Healer => b'b',
         }
     }
 
@@ -146,6 +158,8 @@ impl Role {
                 | Self::RemoteHauler
                 | Self::RemoteDefender
                 | Self::Claimer
+                | Self::Attacker
+                | Self::Healer
         )
     }
 
@@ -173,6 +187,8 @@ impl Role {
             Self::LabHauler => "lab hauler",
             Self::FactoryHauler => "factory hauler",
             Self::PowerHauler => "power hauler",
+            Self::Attacker => "attacker",
+            Self::Healer => "healer",
         }
     }
 
@@ -514,8 +530,22 @@ mod tests {
                         | Role::RemoteHauler
                         | Role::RemoteDefender
                         | Role::Claimer
+                        | Role::Attacker
+                        | Role::Healer
                 )
             );
+        }
+        // A sortie's members carry their target (P10.6, ADR-058) and round-trip.
+        for (role, code) in [(Role::Attacker, 'a'), (Role::Healer, 'b')] {
+            let id = Identity {
+                role,
+                home: room("E7N57"),
+                remote: Some(room("E8N58")),
+                serial: 9,
+            };
+            let name = CreepName::encode(&id);
+            assert_eq!(name.as_str(), format!("{code}E7N57E8N58-9"));
+            assert_eq!(CreepName::parse(name.as_bytes()), Some(id));
         }
         // A claimer's name carries the room it claims (P8.3) and round-trips.
         let id = Identity {
@@ -565,7 +595,7 @@ mod tests {
             Role::ALL.map(Role::code),
             [
                 b'w', b'm', b'h', b'u', b's', b'r', b'n', b'c', b'g', b'd', b'p', b'x', b'k', b'e',
-                b't', b'l', b'f', b'o'
+                b't', b'l', b'f', b'o', b'a', b'b'
             ],
             "never change or reuse a code"
         );

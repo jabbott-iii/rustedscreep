@@ -37,6 +37,12 @@
 //!   terminal holds enough of both reagents for a target's next step ([`pick`] finds one).
 //! - **The upgraders' budget** ([`Labs::upkeeps`]): the lab hauler's body over a creep life while
 //!   the room's labs have work, which `economy::Upgrading::set_labs` leaves out of their budget.
+//! - **A sortie's boosts** ([`Labs::set_boosts`], P10.6, ADR-058; the user's "Pause reactions",
+//!   ADR-056): while a sortie boosts in the room, no job starts or moves on and no reaction runs;
+//!   the lab hauler empties each boosting lab of another compound, then fills it with its compound
+//!   and its energy from the terminal ([`Task::Boost`]), whether `labs.enabled` is on or not. The
+//!   lab read takes each lab's energy and the terminal's for it. The jobs resume once the sortie
+//!   leaves the boost phase, and a lab left holding a compound is emptied as any other.
 //!
 //! The reads (the snapshot's `LabSites`): a room is read on the tick after one that asks for it
 //! ([`Labs::reads`]): every tick the Standard tier runs while its lab hauler is out of the spawn
@@ -393,6 +399,21 @@ pub enum Task {
     Unload(usize),
     /// Withdraw this much of source `0`'s reagent from the terminal (0 or 1).
     Load(usize, u32),
+    /// Withdraw this much of a boost's compound or energy from the terminal (P10.6, ADR-058).
+    Boost(ResourceType, u32),
+}
+
+/// One lab's boost load while a sortie boosts in the room (P10.6, ADR-058, the user's "Pause
+/// reactions", ADR-056): the lab, the compound it boosts with, and how much of the compound and
+/// of energy it must hold (`offense::boosts::Load`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoostLoad {
+    pub lab: StructureHandle,
+    pub compound: ResourceType,
+    /// Unit: units.
+    pub units: u32,
+    /// Unit: energy.
+    pub energy: u32,
 }
 
 /// One room's counters for the console.
@@ -461,6 +482,9 @@ pub struct LabRoom {
     pub next_react: Option<u32>,
     /// No reaction until this tick (after a refused one).
     pub held_until: u32,
+    /// A sortie's boost loads this tick (P10.6, [`Labs::set_boosts`]): while any is set, the
+    /// reactions pause and the hauler serves the loads.
+    pub boosts: Vec<BoostLoad>,
     /// A job already loaded may be adopted (until the room's first read is planned).
     fresh: bool,
     seen_tick: u32,
@@ -585,6 +609,7 @@ impl Labs {
                         busy: false,
                         next_react: None,
                         held_until: 0,
+                        boosts: Vec::new(),
                         fresh: true,
                         seen_tick: now,
                         stats: LabStats::default(),
@@ -634,6 +659,21 @@ impl Labs {
     /// The Critical half of unit `unit`'s tick (module docs, step 2): on a read tick the job's
     /// phase (or a new job, or an adopted one after a reset) and whether the room wants labs; the
     /// upkeep; and the hauler's request while `standard` (the Standard tier runs this tick).
+    /// Sets this tick's boost loads (P10.6, ADR-058): each named room pauses its reactions and its
+    /// lab hauler fills each lab with its compound and energy; every other room has none. Call
+    /// after [`Self::begin`] and before the `labs` job.
+    pub fn set_boosts(&mut self, boosts: &[(RoomName, BoostLoad)]) {
+        for r in &mut self.rooms {
+            r.boosts.clear();
+            r.boosts.extend(
+                boosts
+                    .iter()
+                    .filter(|(room, _)| *room == r.name)
+                    .map(|&(_, b)| b),
+            );
+        }
+    }
+
     pub fn plan_room(
         &mut self,
         unit: u32,
@@ -653,7 +693,8 @@ impl Labs {
         {
             r.capacity = e.capacity;
         }
-        if r.read {
+        // While a sortie boosts here, no job starts or moves on (the user's "Pause reactions").
+        if r.read && !r.boosting() {
             if let Some(e) = r.advance(cfg) {
                 self.events.push(e);
             }
@@ -667,7 +708,7 @@ impl Labs {
             r.wants = false;
         }
         r.why = r.why_now(cfg);
-        let work = cfg.enabled && r.has_work();
+        let work = (cfg.enabled || r.boosting()) && r.has_work();
         let body = work
             .then(|| hauler_body(r.capacity, cfg.hauler_carry))
             .flatten();
@@ -726,9 +767,10 @@ impl Labs {
         if !r.read {
             return Ok(());
         }
-        if cfg.enabled {
+        if cfg.enabled && !r.boosting() {
             r.react(now, &mut self.orders, commit);
         }
+        let serve = cfg.enabled || r.boosting();
         let Some(h) = r.haulers.first().copied().filter(|m| !m.spawning) else {
             r.busy = false;
             return Ok(());
@@ -759,19 +801,29 @@ impl Labs {
                     None => return Ok(()),
                 }
             };
-            let dest = if cfg.enabled { r.delivery(kind) } else { None };
-            let (target, at, to_lab) = match dest {
-                Some(i) => match r.source_lab(i) {
+            let boost_lab = if r.boosting() {
+                r.boost_delivery(kind)
+            } else {
+                None
+            };
+            let dest = if cfg.enabled && !r.boosting() {
+                r.delivery(kind)
+            } else {
+                None
+            };
+            let (target, at, to_lab) = match (boost_lab, dest) {
+                (Some(l), _) => (l.handle, l.at, None),
+                (None, Some(i)) => match r.source_lab(i) {
                     Some(l) => (l.handle, l.at, Some((i, l))),
                     None => (terminal.handle, terminal.at, None),
                 },
-                None => (terminal.handle, terminal.at, None),
+                (None, None) => (terminal.handle, terminal.at, None),
             };
             if !near(at) {
                 go(snap, movement, h.handle, at, mcfg, commit);
                 return Ok(());
             }
-            if to_lab.is_none() && terminal.free == 0 {
+            if to_lab.is_none() && boost_lab.is_none() && terminal.free == 0 {
                 return Ok(());
             }
             if buffer
@@ -798,7 +850,7 @@ impl Labs {
             }
             return Ok(());
         }
-        let task = if cfg.enabled {
+        let task = if serve {
             r.task(store.free_all())
         } else {
             None
@@ -823,6 +875,7 @@ impl Labs {
                 };
                 (terminal.handle, terminal.at, kind, Some(amount))
             }
+            Task::Boost(kind, amount) => (terminal.handle, terminal.at, kind, Some(amount)),
         };
         if !near(at) {
             go(snap, movement, h.handle, at, mcfg, commit);
@@ -884,7 +937,13 @@ impl Labs {
             // while that tier runs (the hot-path review, 2026-11-26: off it, the deadline stayed due
             // and the room was read every tick for nothing).
             let react = cfg.enabled && r.next_react.is_some_and(|t| next >= t);
-            if (standard && (r.can_act(cfg.enabled) || react)) || (cfg.enabled && cadence) {
+            // P10.6: a room a sortie boosts in is read while the Standard tier runs, whether
+            // `labs.enabled` is on or not, so its hauler starts (the hot-path review).
+            let boosting = standard && r.boosting() && r.haulers.iter().any(|h| !h.spawning);
+            if (standard && (r.can_act(cfg.enabled) || react))
+                || (cfg.enabled && cadence)
+                || boosting
+            {
                 self.reads.push(r.name);
             }
         }
@@ -1145,6 +1204,13 @@ impl LabRoom {
         let Some(kind) = l.kind.filter(|_| l.amount > 0) else {
             return false;
         };
+        if self.boosting() {
+            // Only a boosting lab holding another compound is emptied; the rest wait.
+            return self
+                .boosts
+                .iter()
+                .any(|b| b.lab == l.handle && b.compound != kind);
+        }
         let Some(job) = self.job.filter(|j| j.phase == Phase::Run) else {
             return true;
         };
@@ -1165,10 +1231,15 @@ impl LabRoom {
         if free == 0 {
             return None;
         }
+        if terminal.free > 0
+            && let Some(li) = (0..self.labs.len()).find(|&li| self.wrong(li))
+        {
+            return Some(Task::Unload(li));
+        }
+        if self.boosting() {
+            return self.boost_task(free);
+        }
         if terminal.free > 0 {
-            if let Some(li) = (0..self.labs.len()).find(|&li| self.wrong(li)) {
-                return Some(Task::Unload(li));
-            }
             let full = self.outputs.iter().copied().find(|&li| {
                 self.labs.get(li).is_some_and(|l| {
                     l.kind.is_some() && l.amount > LAB_MINERAL_CAPACITY - LAB_REACTION_AMOUNT
@@ -1206,19 +1277,93 @@ impl LabRoom {
     }
 
     /// Whether a hauler holding `store` can deliver its load now: energy or a mineral of a known
-    /// type, to the source that needs it ([`Self::delivery`]) or to a terminal with room.
+    /// type, to the source that needs it ([`Self::delivery`]), to a boosting lab
+    /// ([`Self::boost_delivery`]), or to a terminal with room.
     fn deliverable(&self, store: &CreepStore) -> bool {
         let terminal_room = self
             .seen
             .and_then(|s| s.terminal)
             .is_some_and(|t| t.free > 0);
         if store.energy > 0 {
-            return terminal_room;
+            return terminal_room || self.boost_delivery(ResourceType::Energy).is_some();
         }
         store.other > 0
-            && store
-                .other_kind
-                .is_some_and(|k| terminal_room || self.delivery(k).is_some())
+            && store.other_kind.is_some_and(|k| {
+                terminal_room || self.delivery(k).is_some() || self.boost_delivery(k).is_some()
+            })
+    }
+
+    /// Whether a sortie boosts in the room this tick (P10.6, [`Labs::set_boosts`]).
+    pub fn boosting(&self) -> bool {
+        !self.boosts.is_empty()
+    }
+
+    /// Boost load `b`'s lab, as the last read gives it.
+    fn boost_lab(&self, b: &BoostLoad) -> Option<LabState> {
+        self.labs.iter().find(|l| l.handle == b.lab).copied()
+    }
+
+    /// How much more of its compound, and of energy, boost load `b`'s lab takes. Unit: units.
+    fn boost_need(&self, b: &BoostLoad) -> (u32, u32) {
+        let Some(l) = self.boost_lab(b) else {
+            return (0, 0);
+        };
+        let have = if l.kind == Some(b.compound) {
+            l.amount
+        } else {
+            0
+        };
+        (
+            b.units.min(LAB_MINERAL_CAPACITY).saturating_sub(have),
+            b.energy
+                .min(rustedscreep_consts::LAB_ENERGY_CAPACITY)
+                .saturating_sub(l.energy),
+        )
+    }
+
+    /// The task of an empty hauler while a sortie boosts (P10.6): each lab's compound, then its
+    /// energy, from the terminal, as much as the lab takes, the terminal holds and the hauler
+    /// carries. A lab holding another compound was emptied first ([`Self::wrong`]).
+    fn boost_task(&self, free: u32) -> Option<Task> {
+        let seen = self.seen?;
+        let terminal = seen.terminal?;
+        for b in &self.boosts {
+            let lab = self.boost_lab(b)?;
+            if lab.kind.is_some_and(|k| k != b.compound) && lab.amount > 0 {
+                continue;
+            }
+            let (units, _) = self.boost_need(b);
+            let amount = units.min(seen.stock_of(b.compound)).min(free);
+            if amount > 0 {
+                return Some(Task::Boost(b.compound, amount));
+            }
+        }
+        for b in &self.boosts {
+            let (_, energy) = self.boost_need(b);
+            let amount = energy.min(terminal.energy).min(free);
+            if amount > 0 {
+                return Some(Task::Boost(ResourceType::Energy, amount));
+            }
+        }
+        None
+    }
+
+    /// The boosting lab a hauler's load of `kind` goes to while a sortie boosts (P10.6): the lab of
+    /// that compound, or for energy the first lab short of it, while it takes more.
+    pub fn boost_delivery(&self, kind: ResourceType) -> Option<LabState> {
+        self.boosts.iter().find_map(|b| {
+            let (units, energy) = self.boost_need(b);
+            let wanted = if kind == ResourceType::Energy {
+                energy > 0
+            } else {
+                b.compound == kind
+                    && units > 0
+                    && self
+                        .boost_lab(b)
+                        .is_some_and(|l| l.kind.is_none_or(|k| k == kind) || l.amount == 0)
+            };
+            if wanted { self.boost_lab(b) } else { None }
+        })
     }
 
     /// The tick the first output's reaction is due while a job runs (module docs).

@@ -592,7 +592,8 @@ _P1 onward._
 _P1._ Tier membership, the budget formula (with its sources), time slicing, and bucket policy (target, spend surplus, safety margin, degradation).
 
 Current state (P1.6, `rustedscreep_core::scheduler`; values from `SCHEDULER_MMO`, rationale in TUNING.md):
-- Tiers: Critical (spawning, defense, harvesting), Standard (hauling, upgrading, building, offense operations), Optional (planning,
+- Tiers: Critical (spawning, defense, harvesting, and since ADR-058 a squad fighting in or next to its target room or leaving
+  it), Standard (hauling, upgrading, building, offense operations), Optional (planning,
   market, scouting, visuals (drawings in the game's room view), pixels (a resource made from bucket CPU), offense planning). A job declares its tier as a constant `Job { name, tier }`. A tick runs every
   subsystem's Critical jobs before any Standard job, and those before any Optional job: the tiers share one ceiling, so this order
   across subsystems is what gives Critical its priority, and `TickStats::out_of_order` counts breaches. The jobs are movement's room reads
@@ -721,8 +722,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
   queue never spends a room's energy around a waiting request.
 - Per tick: `OffenseBudget::begin` after the threat assessment (no JS call), the yield and the upgraders' upkeep before the
   upgrading job, and `rustedscreep.offense()` on the console.
-- Formations (P10.3, ADR-055, `offense::formation` and `offense::heal`): pure functions over a tick's members, which P10.6's
-  state machine will call; nothing calls them in play yet. A duo walks as a train, a quad shifts as a 2×2 block along a flow
+- Formations (P10.3, ADR-055, `offense::formation` and `offense::heal`): pure functions over a tick's members, which the
+  sorties call (below). A duo walks as a train, a quad shifts as a 2×2 block along a flow
   field built on the grid of blocks (`CostGrid::fill_blocks`), and groups of them hold their lead while one lags by more than
   `offense.group_spread`. A formation moves only on a tick when every member can (fatigue sync), and checks every destination
   before any member moves, since a refused move splits the shape (V526). Members trade places to keep a member alive, then to
@@ -735,8 +736,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
   sets of one compound or none per part type, for each shape, it keeps the set that holds (since amendment 1, that also
   breaks the target's counted rampart under every tower's repair within the squad's ticks at its post) and spends the fewest minerals,
   within the stock of every terminal and the home's labs. `check_stock` says which terminals send the home what it lacks, and
-  `assign_labs` which home lab boosts each compound. Only `rustedscreep.boosts()` calls it now, on demand from state already
-  kept (no JS call); P10.6's boost phase pauses the home's reactions, loads the labs and calls `boostCreep`.
+  `assign_labs` which home lab boosts each compound. A launch plans within the home's balance; `rustedscreep.boosts()` shows
+  the plan for the best target; a sortie's boost phase pauses the home's reactions, loads the labs and calls `boostCreep`.
 - Combat simulation (P10.5, ADR-057, `offense::sim`): a pure, allocation-free play of a squad at one post against a target
   room, tick by tick in the engine's order: the squads' heals (`plan_heals`, the most damaged member first since ADR-055
   amendment 1), the towers and hostile creeps aiming after seeing them, the damage through TOUGH, then the strikers' live
@@ -744,5 +745,24 @@ offense item spends only through them. Off by default (`offense.enabled`).
   between fire and repair with three aims and keeps the worst; it aborts a sortie that destroys nothing in its ticks or whose
   loss (its members' energy) exceeds `offense.abort_loss_pct` of the value (build cost) it destroys. A play stops replaying
   heals once the members' hits repeat and only replays the strikes. Before a launch the battle is built from the atlas's
-  counts at their worst (`intel_objectives`, `intel_ticks`, `PlanSquad`, `AT_HAND` towers); P10.6 judges again from a read
-  of the target room. Only `rustedscreep.boosts()` calls it now (1.5 to 3 ms natively for a quad against 3 towers).
+  counts at their worst (`intel_objectives`, `intel_ticks`, `PlanSquad`, `AT_HAND` towers); a sortie judges again from a
+  read of the target room (`sortie::RoomBattle`), where each count of firing towers is also played with the strongest
+  repairers repairing (`Order::Repair`) and the hostile creeps' repair adds to the towers' (`Battle::foe_repair`), time-sliced
+  by `Judging` at `offense.judge_plays` plays a tick (1.5 to 3 ms natively for a quad against 3 towers, whole).
+- Sorties (P10.6, ADR-058, `offense::sortie` and `offense::sorties`): the state machine stage → boost → approach → breach →
+  clear → leave (`sortie::next`, pure, each phase with its exit and explicit aborts; every abort and the clear leave). One
+  sortie at a time (`offense.max_sorties`). The Optional `launch` job (every `offense.launch_ticks`, in the offense CPU share)
+  walks the ranking: the plan within the home's balance, the stock, the atlas's verdict, the budget's check, a route search
+  for the rally (in the room before the target), then `OffenseBudget::launch`. The members are remote roles (attacker `a`,
+  healer `b`, the target in their names) requested at `PRIORITY_OFFENSE` and charged to the grant as they appear. The boost
+  phase gives the labs their loads (`Labs::set_boosts`: reactions paused, the lab hauler fills each lab with its compound and
+  energy), the haulers a bank for the energy, the other terminals' fetches, and each lab's `boostCreep`. The squad gathers at
+  the rally, goes in together and forms; in the room, `choose_strike` picks the next objective (towers, spawns, then build
+  cost a hit, the user's choice) or the rampart or wall on the cheapest way to it (a flow field where a barrier costs its
+  ticks to break), and `squad_orders` gives the strikes, heals and formation moves (`Movement::step` and `pin` keep the
+  shape). The leave walks home, where each spawn recycles one member a tick. Tiers: a squad in or next to its target room, or
+  leaving it, runs in Critical (the user's "Critical in the fight", inside the offense share); staging, boosting and the walk
+  are Standard; launches and verdicts are Optional. The snapshot reads the target room only while a member stands there
+  (whole every `offense.read_ticks`, else the towers and the struck structure). Heap only: after a reset the members' names
+  rebuild the sortie (the user's "Rebuild from names"), judged again from the atlas before it moves. `rustedscreep.sorties()`
+  on the console.

@@ -28,7 +28,7 @@
 //   parts loops with the spawn busy, then stands on the first free tile around the spawn in direction order (V174),
 //   and drops any other order.
 // It checks:
-// - the lab read (each lab's `mineralType` and `cooldown`, the `store` of a lab holding a mineral, and the terminal's
+// - the lab read (each lab's `mineralType`, `cooldown` and `store`, the last for its energy since P10.6, and the terminal's
 //   `store`) all on a loop or none; with no job, on the first loop after the boot loop and then every READ_TICKS
 //   loops; every loop a reaction or a hauler call happens on is a read loop; between the hauler's last load and its
 //   first unload (the job reacting on its own), a read comes only on a reaction's loop or the READ_TICKS cadence;
@@ -520,12 +520,12 @@ export function labSim(dir = join(ROOT, 'dist')) {
   for (let o = 0; o <= last; o++) {
     const r = state.reads[o];
     const s = state.starts[o];
-    const holding = s.labs.map((l) => (l.kind ? 1 : 0));
     const read = r.terminalStore > 0;
     const want = read ? 1 : 0;
+    // P10.6: every lab's `store` is read, for its energy (a sortie's boosts take it), not only a lab holding a mineral.
     const ok = r.terminalStore === want && r.type.every((n) => n === want) && r.cooldown.every((n) => n === want)
-      && r.store.every((n, k) => n === want * holding[k]);
-    if (!ok) problems.push(`offset ${o}: lab reads ${JSON.stringify(r)}, expected all or none (labs holding ${JSON.stringify(holding)})`);
+      && r.store.every((n) => n === want);
+    if (!ok) problems.push(`offset ${o}: lab reads ${JSON.stringify(r)}, expected all or none (${JSON.stringify(s.labs.map((l) => l.kind ?? null))})`);
     if (read) readLoops.push(o);
   }
   // With no job (before the fill): the first loop after the boot loop, then every READ_TICKS loops.
