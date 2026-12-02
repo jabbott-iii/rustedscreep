@@ -257,6 +257,36 @@ impl CostGrid {
         }
     }
 
+    /// Rebuilds this grid as the grid of 2×2 blocks of `room`, for a quad (P10.3,
+    /// `offense::formation`): the value at `t` is the cost of moving a block whose top-left tile is
+    /// `t` onto it, the largest of its four tiles' costs, or [`BLOCKED`] when any of them is blocked
+    /// or the block would reach past the room. Every member must wait for the slowest before the
+    /// block moves again, so the costliest tile sets the block's pace. A flow field built on this
+    /// grid gives the block's top-left tile its next step. A block never stands on an edge tile
+    /// (they are blocked in `room`), so the grid has no open exit: a quad crosses into another room
+    /// member by member.
+    pub fn fill_blocks(&mut self, room: &CostGrid) {
+        let last = ROOM_SIZE.saturating_sub(1);
+        for (i, cell) in self.cost.iter_mut().enumerate() {
+            *cell = Tile::from_index(i)
+                .filter(|t| t.x() < last && t.y() < last)
+                .and_then(|t| {
+                    let mut worst = 0u8;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let c = room.cost(Tile::new(t.x() + dx, t.y() + dy)?);
+                        if c == BLOCKED {
+                            return None;
+                        }
+                        worst = worst.max(c);
+                    }
+                    Some(worst)
+                })
+                .unwrap_or(BLOCKED);
+        }
+        self.exits = [0; EXIT_WORDS];
+        self.exit_cost = room.exit_cost;
+    }
+
     /// The cost of stepping onto `t`, or [`BLOCKED`].
     #[inline]
     pub fn cost(&self, t: Tile) -> u8 {
@@ -504,5 +534,46 @@ pub(super) mod tests {
         assert_eq!((p.road, p.plain, p.swamp), (1, BLOCKED - 1, 5));
         assert_eq!(p.cheapest(), 1);
         assert_eq!(rates().cheapest(), rates().road);
+    }
+
+    /// Uses: MOVE_COST_ROAD, MOVE_COST_PLAIN, MOVE_COST_SWAMP, ROOM_SIZE. A block's value is its
+    /// costliest tile (P10.3); a wall or obstacle blocks the four blocks that cover it, and no block
+    /// touches an edge tile or reaches past the room.
+    #[test]
+    fn a_block_costs_its_costliest_tile() {
+        let wall = Terrain::Wall as u8;
+        let swamp = Terrain::Swamp as u8;
+        let terrain = TerrainGrid::from_row_major(&raw(|x, y| match (x, y) {
+            (20, 20) => wall,
+            (30, 30) => swamp,
+            _ => 0,
+        }))
+        .expect("length");
+        let objects = [(tile(31, 31), Footprint::Road)];
+        let mut room = CostGrid::default();
+        room.build(&terrain, objects.iter().copied(), rates());
+        let mut blocks = CostGrid::default();
+        blocks.fill_blocks(&room);
+        let p = rates();
+        // The four blocks covering the wall at (20, 20) are blocked; their neighbors are not.
+        for (x, y) in [(19, 19), (20, 19), (19, 20), (20, 20)] {
+            assert_eq!(blocks.cost(tile(x, y)), BLOCKED, "({x}, {y})");
+        }
+        assert_eq!(blocks.cost(tile(21, 21)), p.plain);
+        assert_eq!(blocks.cost(tile(18, 18)), p.plain);
+        // A block over the swamp costs the swamp; one over the road and plain costs the plain.
+        assert_eq!(blocks.cost(tile(29, 29)), p.swamp);
+        assert_eq!(blocks.cost(tile(30, 30)), p.swamp);
+        assert_eq!(blocks.cost(tile(31, 31)), p.plain);
+        // Edge tiles are blocked in the room grid, so no block touches them.
+        let last = ROOM_SIZE - 1;
+        for i in 0..ROOM_SIZE {
+            for t in [tile(0, i), tile(i, 0), tile(last - 1, i), tile(i, last - 1)] {
+                assert_eq!(blocks.cost(t), BLOCKED, "{t:?}");
+            }
+        }
+        assert_eq!(blocks.cost(tile(1, 1)), p.plain);
+        assert_eq!(blocks.cost(tile(last - 2, last - 2)), p.plain);
+        assert!((0..ROOM_AREA).all(|i| !Tile::from_index(i).is_some_and(|t| blocks.open_exit(t))));
     }
 }

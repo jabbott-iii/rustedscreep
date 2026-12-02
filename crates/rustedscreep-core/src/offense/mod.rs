@@ -52,17 +52,35 @@
 //! for one creep life after the tick it is first seen ([`Refusal::Opens`]). That fails closed: a
 //! push to `main`, which resets the global, cannot hand out a fresh allowance. The base load's
 //! mean starts again too, so no sortie launches before it holds `offense.cpu_mean_loops` loops.
+//!
+//! # Formations
+//!
+//! [`formation`] (P10.3, ADR-055) moves a squad's creeps as one: a duo (two creeps that walk as a
+//! train), a quad (four creeps on a 2×2 block), and groups of them sent at one target. A formation
+//! moves only on a tick when every member can (fatigue sync), and its members trade places to put
+//! the attackers next to the target and a member about to die out of reach. [`heal`] decides which
+//! member each healer heals, in advance of the tick's damage. Both are pure functions that P10.6's
+//! sortie state machine calls; nothing calls them in play yet.
 
 pub mod allies;
 mod budget;
 #[cfg(test)]
 mod budget_tests;
+pub mod formation;
+#[cfg(test)]
+mod formation_tests;
+pub mod heal;
 pub mod targets;
 #[cfg(test)]
 mod targets_tests;
 
 pub use allies::{Allies, AllyError, AllyState};
 pub use budget::{Grant, Home, OffenseBudget, Refusal};
+pub use formation::{
+    Gait, Hold, MAX_MEMBERS, Member, Moves, Step, duo_step, exposure, facing, group_holds, pace,
+    quad_anchor, quad_regroup, quad_step, rearrange,
+};
+pub use heal::{HealOrder, HealPlan, plan_heals};
 pub use targets::{Skip, Target, TargetEvent, TargetHome, TargetKind, Targets};
 
 /// The spawn priority of every offense creep: below every economy and defense role, the lowest of

@@ -22,12 +22,12 @@ use core::fmt;
 
 use rustedscreep_consts::{
     CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_BUCKET_MAX, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME,
-    CREEP_SPAWN_TIME, ENERGY_REGEN_TIME, LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY,
-    MAX_CONSTRUCTION_SITES, MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP,
-    OBSERVER_RANGE, POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY,
-    RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE,
-    SOURCE_ENERGY_CAPACITY, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY, extra,
-    rampart_hits_max,
+    CREEP_RANGED_ACTION_RANGE, CREEP_SPAWN_TIME, ENERGY_REGEN_TIME, LAB_MINERAL_CAPACITY,
+    LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES, MAX_CREEP_SIZE, MOVE_COST_PLAIN,
+    MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE, POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL,
+    POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2,
+    ROOM_SIZE, SOURCE_ENERGY_CAPACITY, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY,
+    TOWER_FALLOFF, TOWER_POWER_ATTACK, extra, rampart_hits_max,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -1541,6 +1541,20 @@ pub struct OffenseConfig {
     /// list, or the config change). A ranking is pure Rust over the atlas. Unit: ticks. Safe range
     /// 1 to 10000.
     pub score_ticks: u32,
+    /// How many more effective hits the weakest member of a duo or quad must keep before its
+    /// members trade places for that alone (`offense::formation::rearrange`, ADR-055's "Face and
+    /// shield"); trading places to keep a member alive or to face the target needs no margin. It
+    /// keeps the members from trading back and forth as heals and damage move the hits each tick.
+    /// The default, 150, is one tower's shot at its longest range, `TOWER_POWER_ATTACK` × (1 −
+    /// `TOWER_FALLOFF`) (V239): a smaller gain is within one shot's noise. Unit: hit points. Safe
+    /// range 0 to 100000.
+    pub rotate_margin: u32,
+    /// How far ahead of a group's rearmost formation another may get before it holds
+    /// (`offense::formation::group_holds`, the user's "Groups of duos/quads", ADR-055). The
+    /// default, 3, is `CREEP_RANGED_ACTION_RANGE`, the reach of `rangedHeal` and `rangedAttack`,
+    /// so one formation's healers and ranged attackers can still reach the next one's members.
+    /// Unit: tiles (Chebyshev, across rooms by world coordinates). Safe range 1 to 100.
+    pub group_spread: u32,
 }
 
 /// The MMO's offense budgets.
@@ -1558,7 +1572,15 @@ pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
     rampart_hits: rampart_hits_max(3),
     creep_cost: 1_000,
     score_ticks: 100,
+    rotate_margin: OFFENSE_ROTATE_MARGIN,
+    group_spread: CREEP_RANGED_ACTION_RANGE as u32,
 };
+
+/// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
+/// hit points.
+///
+/// Uses: rustedscreep_consts::{TOWER_POWER_ATTACK, TOWER_FALLOFF}.
+const OFFENSE_ROTATE_MARGIN: u32 = (TOWER_POWER_ATTACK as f64 * (1.0 - TOWER_FALLOFF)) as u32;
 
 /// `offense.income_pct`'s default (ADR-053). Unit: percent.
 const OFFENSE_INCOME_PCT: u32 = 25;
@@ -1807,7 +1829,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 246;
+pub const FIELD_COUNT: usize = 248;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2566,6 +2588,8 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     ),
     number!(offense, "OffenseConfig", creep_cost, 0, 100_000, true),
     number!(offense, "OffenseConfig", score_ticks, 1, 10_000, true),
+    number!(offense, "OffenseConfig", rotate_margin, 0, 100_000, true),
+    number!(offense, "OffenseConfig", group_spread, 1, 100, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3130,6 +3154,8 @@ mod tests {
             rampart_hits: _,
             creep_cost: _,
             score_ticks: _,
+            rotate_margin: _,
+            group_spread: _,
         } = OFFENSE_MMO;
         let expected: [(&str, &[&str]); 30] = [
             (
@@ -3486,6 +3512,8 @@ mod tests {
                     "rampart_hits",
                     "creep_cost",
                     "score_ticks",
+                    "rotate_margin",
+                    "group_spread",
                 ],
             ),
         ];

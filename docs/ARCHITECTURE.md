@@ -721,3 +721,11 @@ offense item spends only through them. Off by default (`offense.enabled`).
   queue never spends a room's energy around a waiting request.
 - Per tick: `OffenseBudget::begin` after the threat assessment (no JS call), the yield and the upgraders' upkeep before the
   upgrading job, and `rustedscreep.offense()` on the console.
+- Formations (P10.3, ADR-055, `offense::formation` and `offense::heal`): pure functions over a tick's members, which P10.6's
+  state machine will call; nothing calls them in play yet. A duo walks as a train, a quad shifts as a 2×2 block along a flow
+  field built on the grid of blocks (`CostGrid::fill_blocks`), and groups of them hold their lead while one lags by more than
+  `offense.group_spread`. A formation moves only on a tick when every member can (fatigue sync), and checks every destination
+  before any member moves, since a refused move splits the shape (V526). Members trade places to keep a member alive, then to
+  face the target, then for a gain above `offense.rotate_margin`; heals are chosen over every assignment, in advance of the
+  tick's damage. No cache: each call works from the tick's members, and a quad's block grid and field are P10.6's to cache
+  with the room's grid.
