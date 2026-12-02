@@ -3,14 +3,16 @@
 
 use rustedscreep_consts::extra::BODYPART_HITS;
 use rustedscreep_consts::{
-    ATTACK_POWER, Boost, HEAL_POWER, LAB_BOOST_ENERGY, LAB_BOOST_MINERAL, LAB_ENERGY_CAPACITY,
-    LAB_MINERAL_CAPACITY, MAX_CREEP_SIZE, MOVE_COST_PLAIN, Part, Position, ResourceType,
-    RoomCoordinate, RoomName, SPAWN_ENERGY_CAPACITY, StructureType, TOWER_POWER_ATTACK,
-    TOWER_POWER_REPAIR, extension_energy_capacity,
+    ATTACK_POWER, Boost, CREEP_LIFE_TIME, CREEP_SPAWN_TIME, HEAL_POWER, LAB_BOOST_ENERGY,
+    LAB_BOOST_MINERAL, LAB_ENERGY_CAPACITY, LAB_MINERAL_CAPACITY, MAX_CREEP_SIZE, MOVE_COST_PLAIN,
+    Part, Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, SPAWN_ENERGY_CAPACITY,
+    StructureType, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR, extension_energy_capacity,
+    rampart_hits_max,
 };
 
 use super::Gait;
 use super::boosts::*;
+use super::targets::TargetKind;
 use crate::config::{OFFENSE_MMO, OffenseConfig};
 use crate::defense::damage_taken;
 use crate::economy::terminal_range;
@@ -74,6 +76,8 @@ fn input(towers: u8, capacity: u32, stock: &Stock) -> PlanInput<'_> {
         labs: 10,
         stock,
         max_energy: u64::MAX,
+        breach: None,
+        distance: 0,
     }
 }
 
@@ -99,6 +103,21 @@ fn mult_of(part: Part, compound: Option<ResourceType>) -> u32 {
         (_, None) => 1,
         other => panic!("not a boost of that part: {other:?}"),
     }
+}
+
+/// The tick (from 1) a structure of `hits` (at most `max`) falls to `attack` a tick while `repair`
+/// a tick is restored to it first, up to `max`, within `limit` ticks: the combat simulation's
+/// order (ADR-057), played tick by tick.
+fn fall_loop(attack: u32, repair: u32, hits: u32, max: u32, limit: u32) -> Option<u32> {
+    let mut h = hits;
+    for t in 1..=limit {
+        let r = (h + repair).min(max.max(h));
+        if attack >= r {
+            return Some(t);
+        }
+        h = r - attack;
+    }
+    None
 }
 
 /// Every condition of a plan (module docs), recomputed from the constants and the engine model.
@@ -196,6 +215,26 @@ fn assert_holds(p: &SquadPlan, inp: &PlanInput<'_>, cfg: &OffenseConfig) {
         + boost_energy;
     assert_eq!(p.energy, energy);
     assert!(energy <= inp.max_energy);
+    // Condition 5: the squad's ticks at its post, a creep life less the walk and the spawning of
+    // every member after the shortest, and the rampart's fall under the full repair within them,
+    // the repair first, by a tick-by-tick loop.
+    let (a, h) = (p.attacker.len() as u32, p.healer.len() as u32);
+    let parts = a * p.shape.attackers() + h * p.shape.healers();
+    let ticks = CREEP_LIFE_TIME
+        .saturating_sub(inp.distance * u32::from(ROOM_SIZE))
+        .saturating_sub((parts - a.min(h)) * CREEP_SPAWN_TIME);
+    assert_eq!(p.ticks, ticks);
+    match inp.breach {
+        None => assert_eq!(p.breach, None),
+        Some(b) => {
+            let falls = fall_loop(attack, repair, b.hits, b.hits_max, ticks);
+            assert_eq!(p.breach, falls, "the rampart {b:?}");
+            assert!(
+                falls.is_some_and(|t| t <= ticks),
+                "{falls:?} within {ticks}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -483,6 +522,15 @@ fn every_plan_holds_by_the_engine_model() {
             } else {
                 rng.below(40_000)
             },
+            // A rampart to break first in half the cases (condition 5), up to RCL8's most.
+            breach: (rng.below(2) == 0).then(|| {
+                let hits_max = rampart_hits_max(2 + rng.below(7) as u32);
+                Breach {
+                    hits: 1 + rng.below(u64::from(hits_max.min(2_000_000))) as u32,
+                    hits_max,
+                }
+            }),
+            distance: rng.below(6) as u32,
         };
         if let Ok(p) = plan(&inp, &cfg) {
             assert_holds(&p, &inp, &cfg);
@@ -510,6 +558,8 @@ fn the_plan_spends_the_fewest_minerals_of_all_that_hold() {
             labs: 2 + rng.below(9) as u32,
             stock: &stock,
             max_energy: u64::MAX,
+            breach: None,
+            distance: 0,
         };
         let mut all = Vec::new();
         holding(&inp, &OFFENSE_MMO, Limits::ALL, |p| all.push(p));
@@ -584,6 +634,22 @@ fn a_refused_plan_names_the_limit_that_stops_it() {
         ..input(1, small, &stock)
     };
     assert_eq!(plan(&poor, &OFFENSE_MMO), Err(NoPlan::Energy));
+    // Breach: RCL8's fullest rampart, which no plan breaks in a creep life, though plans hold
+    // without it; it is named before the energy, the stock, and the labs.
+    let fortress = PlanInput {
+        breach: Some(Breach {
+            hits: rampart_hits_max(8),
+            hits_max: rampart_hits_max(8),
+        }),
+        max_energy: 100,
+        ..input(1, cap, &empty)
+    };
+    let mut held_without = false;
+    holding(&fortress, &OFFENSE_MMO, Limits::NONE, |_| {
+        held_without = true
+    });
+    assert!(held_without);
+    assert_eq!(plan(&fortress, &OFFENSE_MMO), Err(NoPlan::Breach));
     // And with the limits lifted each holds.
     assert!(plan(&input(1, small, &stock), &OFFENSE_MMO).is_ok());
 }
@@ -1066,4 +1132,99 @@ fn a_split_or_focused_fire_never_reaches_a_working_part() {
         }
     }
     assert!(runs >= 8 * 12, "{runs} runs");
+}
+
+/// Uses: nothing but the order itself (ADR-057). `breach_ticks`' closed form equals the loop that
+/// plays the repair first, up to the maximum, then the strike, over 2000 seeded cases, `None`
+/// exactly when the loop never ends it.
+#[test]
+fn breach_ticks_follow_the_repair_then_the_strike() {
+    let mut rng = Rng(0x00b4_eac4);
+    for case in 0..2000 {
+        let attack = 1 + rng.below(5_000) as u32;
+        let repair = rng.below(5_000) as u32;
+        let hits_max = 1 + rng.below(60_000) as u32;
+        let hits = 1 + rng.below(u64::from(hits_max)) as u32;
+        let b = Breach { hits, hits_max };
+        // Every case ends within this many ticks if it ends at all (net at least 1 a tick).
+        let limit = hits_max + repair + 2;
+        assert_eq!(
+            breach_ticks(attack, repair, &b),
+            fall_loop(attack, repair, hits, hits_max, limit),
+            "case {case}: {attack} against {repair} on {b:?}"
+        );
+    }
+}
+
+/// Uses: `RAMPART_HITS_MAX`, `offense.rampart_hits`. An owned room the atlas counts a rampart in
+/// gets one of `offense.rampart_hits`, at most its level's maximum, which is its maximum; a room
+/// with none, a level that allows none, and a reserved room get none.
+#[test]
+fn breach_for_follows_the_constants() {
+    let cfg = OFFENSE_MMO;
+    for level in 0u8..=8 {
+        let max = rampart_hits_max(u32::from(level));
+        for ramparts in [0u8, 1, 200] {
+            let b = breach_for(TargetKind::Owned { level }, ramparts, &cfg);
+            if ramparts == 0 || max == 0 {
+                assert_eq!(b, None, "RCL{level} {ramparts}");
+            } else {
+                assert_eq!(
+                    b,
+                    Some(Breach {
+                        hits: cfg.rampart_hits.min(max),
+                        hits_max: max,
+                    }),
+                    "RCL{level}"
+                );
+            }
+        }
+    }
+    assert_eq!(breach_for(TargetKind::Reserved { until: 9 }, 3, &cfg), None);
+}
+
+/// A bigger rampart or a farther target never opens a plan: condition 5 only takes plans away
+/// as the rampart's hits rise and the ticks at the post fall.
+#[test]
+fn a_bigger_or_farther_breach_never_opens_a_plan() {
+    let stock = full(100_000);
+    let cfg = OFFENSE_MMO;
+    for level in 6..=8u32 {
+        for towers in 0u8..=3 {
+            let mut last = true;
+            for hits in [0u32, 200_000, 1_000_000, 3_000_000, 10_000_000, 30_000_000] {
+                let inp = PlanInput {
+                    breach: (hits > 0).then_some(Breach {
+                        hits,
+                        hits_max: rampart_hits_max(8),
+                    }),
+                    distance: 2,
+                    ..input(towers, capacity(level), &stock)
+                };
+                let ok = plan(&inp, &cfg).is_ok();
+                assert!(
+                    last || !ok,
+                    "RCL{level} {towers} towers: {hits} opens a plan"
+                );
+                last = ok;
+            }
+            let mut last = true;
+            for distance in 0..=12u32 {
+                let inp = PlanInput {
+                    breach: Some(Breach {
+                        hits: 1_000_000,
+                        hits_max: rampart_hits_max(8),
+                    }),
+                    distance,
+                    ..input(towers, capacity(level), &stock)
+                };
+                let ok = plan(&inp, &cfg).is_ok();
+                assert!(
+                    last || !ok,
+                    "RCL{level} {towers} towers: {distance} rooms opens a plan"
+                );
+                last = ok;
+            }
+        }
+    }
 }

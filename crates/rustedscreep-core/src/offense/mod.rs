@@ -66,7 +66,8 @@
 //! # Boosts
 //!
 //! [`boosts`] (P10.4, ADR-056) sizes the squad a home sends at a target: a duo or a quad of
-//! attackers and healers (the user's "Melee and healers"), from the target's tower count, with the
+//! attackers and healers (the user's "Melee and healers"), from the target's tower count and the
+//! rampart it must break in its life (amendment 1, the user's "Size the plan's attack"), with the
 //! boosts that spend the fewest minerals of those that hold (the user's "Least that holds"); then
 //! the check that every terminal together holds them ("Any terminal") and the home lab that boosts
 //! each compound. P10.6's boost phase pauses the home's reactions to load the labs ("Pause
@@ -102,8 +103,8 @@ mod targets_tests;
 
 pub use allies::{Allies, AllyError, AllyState};
 pub use boosts::{
-    Boosts, Fetch, LabLoad, Load, NoPlan, PlanInput, Shape, SquadPlan, StockCheck, assign_labs,
-    check_stock, home_stock, plan, pooled,
+    Boosts, Breach, Fetch, LabLoad, Load, NoPlan, PlanInput, Shape, SquadPlan, StockCheck,
+    assign_labs, breach_for, breach_ticks, check_stock, home_stock, plan, pooled,
 };
 pub use budget::{Grant, Home, OffenseBudget, Refusal};
 pub use formation::{

@@ -11,7 +11,7 @@ use rustedscreep_consts::{
     extension_energy_capacity, rampart_hits_max,
 };
 
-use super::boosts::{PlanInput, Stock, plan};
+use super::boosts::{PlanInput, Stock, breach_for, plan};
 use super::formation::{MAX_MEMBERS, Member};
 use super::sim::*;
 use super::targets::{ECONOMY, TargetKind, reserved_value};
@@ -777,6 +777,8 @@ fn the_atlas_ticks_follow_the_constants() {
             labs: 10,
             stock: &stock,
             max_energy: u64::MAX,
+            breach: None,
+            distance: 0,
         };
         let p = plan(&input, &cfg).expect("a plan");
         let (a, h) = (p.attacker.len() as u32, p.healer.len() as u32);
@@ -808,6 +810,8 @@ fn a_plan_squad_stands_whole_and_together() {
             labs: 10,
             stock: &stock,
             max_energy: u64::MAX,
+            breach: None,
+            distance: 0,
         };
         let p = plan(&input, &cfg).expect("a plan");
         let s = PlanSquad::new(&p);
@@ -842,7 +846,8 @@ fn a_plan_squad_stands_whole_and_together() {
 }
 
 /// The boost plan and the simulation agree (ADR-056's risk, closed by ADR-055 amendment 1): every
-/// plan for 0 to 4 towers from an RCL6 to RCL8 home, at the plan's own margin, loses no member to
+/// plan for 0 to 4 towers from an RCL6 to RCL8 home, at the plan's own margin, made with and without
+/// an RCL7 target's rampart to break (ADR-056 amendment 1), loses no member to
 /// any defense of its count, with the heals the squads order (the most damaged member first) and
 /// the towers aiming after seeing them.
 #[test]
@@ -856,13 +861,17 @@ fn every_boost_plan_loses_nothing_to_its_towers() {
                 fire_margin_pct: pct,
                 ..OFFENSE_MMO
             };
-            for towers in 0u8..=4 {
+            for (towers, breach) in (0u8..=4).flat_map(|t| {
+                [None, breach_for(TargetKind::Owned { level: 7 }, 5, &cfg)].map(|b| (t, b))
+            }) {
                 let input = PlanInput {
                     towers,
                     capacity: capacity(level),
                     labs: 10,
                     stock: &stock,
                     max_energy: u64::MAX,
+                    breach,
+                    distance: 2,
                 };
                 let Ok(p) = plan(&input, &cfg) else {
                     continue;
@@ -884,20 +893,21 @@ fn every_boost_plan_loses_nothing_to_its_towers() {
                     assert_eq!(
                         (o.lost, o.first_loss),
                         (0, None),
-                        "RCL{level} {pct}% {towers} towers {d:?}"
+                        "RCL{level} {pct}% {towers} towers {breach:?} {d:?}"
                     );
                     plays += 1;
                 }
             }
         }
     }
-    assert!(plays >= 40, "{plays} plays");
+    assert!(plays >= 80, "{plays} plays");
 }
 
-/// The atlas's verdict on a target a home's plan holds against: no loss, so the sortie goes when
-/// its strike breaks the rampart in its ticks under every tower's repair, and aborts with nothing
-/// destroyed when it does not, at the default `offense.rampart_hits` and at a tenth of it. Uses:
-/// `offense.rampart_hits`, TOWER_POWER_REPAIR, the margin.
+/// The atlas's verdict on a target a home's plan, made without its rampart (ADR-056 before its
+/// amendment 1), holds against: no loss, so the sortie goes when its strike breaks the rampart in
+/// its ticks under every tower's repair, and aborts with nothing destroyed when it does not, at the
+/// default `offense.rampart_hits` and at a tenth of it. Uses: `offense.rampart_hits`,
+/// TOWER_POWER_REPAIR, the margin.
 #[test]
 fn the_atlas_verdict_goes_when_the_rampart_breaks_in_time() {
     let stock = stock();
@@ -915,6 +925,8 @@ fn the_atlas_verdict_goes_when_the_rampart_breaks_in_time() {
                 labs: 10,
                 stock: &stock,
                 max_energy: u64::MAX,
+                breach: None,
+                distance: 0,
             };
             let p = plan(&input, &cfg).expect("a plan");
             let s = PlanSquad::new(&p);
@@ -1242,4 +1254,65 @@ fn more_ticks_never_destroy_less() {
             }
         }
     }
+}
+
+/// ADR-056 amendment 1: a plan sized for its target's rampart (`breach_for`, the default
+/// `offense.rampart_hits`) breaks it within its ticks at the post, loses no member to any defense
+/// of its count, destroys value, and is judged go, for targets at levels 4, 7 and 8 two and five
+/// rooms from RCL6 to RCL8 homes. Uses: `offense.rampart_hits`, `RAMPART_HITS_MAX`.
+#[test]
+fn a_plan_sized_for_the_breach_is_judged_go() {
+    let cfg = OFFENSE_MMO;
+    let stock = stock();
+    let mut objectives = Vec::new();
+    let mut judged = 0;
+    for target in [4u8, 7, 8] {
+        for home in 6..=8u32 {
+            for towers in 0u8..=3 {
+                for distance in [2u32, 5] {
+                    let breach = breach_for(TargetKind::Owned { level: target }, 5, &cfg);
+                    let input = PlanInput {
+                        towers,
+                        capacity: capacity(home),
+                        labs: 10,
+                        stock: &stock,
+                        max_energy: u64::MAX,
+                        breach,
+                        distance,
+                    };
+                    let Ok(p) = plan(&input, &cfg) else {
+                        continue;
+                    };
+                    let at = p.breach.expect("a rampart to break");
+                    assert!(at <= p.ticks && p.ticks == intel_ticks(&p, distance));
+                    let s = PlanSquad::new(&p);
+                    let mut fighters = Vec::new();
+                    s.fighters(room(), &mut fighters);
+                    intel_objectives(
+                        TargetKind::Owned { level: target },
+                        5,
+                        0,
+                        &cfg,
+                        &mut objectives,
+                    );
+                    let ts = vec![AT_HAND; usize::from(towers)];
+                    let b = Battle {
+                        squad: &fighters,
+                        towers: &ts,
+                        foe_fire: 0,
+                        objectives: &objectives,
+                        ticks: p.ticks,
+                    };
+                    let v = judge(&b, &cfg);
+                    let case =
+                        format!("RCL{target} from RCL{home}, {towers} towers, {distance} rooms");
+                    assert!(v.go(), "{case}: {v}");
+                    assert_eq!(v.heaviest.loss, 0, "{case}");
+                    assert!(v.worst.value > 0, "{case}");
+                    judged += 1;
+                }
+            }
+        }
+    }
+    assert!(judged >= 40, "{judged} plans judged");
 }

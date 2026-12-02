@@ -1528,9 +1528,11 @@ pub struct OffenseConfig {
     /// / `CREEP_LIFE_TIME`. Unit: energy a room. Safe range 0 to 100000.
     pub distance_cost: u32,
     /// The hits assumed for each rampart of a target, at most its level's `RAMPART_HITS_MAX`; a
-    /// rampart's cost is the WORK parts that dismantle them in a creep life. The default, the most
-    /// a level-3 room's rampart holds, is a guess (the atlas counts ramparts, not their hits).
-    /// Unit: hits. Safe range 1 to `RAMPART_HITS_MAX` at RCL8.
+    /// rampart's cost is the WORK parts that dismantle them in a creep life. It is also the rampart
+    /// a boost plan must break within its life (`offense::boosts::breach_for`, ADR-056 amendment 1)
+    /// and the one the combat simulation strikes first (ADR-057), so a larger guess buys stronger
+    /// attackers. The default, the most a level-3 room's rampart holds, is a guess (the atlas
+    /// counts ramparts, not their hits). Unit: hits. Safe range 1 to `RAMPART_HITS_MAX` at RCL8.
     pub rampart_hits: u32,
     /// A target's cost per hostile creep seen there at its read. The default, 1000, is a guess,
     /// about one small armed creep's body (most creeps seen in a room are its owner's workers).

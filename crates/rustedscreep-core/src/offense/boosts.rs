@@ -57,9 +57,17 @@
 //! 4. Every member steps every tick on plain ground: enough MOVE parts for `MOVE_COST_PLAIN`
 //!    ([`moves_for`], V54, V55), so the formation shares one pace (ADR-055's fatigue sync). On
 //!    swamp (`MOVE_COST_SWAMP`) a step then takes up to 5 ticks, the slowest member's.
+//! 5. When the target has a rampart to break ([`Breach`]), the attackers break it under the full
+//!    repair within the squad's ticks at its post ([`breach_ticks`], [`super::sim::intel_ticks`]):
+//!    the repair first, up to the rampart's maximum, then the strike, as the combat simulation
+//!    plays it (ADR-056 amendment 1, the user's "Size the plan's attack"). Without it a plan
+//!    could beat the repair by a few hits a tick and break nothing in its life, and the
+//!    simulation's verdict would abort every owned target with a rampart (ADR-057).
 //!
 //! The attackers are as large as the home's energy capacity and `MAX_CREEP_SIZE` allow, since
 //! their damage is what clears a target. The healers carry only the HEAL parts condition 2 needs.
+//! So condition 5 is met, when it can be, by an ATTACK boost or a quad, whichever spends the fewest
+//! minerals (below).
 //!
 //! # Which boosts: the least that holds
 //!
@@ -102,9 +110,10 @@ use rustedscreep_consts::extra::BODYPART_HITS;
 use rustedscreep_consts::{
     ATTACK_POWER, Boost, HEAL_POWER, LAB_BOOST_ENERGY, LAB_BOOST_MINERAL, LAB_ENERGY_CAPACITY,
     LAB_MINERAL_CAPACITY, MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_POWER, Part, ResourceType,
-    RoomName, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR,
+    RoomName, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR, rampart_hits_max,
 };
 
+use super::targets::TargetKind;
 use crate::config::OffenseConfig;
 use crate::defense::damage_taken;
 use crate::economy::terminal_range;
@@ -431,6 +440,11 @@ pub struct SquadPlan {
     pub minerals: u64,
     /// The spawns' energy and the boosts'. Unit: energy.
     pub energy: u64,
+    /// The squad's ticks at its post ([`super::sim::intel_ticks`]). Unit: ticks.
+    pub ticks: u32,
+    /// The tick (from 1) the attackers break the target's rampart under the full repair
+    /// ([`breach_ticks`]); `None` when it has none to break. Unit: ticks.
+    pub breach: Option<u32>,
 }
 
 impl SquadPlan {
@@ -494,6 +508,51 @@ pub struct PlanInput<'a> {
     /// The most the whole plan may cost: the home's offense balance at launch, or `u64::MAX` for
     /// no cap. Unit: energy.
     pub max_energy: u64,
+    /// The rampart the attackers must break first ([`breach_for`]); `None` for none.
+    pub breach: Option<Breach>,
+    /// Rooms from the home to the target (`spawning::room_distance`), for the squad's ticks at its
+    /// post. Unit: rooms.
+    pub distance: u32,
+}
+
+/// The rampart a squad must break before anything else (module docs, condition 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Breach {
+    /// Its hits when the squad starts on it. Unit: hit points.
+    pub hits: u32,
+    /// Its most hits, which a repair never passes (V534). Unit: hit points.
+    pub hits_max: u32,
+}
+
+/// The rampart the atlas implies for a target: for an owned room at `level` that the atlas counts
+/// any rampart in, one of `offense.rampart_hits` (the atlas counts ramparts, not their hits), at
+/// most `RAMPART_HITS_MAX` at that level, which is its maximum; `None` for a reserved room, a room
+/// with no rampart, or a level that allows none. The combat simulation's battle from the atlas
+/// strikes the same rampart first ([`super::sim::intel_objectives`]).
+///
+/// Uses: rustedscreep_consts::RAMPART_HITS_MAX (`rampart_hits_max`).
+pub fn breach_for(kind: TargetKind, ramparts: u8, cfg: &OffenseConfig) -> Option<Breach> {
+    let TargetKind::Owned { level } = kind else {
+        return None;
+    };
+    let hits_max = rampart_hits_max(u32::from(level));
+    let hits = cfg.rampart_hits.min(hits_max);
+    (ramparts > 0 && hits > 0).then_some(Breach { hits, hits_max })
+}
+
+/// The tick (from 1) an `attack` a tick breaks `b` while towers restore `repair` a tick to it
+/// first, up to its maximum (module docs, condition 5; the combat simulation's order, ADR-057);
+/// `None` when it never falls. On the first tick it holds `min(max, hits + repair)`; if the strike
+/// leaves it standing, it is below `max − attack`, below `max − repair` while the attack beats the
+/// repair, so the cap never binds again and it loses `attack − repair` a tick: it falls on tick
+/// `1 + ceil((min(max, hits + repair) − attack) / (attack − repair))`. Unit: ticks.
+pub fn breach_ticks(attack: u32, repair: u32, b: &Breach) -> Option<u32> {
+    let restored = b.hits.saturating_add(repair).min(b.hits_max.max(b.hits));
+    if attack >= restored {
+        return Some(1);
+    }
+    let net = attack.checked_sub(repair).filter(|&n| n > 0)?;
+    (restored - attack).div_ceil(net).checked_add(1)
 }
 
 /// Why no plan holds (in the order [`plan`] finds it).
@@ -503,6 +562,9 @@ pub enum NoPlan {
     /// compound (`LAB_MINERAL_CAPACITY`, `LAB_ENERGY_CAPACITY`), even with every compound in
     /// stock, every lab it needs, and no energy cap.
     Beyond,
+    /// None breaks the target's rampart within its ticks at the post (condition 5), even with every
+    /// compound in stock, every lab it needs, and no energy cap.
+    Breach,
     /// Only plans above [`PlanInput::max_energy`] hold.
     Energy,
     /// Only plans with compounds the stock lacks hold.
@@ -515,6 +577,7 @@ impl NoPlan {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Beyond => "beyond what the home can build and boost",
+            Self::Breach => "too weak to break the rampart in its life",
             Self::Energy => "over the energy cap",
             Self::Stock => "short of compounds",
             Self::Labs => "too few labs",
@@ -522,12 +585,15 @@ impl NoPlan {
     }
 }
 
-/// The limits a search keeps: the stock, the home's labs, and [`PlanInput::max_energy`].
+/// The limits a search keeps: the stock, the home's labs, [`PlanInput::max_energy`], and the
+/// breach (condition 5).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
     pub stock: bool,
     pub labs: bool,
     pub energy: bool,
+    /// Condition 5 (module docs).
+    pub breach: bool,
 }
 
 impl Limits {
@@ -536,12 +602,14 @@ impl Limits {
         stock: true,
         labs: true,
         energy: true,
+        breach: true,
     };
     /// None kept.
     pub const NONE: Self = Self {
         stock: false,
         labs: false,
         energy: false,
+        breach: false,
     };
 }
 
@@ -564,9 +632,10 @@ pub fn fire_and_repair(towers: u8, cfg: &OffenseConfig) -> (u32, u32) {
 /// The squad to send against a target with `input.towers` towers (module docs): the plan that
 /// holds and spends the fewest minerals, or why none holds.
 ///
-/// Uses: see [`fire_and_repair`], [`tough_for`], [`moves_for`], [`base_minerals`];
-/// rustedscreep_consts::{ATTACK_POWER, HEAL_POWER, LAB_BOOST_MINERAL, LAB_BOOST_ENERGY,
-/// LAB_MINERAL_CAPACITY, LAB_ENERGY_CAPACITY, MAX_CREEP_SIZE}, `BODYPART_COST`.
+/// Uses: see [`fire_and_repair`], [`tough_for`], [`moves_for`], [`base_minerals`],
+/// [`breach_ticks`], [`super::sim::intel_ticks`]; rustedscreep_consts::{ATTACK_POWER, HEAL_POWER,
+/// LAB_BOOST_MINERAL, LAB_BOOST_ENERGY, LAB_MINERAL_CAPACITY, LAB_ENERGY_CAPACITY,
+/// MAX_CREEP_SIZE}, `BODYPART_COST`.
 pub fn plan(input: &PlanInput<'_>, cfg: &OffenseConfig) -> Result<SquadPlan, NoPlan> {
     if let Some(p) = search(input, cfg, Limits::ALL) {
         return Ok(p);
@@ -574,9 +643,16 @@ pub fn plan(input: &PlanInput<'_>, cfg: &OffenseConfig) -> Result<SquadPlan, NoP
     if search(input, cfg, Limits::NONE).is_none() {
         return Err(NoPlan::Beyond);
     }
+    let breach_only = Limits {
+        breach: true,
+        ..Limits::NONE
+    };
+    if search(input, cfg, breach_only).is_none() {
+        return Err(NoPlan::Breach);
+    }
     let energy_only = Limits {
         energy: true,
-        ..Limits::NONE
+        ..breach_only
     };
     if search(input, cfg, energy_only).is_none() {
         return Err(NoPlan::Energy);
@@ -726,6 +802,25 @@ fn evaluate(
         attack,
         minerals: 0,
         energy: 0,
+        ticks: 0,
+        breach: None,
+    };
+    // Condition 5: the rampart falls within the squad's ticks at its post.
+    let ticks = super::sim::intel_ticks(&plan, input.distance);
+    let breach = match input.breach {
+        Some(b) => {
+            let at = breach_ticks(attack, repair, &b);
+            if limits.breach && at.is_none_or(|t| t > ticks) {
+                return None;
+            }
+            at
+        }
+        None => None,
+    };
+    let plan = SquadPlan {
+        ticks,
+        breach,
+        ..plan
     };
 
     // The loads, the labs and the stock.

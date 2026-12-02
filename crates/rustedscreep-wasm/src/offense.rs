@@ -32,7 +32,9 @@ use rustedscreep_consts::{Part, RoomName};
 use rustedscreep_core::config::OffenseConfig;
 use rustedscreep_core::economy::{Labs, Upgrading};
 use rustedscreep_core::expansion::{RoomIntel, Scouting};
-use rustedscreep_core::offense::boosts::{Stock, check_stock, home_stock, plan, pooled};
+use rustedscreep_core::offense::boosts::{
+    Stock, breach_for, check_stock, home_stock, plan, pooled,
+};
 use rustedscreep_core::offense::sim::MAX_TOWERS;
 use rustedscreep_core::offense::targets::SHOWN;
 use rustedscreep_core::offense::{
@@ -381,7 +383,8 @@ impl OffenseGlue {
 
     /// `rustedscreep.boosts()` (P10.4, ADR-056): the best target and its home, then the boost plan
     /// for it with no energy cap (the home's balance is shown beside it; the launch, P10.6, plans
-    /// within it), or why none holds, then the stock check: ready, the fetches from other
+    /// within it, and sized to break the target's rampart in its ticks at the post, ADR-056
+    /// amendment 1), or why none holds, then the stock check: ready, the fetches from other
     /// terminals, or the compound that is short. The stocks are the labs' last reads of each
     /// terminal (`labs.read_ticks` old at most) with the home's labs added. Last, the combat
     /// simulation's verdict on the plan from the atlas's counts (P10.5, ADR-057): the squad's ticks
@@ -435,6 +438,8 @@ impl OffenseGlue {
             labs: u32::try_from(home.labs.len()).unwrap_or(u32::MAX),
             stock: &pool,
             max_energy: u64::MAX,
+            breach: breach_for(t.kind, t.ramparts, cfg),
+            distance: t.distance,
         };
         let p = match plan(&input, cfg) {
             Ok(p) => p,
@@ -490,6 +495,13 @@ impl OffenseGlue {
             p.minerals,
             p.energy
         );
+        if let Some(at) = p.breach {
+            let _ = write!(
+                out,
+                " | its rampart broken at tick {at} of {} at the post",
+                p.ticks
+            );
+        }
         let mut fetches = Vec::new();
         match check_stock(&p, t.home, &at_home, &others, &mut fetches) {
             StockCheck::Ready => out.push_str(" | stock ready"),

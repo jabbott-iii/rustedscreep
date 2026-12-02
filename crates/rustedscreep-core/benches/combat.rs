@@ -145,6 +145,8 @@ fn combat(c: &mut Criterion) {
             labs: 10,
             stock: &stock,
             max_energy: u64::MAX,
+            breach: None,
+            distance: 0,
         };
         let p = plan(&input, &OFFENSE_MMO).expect("a plan");
         let squad = PlanSquad::new(&p);

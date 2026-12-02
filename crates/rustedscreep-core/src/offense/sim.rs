@@ -117,10 +117,10 @@ use std::fmt;
 
 use rustedscreep_consts::{
     CREEP_LIFE_TIME, CREEP_SPAWN_TIME, LAB_BOOST_ENERGY, Position, ROOM_SIZE, RoomCoordinate,
-    RoomName, StructureType, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR, rampart_hits_max,
+    RoomName, StructureType, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR,
 };
 
-use super::boosts::{SquadPlan, reads};
+use super::boosts::{SquadPlan, breach_for, reads};
 use super::formation::{MAX_MEMBERS, Member};
 use super::heal::plan_heals;
 use super::targets::{ECONOMY, TargetKind, reserved_value};
@@ -780,8 +780,9 @@ fn fight(
 }
 
 /// The objectives a target holds as the atlas counts it (module docs), into `out` (cleared
-/// first): for an owned room at `level`, one rampart of `offense.rampart_hits` (at most
-/// `RAMPART_HITS_MAX` at that level) when `ramparts` > 0 and the level allows one, then every
+/// first): for an owned room at `level`, the boost plan's rampart ([`breach_for`]: one of
+/// `offense.rampart_hits`, at most `RAMPART_HITS_MAX` at that level) when `ramparts` > 0 and the
+/// level allows one, then every
 /// economy structure `CONTROLLER_STRUCTURES` allows there at its type's hits, the most build cost a
 /// hit first (the economy list's order on a tie); for a reserved room, a container a source, worth
 /// [`reserved_value`] of one source.
@@ -798,18 +799,16 @@ pub fn intel_objectives(
     out.clear();
     match kind {
         TargetKind::Owned { level } => {
-            let level = u32::from(level);
-            let max = rampart_hits_max(level);
-            let hits = cfg.rampart_hits.min(max);
-            if ramparts > 0 && hits > 0 {
+            if let Some(b) = breach_for(kind, ramparts, cfg) {
                 out.push(Objective {
                     kind: StructureType::Rampart,
-                    hits,
-                    hits_max: max,
+                    hits: b.hits,
+                    hits_max: b.hits_max,
                     count: 1,
                     value: 0,
                 });
             }
+            let level = u32::from(level);
             let first = out.len();
             for t in ECONOMY {
                 let count = t.controller_structures(level);

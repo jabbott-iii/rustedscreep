@@ -732,7 +732,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
 - Boosts (P10.4, ADR-056, `offense::boosts`): a pure plan of the squad a home sends at a target, a duo or a quad of
   attackers (TOUGH, ATTACK, MOVE) and healers (TOUGH, HEAL, MOVE), sized from the target's tower count at its worst (every
   tower's full fire on one member, their full repair on the attackers' target, times `offense.fire_margin_pct`). Of the 256
-  sets of one compound or none per part type, for each shape, it keeps the set that holds and spends the fewest minerals,
+  sets of one compound or none per part type, for each shape, it keeps the set that holds (since amendment 1, that also
+  breaks the target's counted rampart under every tower's repair within the squad's ticks at its post) and spends the fewest minerals,
   within the stock of every terminal and the home's labs. `check_stock` says which terminals send the home what it lacks, and
   `assign_labs` which home lab boosts each compound. Only `rustedscreep.boosts()` calls it now, on demand from state already
   kept (no JS call); P10.6's boost phase pauses the home's reactions, loads the labs and calls `boostCreep`.
