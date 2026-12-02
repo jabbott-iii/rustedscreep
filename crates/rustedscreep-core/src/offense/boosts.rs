@@ -35,8 +35,8 @@
 //!   creep.
 //!
 //! Both are taken times `offense.fire_margin_pct`, for what the count cannot show: a power
-//! creep's `PWR_OPERATE_TOWER`, or the hostile creeps, whose bodies the atlas does not read
-//! (P10.5's combat simulation weighs those from a fresh read).
+//! creep's `PWR_OPERATE_TOWER`, or the hostile creeps, whose bodies the atlas does not read (the
+//! combat simulation, [`super::sim`], weighs them once P10.6 reads the target room).
 //!
 //! A plan **holds** when:
 //! 1. A member's TOUGH parts hold the loss of two ticks of the whole fire with no heal, so its
@@ -282,7 +282,7 @@ fn parts_cost(part: Part, count: u32) -> u32 {
 
 /// The body as a snapshot read of a creep spawned with it and boosted by `boosts`: each part with
 /// its type's compound.
-fn reads(body: &Body, boosts: &Boosts) -> ([BodyPartRead; MAX_PARTS], usize) {
+pub(crate) fn reads(body: &Body, boosts: &Boosts) -> ([BodyPartRead; MAX_PARTS], usize) {
     let mut out = [BodyPartRead {
         part: Part::Move,
         boost: None,

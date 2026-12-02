@@ -28,7 +28,8 @@
 //! A target's score is its value over its cost, in percent ([`Target::score`]): what a sortie
 //! could destroy or deny, against what it would spend to get there and through the defense. Both
 //! are in energy. The values come from the constants; the weights with no constant behind them are
-//! [`OffenseConfig`] fields, guesses until P10.5's combat simulation sizes a real sortie.
+//! [`OffenseConfig`] fields, guesses; the combat simulation (P10.5, [`super::sim`]) judges a
+//! sortie at the best target but does not change them.
 //! - **Value**, another player's room at level L: the build cost (`CONSTRUCTION_COST`) of every
 //!   economy structure `CONTROLLER_STRUCTURES` allows at L ([`owned_value`]); the economy structures
 //!   are those `.claude/rules/combat.md` lists (spawn, extension, link, storage, terminal,

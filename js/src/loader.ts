@@ -120,7 +120,7 @@ export interface Glue {
   offenseSummary?: () => string;
   /** One line about offense targets: the last ranking, the ally list, the homes, the left-out rooms, the first targets (ADR-054). */
   targetsSummary?: () => string;
-  /** One line about the boost plan for the best target: the squad, its boosts, the stock check (P10.4, ADR-056). */
+  /** One line about the boost plan for the best target: the squad, its boosts, the stock check (P10.4, ADR-056), the combat sim's verdict (P10.5, ADR-057). */
   boostsSummary?: () => string;
   /** The ally list, or an edit of it: `op` "add", "remove" or "clear", and a player's name (ADR-054). */
   allies?: (op?: string, name?: string) => string;
@@ -806,7 +806,7 @@ export class Loader {
     return this.summary('targetsSummary', 'targets summary');
   }
 
-  /** Console command `rustedscreep.boosts()`: the wasm's boost plan for the best target (squad, boosts, stock; ADR-056). */
+  /** Console command `rustedscreep.boosts()`: the wasm's boost plan for the best target (squad, boosts, stock; ADR-056) and its sim verdict (ADR-057). */
   boosts(): string {
     return this.summary('boostsSummary', 'boosts summary');
   }

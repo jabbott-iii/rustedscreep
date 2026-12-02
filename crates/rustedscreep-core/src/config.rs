@@ -1560,9 +1560,17 @@ pub struct OffenseConfig {
     /// this share of their full repair (`TOWER_POWER_REPAIR` each). The plan already assumes
     /// every tower at full power on one member; the margin covers what the atlas's tower count
     /// cannot show, such as a power creep's `PWR_OPERATE_TOWER` or the hostile creeps' damage. The
-    /// default, 125, is a guess until P10.5's combat simulation weighs a fresh read of the
-    /// target. Unit: percent. Safe range 100 to 300.
+    /// default, 125, is a guess. The combat simulation (`offense::sim`, P10.5, ADR-057) applies it
+    /// to every tower's attack and repair as well. Unit: percent. Safe range 100 to 300.
     pub fire_margin_pct: u32,
+    /// The most a sortie may expect to lose, as a share of the value it expects to destroy
+    /// (`offense::sim::judge`, P10.5, ADR-057, the user's "Loss against value"): the energy of the
+    /// members the combat simulation loses (their spawns' and boosts') against the build cost of
+    /// the structures it destroys, under the worst split of the target's towers between fire and
+    /// repair. A sortie that destroys nothing aborts whatever this says. The default, 25, is a guess:
+    /// the target's owner loses at least four times the energy the sortie does. 0 aborts on any
+    /// expected death. Unit: percent. Safe range 0 to 1000.
+    pub abort_loss_pct: u32,
 }
 
 /// The MMO's offense budgets.
@@ -1583,6 +1591,7 @@ pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
     rotate_margin: OFFENSE_ROTATE_MARGIN,
     group_spread: CREEP_RANGED_ACTION_RANGE as u32,
     fire_margin_pct: 125,
+    abort_loss_pct: 25,
 };
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
@@ -1838,7 +1847,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 249;
+pub const FIELD_COUNT: usize = 250;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2600,6 +2609,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(offense, "OffenseConfig", rotate_margin, 0, 100_000, true),
     number!(offense, "OffenseConfig", group_spread, 1, 100, true),
     number!(offense, "OffenseConfig", fire_margin_pct, 100, 300, true),
+    number!(offense, "OffenseConfig", abort_loss_pct, 0, 1_000, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3167,6 +3177,7 @@ mod tests {
             rotate_margin: _,
             group_spread: _,
             fire_margin_pct: _,
+            abort_loss_pct: _,
         } = OFFENSE_MMO;
         let expected: [(&str, &[&str]); 30] = [
             (
@@ -3526,6 +3537,7 @@ mod tests {
                     "rotate_margin",
                     "group_spread",
                     "fire_margin_pct",
+                    "abort_loss_pct",
                 ],
             ),
         ];

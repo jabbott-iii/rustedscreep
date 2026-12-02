@@ -31,14 +31,35 @@
 //!
 //! 1. the most members alive after their own `incoming` damage, less what TOUGH saves
 //!    ([`damage_taken`]), plus their heals, capped at their maximum;
-//! 2. the most effective hits ([`effective_hits`]: the least damage that kills in one tick) left to
+//! 2. the least loss left on the member that carries the most: each member's loss is its maximum
+//!    less its hits at the tick's start plus its heals (capped at the maximum), and the plan
+//!    compares the largest of them. So a member that already lost hits is healed before anyone is
+//!    healed in advance, and two healers split their heals only where that lowers the largest
+//!    loss (ADR-055 amendment 1, the user's "Most damaged first");
+//! 3. the most effective hits ([`effective_hits`]: the least damage that kills in one tick) left to
 //!    the weakest member alive, so the member nearest death is the one healed;
-//! 3. the most heal that restores lost hits rather than spilling over the maximum;
-//! 4. the fewest `rangedHeal` orders;
-//! 5. the first plan found (healers in member order, each trying its targets in member order).
+//! 4. the most heal that restores lost hits rather than spilling over the maximum;
+//! 5. the fewest `rangedHeal` orders;
+//! 6. the first plan found (healers in member order, each trying its targets in member order).
 //!
-//! With no damage anywhere every plan ties on the first three, and the first plan of those with no
-//! ranged heal sends each healer's heal to the first member next to it (itself included).
+//! # Why a loss comes before the weakest member
+//!
+//! Criterion 2 came with the combat simulation (P10.5, ADR-057). Without it, the weakest member by
+//! effective hits, often the smaller healer, kept its heals for itself while a member the towers
+//! shot carried its loss into the next tick. Against towers that aim after seeing the heals, a
+//! one-tower duo's attacker then lost 180 hits a tick until it died (ADR-056's risk). The boost
+//! plan's healers are sized to heal one tick's loss on the member that carries it
+//! ([`super::boosts`]' condition 2), so the heals must go there first.
+//!
+//! With no member carrying a loss every plan ties on criterion 2, and criteria 3 to 6 pre-heal as
+//! before. With no damage anywhere every plan ties on the first four, and the first plan of those
+//! with no ranged heal sends each healer's heal to the first member next to it (itself included).
+//!
+//! # Cost
+//!
+//! A plan worse than the best so far on criteria 1 and 2 cannot win, so its effective hits (a
+//! binary search over [`damage_taken`]) are not computed. The rest are computed at most once per
+//! member and set of healers on it.
 
 use rustedscreep_consts::CREEP_RANGED_ACTION_RANGE;
 
@@ -67,12 +88,13 @@ pub struct HealPlan {
     pub weakest: u32,
 }
 
-/// A plan's merits, compared field by field (module docs): members alive, the weakest one's
-/// effective hits, the heal that restores lost hits, and the ranged heals (negated, so fewer is
-/// greater).
+/// A plan's merits, compared field by field (module docs): members alive, the largest loss left
+/// (negated, so less is greater), the weakest one's effective hits, the heal that restores lost
+/// hits, and the ranged heals (negated, so fewer is greater).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Score {
     alive: u32,
+    less_loss: i64,
     weakest: u32,
     useful: i64,
     fewer_ranged: i64,
@@ -152,44 +174,60 @@ pub fn plan_heals(members: &[Member<'_>], healers: &[bool], incoming: &[u32]) ->
                 }
             }
         }
+        // Criteria 1, 2 and 4 first: a plan worse than the best on 1 and 2 cannot win.
         let mut alive = 0u32;
-        let mut weakest = u32::MAX;
+        let mut largest_loss = 0i64;
         let mut useful = 0i64;
         for (t, m) in members.iter().enumerate() {
-            let (a, x, gain, mask) = (
+            let (a, x, gain) = (
                 after.get(t).copied().unwrap_or(0),
                 max.get(t).copied().unwrap_or(0),
                 heal.get(t).copied().unwrap_or(0),
-                masks.get(t).copied().unwrap_or(0),
             );
             useful += gain.min(x - a).max(0);
-            let end = (a + gain).min(x);
-            if end <= 0 {
-                continue;
+            largest_loss = largest_loss.max(x - (i64::from(m.hits) + gain).min(x));
+            if (a + gain).min(x) > 0 {
+                alive += 1;
             }
-            alive += 1;
-            let eff = match cache.get_mut(t).and_then(|row| row.get_mut(mask)) {
-                Some(Some(e)) => *e,
-                Some(cell) => {
-                    let e = effective_hits(m.parts, u32::try_from(end).unwrap_or(u32::MAX));
-                    *cell = Some(e);
-                    e
+        }
+        let lead = (alive, -largest_loss);
+        if best.is_none_or(|(k, _)| lead >= (k.alive, k.less_loss)) {
+            let mut weakest = u32::MAX;
+            for (t, m) in members.iter().enumerate() {
+                let (a, x, gain, mask) = (
+                    after.get(t).copied().unwrap_or(0),
+                    max.get(t).copied().unwrap_or(0),
+                    heal.get(t).copied().unwrap_or(0),
+                    masks.get(t).copied().unwrap_or(0),
+                );
+                let end = (a + gain).min(x);
+                if end <= 0 {
+                    continue;
                 }
-                None => 0,
+                let eff = match cache.get_mut(t).and_then(|row| row.get_mut(mask)) {
+                    Some(Some(e)) => *e,
+                    Some(cell) => {
+                        let e = effective_hits(m.parts, u32::try_from(end).unwrap_or(u32::MAX));
+                        *cell = Some(e);
+                        e
+                    }
+                    None => 0,
+                };
+                weakest = weakest.min(eff);
+            }
+            if alive == 0 {
+                weakest = 0;
+            }
+            let key = Score {
+                alive,
+                less_loss: -largest_loss,
+                weakest,
+                useful,
+                fewer_ranged: -ranged,
             };
-            weakest = weakest.min(eff);
-        }
-        if alive == 0 {
-            weakest = 0;
-        }
-        let key = Score {
-            alive,
-            weakest,
-            useful,
-            fewer_ranged: -ranged,
-        };
-        if best.is_none_or(|(k, _)| key > k) {
-            best = Some((key, choice));
+            if best.is_none_or(|(k, _)| key > k) {
+                best = Some((key, choice));
+            }
         }
         // The next plan: count up in mixed radix, the last healer fastest. A healer with no option
         // stays at 0.

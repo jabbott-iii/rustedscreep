@@ -20,22 +20,24 @@
 //!
 //! - `rustedscreep.boosts()` ([`OffenseGlue::boosts_summary`], P10.4, ADR-056): the boost plan
 //!   for the best target, made on the call from the ranking, the labs' last reads of every
-//!   terminal's stock and the home's labs, and the home's energy capacity. No JS call.
+//!   terminal's stock and the home's labs, and the home's energy capacity; then the combat
+//!   simulation's verdict on it from the atlas's counts (P10.5, ADR-057). No JS call.
 //!
-//! No sortie launches yet: the combat simulation and the sortie's state machine come in P10.5 and
-//! P10.6, and each spends only through the budget.
+//! No sortie launches yet: the sortie's state machine comes in P10.6, which judges a sortie
+//! before its launch and in the target room, and spends only through the budget.
 
 use std::fmt::Write as _;
 
 use rustedscreep_consts::{Part, RoomName};
 use rustedscreep_core::config::OffenseConfig;
 use rustedscreep_core::economy::{Labs, Upgrading};
-use rustedscreep_core::expansion::Scouting;
+use rustedscreep_core::expansion::{RoomIntel, Scouting};
 use rustedscreep_core::offense::boosts::{Stock, check_stock, home_stock, plan, pooled};
+use rustedscreep_core::offense::sim::MAX_TOWERS;
 use rustedscreep_core::offense::targets::SHOWN;
 use rustedscreep_core::offense::{
-    Allies, AllyState, OffenseBudget, PlanInput, StockCheck, TargetEvent, TargetHome, TargetKind,
-    Targets, allies,
+    AT_HAND, Allies, AllyState, Battle, OffenseBudget, PlanInput, PlanSquad, StockCheck,
+    TargetEvent, TargetHome, TargetKind, Targets, allies, intel_objectives, intel_ticks, judge,
 };
 use rustedscreep_core::persist::frame::{DecodeError, Frame};
 use rustedscreep_core::persist::{LoadError, kind};
@@ -381,8 +383,11 @@ impl OffenseGlue {
     /// for it with no energy cap (the home's balance is shown beside it; the launch, P10.6, plans
     /// within it), or why none holds, then the stock check: ready, the fetches from other
     /// terminals, or the compound that is short. The stocks are the labs' last reads of each
-    /// terminal (`labs.read_ticks` old at most) with the home's labs added.
-    pub fn boosts_summary(&self, labs: &Labs, cfg: &OffenseConfig) -> String {
+    /// terminal (`labs.read_ticks` old at most) with the home's labs added. Last, the combat
+    /// simulation's verdict on the plan from the atlas's counts (P10.5, ADR-057): the squad's ticks
+    /// at its post, go or abort, and the worst defense's outcome (`offense::judge`, 1.5 to 3 ms
+    /// natively for a quad against 3 towers).
+    pub fn boosts_summary(&self, labs: &Labs, scout: &Scouting, cfg: &OffenseConfig) -> String {
         let mut out = String::from("rustedscreep boosts: ");
         let Some(t) = self.targets.best() else {
             out.push_str("no target (rustedscreep.targets() says why)");
@@ -505,6 +510,27 @@ impl OffenseGlue {
                 let _ = write!(out, " | stock short: {missing} more {compound}");
             }
         }
+        // The combat simulation's verdict on the plan, from the atlas's counts (P10.5, ADR-057).
+        let squad = PlanSquad::new(&p);
+        let mut fighters = Vec::new();
+        squad.fighters(t.room, &mut fighters);
+        let sources = scout.atlas().get(t.room).map_or(0, RoomIntel::source_count);
+        let mut objectives = Vec::new();
+        intel_objectives(t.kind, t.ramparts, sources, cfg, &mut objectives);
+        let towers = [AT_HAND; MAX_TOWERS];
+        let ticks = intel_ticks(&p, t.distance);
+        let battle = Battle {
+            squad: &fighters,
+            towers: towers.get(..usize::from(t.towers)).unwrap_or(&towers),
+            foe_fire: 0,
+            objectives: &objectives,
+            ticks,
+        };
+        let _ = write!(
+            out,
+            " | sim, {ticks} ticks at the post: {}",
+            judge(&battle, cfg)
+        );
         out
     }
 

@@ -59,8 +59,9 @@
 //! train), a quad (four creeps on a 2×2 block), and groups of them sent at one target. A formation
 //! moves only on a tick when every member can (fatigue sync), and its members trade places to put
 //! the attackers next to the target and a member about to die out of reach. [`heal`] decides which
-//! member each healer heals, in advance of the tick's damage. Both are pure functions that P10.6's
-//! sortie state machine calls; nothing calls them in play yet.
+//! member each healer heals: the one that carries the most loss first (ADR-055 amendment 1, the
+//! user's "Most damaged first"), else in advance of the tick's damage. Both are pure functions that
+//! P10.6's sortie state machine calls; nothing calls them in play yet.
 //!
 //! # Boosts
 //!
@@ -70,6 +71,16 @@
 //! the check that every terminal together holds them ("Any terminal") and the home lab that boosts
 //! each compound. P10.6's boost phase pauses the home's reactions to load the labs ("Pause
 //! reactions"); until then only `rustedscreep.boosts()` shows a plan.
+//!
+//! # The combat simulation
+//!
+//! [`sim`] (P10.5, ADR-057) plays a squad against a target room tick by tick in the engine's order
+//! (damage through TOUGH, then heals, then the strike on the structures under the towers' repair),
+//! for every split of the towers between fire and repair, and keeps the worst. [`judge`] aborts a
+//! sortie that destroys nothing in its ticks, or whose loss (the energy of the members it loses)
+//! exceeds `offense.abort_loss_pct` of the value (the build cost) of what it destroys (the user's
+//! "Loss against value"). Before a launch the battle comes from the atlas's counts at their worst;
+//! P10.6 judges again from a read of the target room. `rustedscreep.boosts()` shows the verdict.
 
 pub mod allies;
 pub mod boosts;
@@ -82,6 +93,9 @@ pub mod formation;
 #[cfg(test)]
 mod formation_tests;
 pub mod heal;
+pub mod sim;
+#[cfg(test)]
+mod sim_tests;
 pub mod targets;
 #[cfg(test)]
 mod targets_tests;
@@ -97,6 +111,10 @@ pub use formation::{
     quad_anchor, quad_regroup, quad_step, rearrange,
 };
 pub use heal::{HealOrder, HealPlan, plan_heals};
+pub use sim::{
+    AT_HAND, Aim, Battle, Defense, Fighter, Objective, Outcome, PlanSquad, SimTower, Verdict, Why,
+    aims, intel_objectives, intel_ticks, judge,
+};
 pub use targets::{Skip, Target, TargetEvent, TargetHome, TargetKind, Targets};
 
 /// The spawn priority of every offense creep: below every economy and defense role, the lowest of

@@ -736,3 +736,12 @@ offense item spends only through them. Off by default (`offense.enabled`).
   within the stock of every terminal and the home's labs. `check_stock` says which terminals send the home what it lacks, and
   `assign_labs` which home lab boosts each compound. Only `rustedscreep.boosts()` calls it now, on demand from state already
   kept (no JS call); P10.6's boost phase pauses the home's reactions, loads the labs and calls `boostCreep`.
+- Combat simulation (P10.5, ADR-057, `offense::sim`): a pure, allocation-free play of a squad at one post against a target
+  room, tick by tick in the engine's order: the squads' heals (`plan_heals`, the most damaged member first since ADR-055
+  amendment 1), the towers and hostile creeps aiming after seeing them, the damage through TOUGH, then the strikers' live
+  ATTACK parts on the first standing structure after the repairing towers restore it. `judge` plays every split of the towers
+  between fire and repair with three aims and keeps the worst; it aborts a sortie that destroys nothing in its ticks or whose
+  loss (its members' energy) exceeds `offense.abort_loss_pct` of the value (build cost) it destroys. A play stops replaying
+  heals once the members' hits repeat and only replays the strikes. Before a launch the battle is built from the atlas's
+  counts at their worst (`intel_objectives`, `intel_ticks`, `PlanSquad`, `AT_HAND` towers); P10.6 judges again from a read
+  of the target room. Only `rustedscreep.boosts()` calls it now (1.5 to 3 ms natively for a quad against 3 towers).

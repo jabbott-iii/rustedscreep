@@ -1414,6 +1414,62 @@ fn a_full_member_under_fire_is_healed_in_advance() {
     assert_eq!(calm.orders[1].map(|o| o.target), Some(0));
 }
 
+/// Uses: HEAL_POWER, TOWER_POWER_ATTACK. ADR-055 amendment 1: an attacker that already lost hits
+/// is healed before the smaller healer, the weakest by effective hits, is healed in advance. The
+/// old order (the weakest first) would have kept the heal on the healer, as computed here.
+#[test]
+fn a_member_with_a_loss_is_healed_before_the_weakest_is_guarded() {
+    let healer = body(&[(Part::Heal, 5), (Part::Move, 5)]);
+    let tank = body(&[(Part::Attack, 15), (Part::Move, 15)]);
+    let lost = 3 * BODYPART_HITS;
+    let members = [
+        Member {
+            hits: full(&tank) - lost,
+            ..member(tile(10, 10), &tank)
+        },
+        member(tile(11, 10), &healer),
+    ];
+    let shot = TOWER_POWER_ATTACK;
+    let heal = 5 * HEAL_POWER;
+    assert!(heal < lost && shot < full(&healer));
+    let plan = plan_heals(&members, &[false, true], &[shot, shot]);
+    assert_eq!(heals_of(&plan)[1], Some((0, false, heal)), "the loss first");
+    // The old order's pick: the weakest member's effective hits are higher with the healer's heal
+    // on itself (no TOUGH, so effective hits are hits).
+    let weakest_if = |on_tank: u32, on_healer: u32| {
+        (full(&tank) - lost - shot + on_tank).min(full(&healer) - shot + on_healer)
+    };
+    assert!(weakest_if(0, heal) > weakest_if(heal, 0));
+    assert_eq!(plan.weakest, weakest_if(heal, 0));
+}
+
+/// Uses: HEAL_POWER. Two members carry a loss and two healers each heal less than the larger one:
+/// the healers split, one heal each, since that leaves the least loss on either.
+#[test]
+fn heals_split_where_that_lowers_the_largest_loss() {
+    let healer = body(&[(Part::Heal, 1), (Part::Move, 1)]);
+    let tank = body(&[(Part::Attack, 5), (Part::Move, 5)]);
+    let tiles = block_of(tile(10, 10));
+    let members = [
+        member(tiles[0], &healer),
+        member(tiles[1], &healer),
+        Member {
+            hits: full(&tank) - (HEAL_POWER + 8),
+            ..member(tiles[2], &tank)
+        },
+        Member {
+            hits: full(&tank) - (HEAL_POWER + 3),
+            ..member(tiles[3], &tank)
+        },
+    ];
+    let plan = plan_heals(&members, &[true, true, false, false], &[0; 4]);
+    let mut on = [0u32; 4];
+    for o in plan.orders.iter().flatten() {
+        on[usize::from(o.target)] += o.amount;
+    }
+    assert_eq!(on, [0, 0, HEAL_POWER, HEAL_POWER]);
+}
+
 /// Uses: HEAL_POWER, RANGED_HEAL_POWER, CREEP_RANGED_ACTION_RANGE. A healer two or three tiles
 /// away heals at range, a healer farther away or in another room cannot, and a healer that strikes
 /// does not heal.
@@ -1536,11 +1592,14 @@ fn heals_restore_lost_hits_before_spilling() {
 
 /// Seeded random formations: every order is legal (an allowed healer with live HEAL parts, a
 /// target in its room within reach, `rangedHeal` exactly beyond range 1, the power of its parts),
-/// every allowed healer heals, and no other way to assign the heals keeps more members alive or
-/// leaves the weakest more effective hits (an independent search over every assignment).
+/// every allowed healer heals, and no other way to assign the heals keeps more members alive,
+/// leaves less loss on the member that carries the most (ADR-055 amendment 1), or leaves the
+/// weakest more effective hits (an independent search over every assignment).
 #[test]
 fn heal_plans_are_legal_and_best() {
     let mut rng = Rng(0x0dd_ba11_5eed_0002);
+    // Cases where the least loss left (criterion 2) picks another weakest than the old order.
+    let mut decided_by_loss = 0;
     for case in 0..300 {
         let n = 1 + usize::try_from(rng.below(4)).expect("small");
         let bodies: Vec<Vec<BodyPartRead>> = (0..n)
@@ -1614,32 +1673,48 @@ fn heal_plans_are_legal_and_best() {
                 None => assert!(options[h].is_empty(), "case {case}: healer {h} idle"),
             }
         }
-        // The best (alive, weakest) over every assignment, searched independently.
-        let outcome = |gains: &[u32]| -> (u32, u32) {
+        // The best over every assignment by every criterion (alive, least largest loss left,
+        // weakest, useful heal, fewest ranged heals), searched independently with no pruning
+        // (ADR-055 amendment 1: a member's loss is its maximum less its hits at the tick's start
+        // plus its heals, capped).
+        let outcome = |gains: &[u32], ranged: i64| -> (u32, i64, u32, i64, i64) {
             let mut alive = 0;
+            let mut largest_loss = 0i64;
             let mut weakest = u32::MAX;
+            let mut useful = 0i64;
             for (t, m) in members.iter().enumerate() {
+                let max = i64::from(m.hits_max());
+                largest_loss =
+                    largest_loss.max(max - (i64::from(m.hits) + i64::from(gains[t])).min(max));
                 let left =
                     i64::from(m.hits) - i64::from(damage_taken(m.parts, m.hits, incoming[t]));
-                let end = (left + i64::from(gains[t])).min(i64::from(m.hits_max()));
+                useful += i64::from(gains[t]).min(max - left).max(0);
+                let end = (left + i64::from(gains[t])).min(max);
                 if end > 0 {
                     alive += 1;
                     weakest =
                         weakest.min(effective_hits(m.parts, u32::try_from(end).expect("small")));
                 }
             }
-            (alive, if alive == 0 { 0 } else { weakest })
+            let weakest = if alive == 0 { 0 } else { weakest };
+            (alive, -largest_loss, weakest, useful, -ranged)
         };
-        let mut best = (0, 0);
+        let mut best = (0, i64::MIN, 0, i64::MIN, i64::MIN);
+        // The old order's best (alive, weakest), for the coverage count.
+        let mut old_best = (0, 0);
         let mut pick = vec![0usize; n];
         'plans: loop {
             let mut gains = vec![0u32; n];
+            let mut ranged = 0i64;
             for h in 0..n {
-                if let Some(&(t, _, amount)) = options[h].get(pick[h]) {
+                if let Some(&(t, r, amount)) = options[h].get(pick[h]) {
                     gains[t] += amount;
+                    ranged += i64::from(r);
                 }
             }
-            best = best.max(outcome(&gains));
+            let o = outcome(&gains, ranged);
+            best = best.max(o);
+            old_best = old_best.max((o.0, o.2));
             // The next assignment: count up, the last healer fastest.
             let mut h = n;
             loop {
@@ -1654,11 +1729,20 @@ fn heal_plans_are_legal_and_best() {
                 pick[h] = 0;
             }
         }
-        assert_eq!((plan.alive, plan.weakest), best, "case {case}");
+        assert_eq!((plan.alive, plan.weakest), (best.0, best.2), "case {case}");
         let mut gains = vec![0u32; n];
+        let mut ranged = 0i64;
         for o in plan.orders.iter().flatten() {
             gains[usize::from(o.target)] += o.amount;
+            ranged += i64::from(o.ranged);
         }
-        assert_eq!(outcome(&gains), best, "case {case}: the plan's own outcome");
+        // Every criterion, so the pruning of plans worse on the first two changes nothing.
+        assert_eq!(
+            outcome(&gains, ranged),
+            best,
+            "case {case}: the plan's own outcome"
+        );
+        decided_by_loss += usize::from(old_best != (best.0, best.2));
     }
+    assert!(decided_by_loss > 0, "criterion 2 never decided a case");
 }

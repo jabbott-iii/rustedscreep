@@ -1,7 +1,9 @@
 //! Criterion benches for the towers' combat sim (P7.2), native only: one hostile's fight against
 //! six towers (`kill_ticks`, with and without a boosted TOUGH front), its effective hit points
 //! (`effective_hits`), and a whole room's plan with six towers and ten hostiles (assessment and
-//! tower choice). Run with `cargo bench -p rustedscreep-core --bench combat`.
+//! tower choice); and the offense combat simulation's verdict (P10.5, `offense::judge`) on the
+//! boost plan of a home against a target the atlas counts, every defense played. Run with
+//! `cargo bench -p rustedscreep-core --bench combat`.
 
 use std::hint::black_box;
 
@@ -10,12 +12,16 @@ use rustedscreep_consts::{
     Part, Position, ResourceType, RoomCoordinate, RoomName, StructureType, TOWER_CAPACITY,
     TOWER_ENERGY_COST, TOWER_POWER_ATTACK,
 };
-use rustedscreep_core::config::DEFENSE_MMO;
+use rustedscreep_core::config::{DEFENSE_MMO, OFFENSE_MMO};
 use rustedscreep_core::defense::{
     Shot, Threats, TowerControl, effective_hits, kill_ticks, tower_amount,
 };
+use rustedscreep_core::offense::{
+    AT_HAND, Battle, PlanInput, PlanSquad, TargetKind, intel_objectives, intel_ticks, judge, plan,
+};
 use rustedscreep_core::snapshot::{
-    BodyPartRead, BodyRead, Controller, CreepRow, ObjectKey, Snapshot, StructureStatic, TickContext,
+    BodyPartRead, BodyRead, Controller, CreepRow, LAB_RESOURCES, ObjectKey, Snapshot,
+    StructureStatic, TickContext,
 };
 
 fn part(part: Part, boost: Option<ResourceType>) -> BodyPartRead {
@@ -122,6 +128,50 @@ fn combat(c: &mut Criterion) {
             black_box(control.orders().len())
         })
     });
+
+    // The combat simulation's verdict: a home's boost plan (every compound in stock) against a
+    // target of the home's level with ramparts, as the atlas counts it, every defense played.
+    // The last faces more towers than its plan was sized for, so its members die instead of
+    // settling: every tick before the end runs the heal search.
+    let stock = [100_000u32; LAB_RESOURCES.len()];
+    for (towers, facing, level, capacity) in [
+        (1u8, 1u8, 6u8, 2_300u32),
+        (3, 3, 8, 12_900),
+        (3, 5, 8, 12_900),
+    ] {
+        let input = PlanInput {
+            towers,
+            capacity,
+            labs: 10,
+            stock: &stock,
+            max_energy: u64::MAX,
+        };
+        let p = plan(&input, &OFFENSE_MMO).expect("a plan");
+        let squad = PlanSquad::new(&p);
+        let mut fighters = Vec::new();
+        squad.fighters(at(25, 25).room_name(), &mut fighters);
+        let mut objectives = Vec::new();
+        intel_objectives(
+            TargetKind::Owned { level },
+            10,
+            0,
+            &OFFENSE_MMO,
+            &mut objectives,
+        );
+        let ts = vec![AT_HAND; usize::from(facing)];
+        let battle = Battle {
+            squad: &fighters,
+            towers: &ts,
+            foe_fire: 0,
+            objectives: &objectives,
+            ticks: intel_ticks(&p, 2),
+        };
+        let name = format!(
+            "sortie-judge-{}-for-{towers}-facing-{facing}-towers-rcl{level}",
+            p.shape.as_str()
+        );
+        g.bench_function(name, |b| b.iter(|| judge(black_box(&battle), &OFFENSE_MMO)));
+    }
     g.finish();
 }
 
