@@ -1,4 +1,6 @@
-# rustedscreep
+<h1 align="center">
+  <img src=".github/banner.svg" width="100%" alt="rustedscreep: a Screeps: World bot in Rust, compiled to WebAssembly">
+</h1>
 
 rustedscreep is a bot for [Screeps: World](https://screeps.com), the MMO strategy game in which you write the code
 that runs your units, called creeps, instead of steering them by hand. The bot is written in Rust and compiled to
@@ -11,30 +13,55 @@ the game rations each player's CPU time per tick, so CPU spent on wasted work is
 
 Version 0.1. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
 shard3 of the official MMO server, with 20 CPU per tick (the limit of an account without a subscription). Phases P0
-to P6 have passed, and P7, defense, is under way. [`docs/STATUS.md`](docs/STATUS.md) has the details.
+to P9 have passed, and P10, offense, is under way. The build live on shard3 has everything through P9, but most of
+P9's late-game features wait for higher room levels, or more rooms, than the test room has.
+[`docs/STATUS.md`](docs/STATUS.md) has the details.
 
 What it does today:
 
 - **Runs a room from its first spawn.** With no creeps, it spawns workers that harvest, fill the spawn, upgrade the
   room controller, and build. As the room controller level (RCL) rises, static miners take over the sources, and
   haulers, links, and upgraders take over moving the energy. Each creep's body is sized to its job.
-- **Plans the whole base:** spawns, extensions, roads, towers, and the rampart line. It places construction sites
-  from the plan and keeps the ramparts and walls repaired.
+- **Plans the whole base:** spawns, extensions, roads, towers, the rampart line, and, once the room's level allows
+  them and it has a use for them, the terminal, labs, factory, power spawn, and observer. It places construction
+  sites from the plan and keeps the ramparts and walls repaired.
 - **Mines neighboring rooms it does not own** (remote mining): it scouts them, picks the ones that pay, and sends
-  reservers, miners, and haulers. Their creeps come home when armed hostiles show up.
+  reservers, miners, and haulers. When armed hostiles show up, it sends remote defenders if a combat simulation says
+  they win and the fight pays; otherwise its creeps come home.
 - **Defends:** it assesses each hostile creep from its body and boosts, and its towers fire, focused by a combat
-  simulation, and heal.
+  simulation, and heal. When the towers cannot win, it spawns ranged defenders. It activates safe mode (a period in
+  which other players' creeps cannot harm anything in the room) when a core structure would fall or an enemy claimer
+  nears the room controller.
+- **Expands:** an explorer creep, and observers (structures that see a distant room) once a room reaches RCL8, keep
+  an atlas of the rooms nearby: what it last saw in each. The bot ranks the rooms it could claim and plans the best
+  few. When the global control level (GCL, which caps how many rooms a player may own) and the CPU allow another
+  room, it sends a claimer (a creep that takes over the room's controller), then pioneers (workers from the nearest
+  home) to build the new room's first spawn. No claim has run live yet, since no route leaves the test room.
+- **Runs the late game:** it mines minerals into the terminal, runs lab reactions toward the compounds that boost
+  creeps (make their body parts stronger), compresses surplus minerals into bars (a denser form of the same
+  mineral) in the factory, shares the base minerals between terminals, processes power (a resource that raises the
+  account's global power level), drives power creeps (the account's hero units), and turns CPU it has banked but
+  cannot use into pixels (an account resource the market trades).
 - **Signs controllers** in reach with a link to this repository.
 - **Spends CPU by tiers.** Critical work (spawning, defense, and harvesting) always runs. Standard work (hauling,
   upgrading, and building) stops when the bucket (the CPU the game banks from earlier ticks) is critically low.
-  Optional work (planning, scouting, and the signer) runs only when the bucket has CPU to spare.
+  Optional work (planning, scouting, the market, pixels, and the signer) runs only when the bucket has CPU to spare.
+
+Built but off by default (see [Settings](#settings)):
+
+- the storage: the planner can place it, but `planner.storage` is off;
+- trading the base minerals on the market within price, volume, and credit limits (`market.enabled`). Set the
+  limits for your account before you turn it on;
+- offense (P10, not yet live): energy and CPU budgets, target choice that skips the players on an ally list, squad
+  formations, boost planning, a combat simulation that decides whether to attack, and a sortie that stages, boosts,
+  approaches, breaches (breaks through the ramparts), clears, and then claims the room or leaves
+  (`offense.enabled`). It is off because an attack hits a real player.
 
 Not built yet:
 
-- claiming a second room (P8);
-- the storage, the terminal, labs, and the market (P9). The planner can place the storage, but `planner.storage` is
-  off by default;
-- attacking other players (P10 and P11), and room visuals (P12).
+- the nuker and power-creep launch policy (an optional part of P10);
+- the siege breaker (P11), a creep built to dismantle structures under tower fire;
+- room visuals and the final debug tools (P12).
 
 ## Run it on the MMO
 
