@@ -226,6 +226,64 @@ function actSummary() {
 }
 
 /**
+ * Exported to JS as `allies`, for the `rustedscreep.allies(op, name)` console command (ADR-054):
+ * with no `op` the ally list; `"add"` or `"remove"` a player's name (matched whatever its letter
+ * case), or `"clear"`. An edit is written to its segment on the next tick that runs the Standard
+ * tier.
+ * @param {string | null} [op]
+ * @param {string | null} [name]
+ * @returns {string}
+ */
+function allies(op, name) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = isLikeNone(op) ? 0 : passStringToWasm0(op, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(name) ? 0 : passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.allies(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `boostsSummary`, for the `rustedscreep.boosts()` console command (P10.4,
+ * ADR-056): one line with the best target, its home, the boost plan for it or why none holds, the
+ * stock check, and the combat simulation's verdict on the plan (P10.5, ADR-057).
+ * @returns {string}
+ */
+function boostsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.boostsSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `claimsSummary`, for the `rustedscreep.claims()` console command: one line with
  * the candidates' counts, why rooms were left out, the plan running, the best room, and the first
  * candidates with their terms (P8.2, ADR-041).
@@ -527,6 +585,49 @@ function movementSummary() {
         let ret;
         __wbg_call_guard();
         ret = wasm.movementSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `nukesSummary`, for the `rustedscreep.nukes()` console command (P10.7,
+ * ADR-059): the settings and the last launch attempt, each room's nuker, and each nuke in flight.
+ * @returns {string}
+ */
+function nukesSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.nukesSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `offenseSummary`, for the `rustedscreep.offense()` console command (P10.1,
+ * ADR-053): one line with the switch, the CPU share and the launch cap, then per home its yield,
+ * share, charges, and the first refusal a sortie would get now.
+ * @returns {string}
+ */
+function offenseSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.offenseSummary();
         deferred1_0 = ret[0];
         deferred1_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -843,6 +944,28 @@ function snapshotSummary() {
 }
 
 /**
+ * Exported to JS as `sortiesSummary`, for the `rustedscreep.sorties()` console command (P10.6,
+ * ADR-058): one line with the settings and the last launch attempt, then each sortie's home,
+ * target, shape, phase, members, strike, verdict and record.
+ * @returns {string}
+ */
+function sortiesSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.sortiesSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `spawn`, for `rustedscreep.spawn(room, role)`: from the next tick, a spawn of
  * `room` spawns one creep of `role` (worker when omitted) of the room's planned body, once the
  * room holds its cost (P2.3); for an owned room without a spawn, a spawn room within
@@ -892,6 +1015,28 @@ function spawnerSummary() {
         let ret;
         __wbg_call_guard();
         ret = wasm.spawnerSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Exported to JS as `targetsSummary`, for the `rustedscreep.targets()` console command (P10.2,
+ * ADR-054): one line with the last ranking, the ally list's state, the homes, the reasons rooms
+ * were left out, and the first targets.
+ * @returns {string}
+ */
+function targetsSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.targetsSummary();
         deferred1_0 = ret[0];
         deferred1_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -988,6 +1133,10 @@ function __wbg_get_imports() {
             const ret = arg0.amount;
             return ret;
         },
+        __wbg_attack_718f4482a5ad7921: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.attack(arg1);
+            return ret;
+        }, arguments); },
         __wbg_attack_771f6157371b81ef: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.attack(arg1);
             return ret;
@@ -996,6 +1145,10 @@ function __wbg_get_imports() {
             const ret = arg0.body;
             return ret;
         },
+        __wbg_boostCreep_b50708454f46ebdb: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.boostCreep(arg1);
+            return ret;
+        }, arguments); },
         __wbg_boost_a9e9c6b41b38e758: function(arg0) {
             const ret = arg0.boost;
             return isLikeNone(ret) ? 109 : ((__wbindgen_enum_ResourceType.indexOf(ret) + 1 || 109) - 1);
@@ -1031,6 +1184,10 @@ function __wbg_get_imports() {
         __wbg_controller_fb0c168695740499: function(arg0) {
             const ret = arg0.controller;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
+        __wbg_cooldown_652899b3aeb90994: function(arg0) {
+            const ret = arg0.cooldown;
+            return ret;
         },
         __wbg_cooldown_657f3cf96bd6bee3: function(arg0) {
             const ret = arg0.cooldown;
@@ -1300,6 +1457,14 @@ function __wbg_get_imports() {
             const ret = Object.keys(arg0);
             return ret;
         }, arguments); },
+        __wbg_launchNuke_c3796717475c93fa: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.launchNuke(arg1);
+            return ret;
+        }, arguments); },
+        __wbg_launch_room_value_404e23ee09d15e73: function(arg0) {
+            const ret = arg0.launchRoomName;
+            return ret;
+        },
         __wbg_length_186163212ffe79c3: function(arg0) {
             const ret = arg0.length;
             return ret;
@@ -1400,6 +1565,10 @@ function __wbg_get_imports() {
             const ret = Reflect.ownKeys(arg0);
             return ret;
         }, arguments); },
+        __wbg_owner_checked_ad457e3794b21441: function() { return handleError(function (arg0) {
+            const ret = arg0.owner;
+            return ret;
+        }, arguments); },
         __wbg_owner_value_5b5a740859070f68: function(arg0) {
             const ret = arg0.owner;
             return ret;
@@ -1478,6 +1647,10 @@ function __wbg_get_imports() {
             const ret = arg0.rangedHeal(arg1);
             return ret;
         }, arguments); },
+        __wbg_recycleCreep_0bffa966e7f81862: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.recycleCreep(arg1);
+            return ret;
+        }, arguments); },
         __wbg_renew_e30c6ef7243efadf: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.renew(arg1);
             return ret;
@@ -1535,6 +1708,10 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_segments_5ca117c1aa86a9a6: function() { return handleError(function () {
             const ret = RawMemory.segments;
+            return ret;
+        }, arguments); },
+        __wbg_send_08088243f4f2f1a9: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg0.send(__wbindgen_enum_ResourceType[arg1], arg2 >>> 0, arg3);
             return ret;
         }, arguments); },
         __wbg_send_0d6928fbe431bb95: function() { return handleError(function (arg0, arg1, arg2, arg3) {
@@ -1701,6 +1878,10 @@ function __wbg_get_imports() {
             const ret = Game.time;
             return ret;
         },
+        __wbg_time_to_land_b0e28bceb72c081a: function(arg0) {
+            const ret = arg0.timeToLand;
+            return ret;
+        },
         __wbg_transferEnergy_62cd7a46deefacfe: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.transferEnergy(arg1, arg2 >>> 0);
             return ret;
@@ -1738,7 +1919,7 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("string")], shim_idx: 20, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("string")], shim_idx: 21, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_66fc74bf8055cade___convert__closures_____invoke___wasm_bindgen_66fc74bf8055cade___JsValue__wasm_bindgen_66fc74bf8055cade___JsValue__true_);
             return ret;
         },
@@ -2961,6 +3142,41 @@ class Loader {
     pixels() {
         return this.summary('pixelsSummary', 'pixels summary');
     }
+    /** Console command `rustedscreep.offense()`: the wasm's offense budget summary (CPU share, launch cap, homes; ADR-053). */
+    offense() {
+        return this.summary('offenseSummary', 'offense summary');
+    }
+    /** Console command `rustedscreep.targets()`: the wasm's offense target ranking (allies, homes, targets; ADR-054). */
+    targets() {
+        return this.summary('targetsSummary', 'targets summary');
+    }
+    /** Console command `rustedscreep.boosts()`: the wasm's boost plan for the best target (squad, boosts, stock; ADR-056) and its sim verdict (ADR-057). */
+    boosts() {
+        return this.summary('boostsSummary', 'boosts summary');
+    }
+    /** Console command `rustedscreep.sorties()`: the wasm's sorties, each with its phase, members, strike, verdict and record (P10.6, ADR-058). */
+    sorties() {
+        return this.summary('sortiesSummary', 'sorties summary');
+    }
+    /** Console command `rustedscreep.nukes()`: the wasm's nukers and nukes in flight (P10.7, ADR-059). */
+    nukes() {
+        return this.summary('nukesSummary', 'nukes summary');
+    }
+    /**
+     * Console command `rustedscreep.allies(op, name)`: with no argument the ally list; `"add"` or `"remove"` and a
+     * player's name, or `"clear"`. Only strings reach the wasm, which checks the operation and the name.
+     */
+    allies(op, name) {
+        const call = this.glue.allies;
+        if (!call)
+            return 'rustedscreep: this build has no allies export';
+        if (op === undefined && name === undefined)
+            return this.guarded('allies', 'ally list', () => call());
+        if (typeof op !== 'string' || !(name === undefined || typeof name === 'string')) {
+            return 'rustedscreep: give "add" or "remove" and a player\'s name, or "clear", for example rustedscreep.allies("add", "name"); rustedscreep.allies() lists them';
+        }
+        return this.guarded('allies', 'ally list', () => call(op, name));
+    }
     /** Console command `rustedscreep.terminals()`: the wasm's terminal-balancing summary (settings, terminals, sends; ADR-047). */
     terminals() {
         return this.summary('terminalsSummary', 'terminals summary');
@@ -3020,7 +3236,7 @@ class Loader {
 // recovers from traps and aborted ticks (ADR-003). The state machine is in loader.ts; this file wires it
 // to the Screeps runtime. No game logic. The polyfill import must stay first: once strings cross the
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
-const BUILD = ({"id":"8e3cb6a8828b-e77fe513","wasmCrc32":"e77fe513","features":[],"wasmParts":[874392],"inflatedBytes":1829415});
+const BUILD = ({"id":"71652aadc73d-86ca7474","wasmCrc32":"86ca7474","features":[],"wasmParts":[514184,514180],"inflatedBytes":2144742});
 const CONFIG = ({"bootBucketMin":480,"bootSplitTicks":true,"recoveryMode":"halt","backoffWindowTicks":1000,"backoffIncidents":3,"backoffBaseTicks":100,"backoffMaxTicks":3200,"notifyGroupMinutes":60,"trapTestMax":20});
 /** The open-source driver keeps the first 500 characters of a notification; the docs say 1000 (V96). */
 const NOTIFY_MAX = 500;
@@ -3120,6 +3336,12 @@ const glue = {
     powerSummary: powerSummary,
     operatorsSummary: operatorsSummary,
     pixelsSummary: pixelsSummary,
+    offenseSummary: offenseSummary,
+    targetsSummary: targetsSummary,
+    boostsSummary: boostsSummary,
+    sortiesSummary: sortiesSummary,
+    nukesSummary: nukesSummary,
+    allies: allies,
 };
 const loader = new Loader(env, glue, CONFIG, BUILD);
 const routedError = (...args) => {
@@ -3154,7 +3376,11 @@ function routeConsole() {
 // (`rustedscreep.spawn()` cancels), `rustedscreep.opening()`, `rustedscreep.planner()`, `rustedscreep.remote()`,
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
-// `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`.
+// `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
+// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.sorties()`, `rustedscreep.nukes()`,
+// `rustedscreep.allies()` or
+// `rustedscreep.allies("add", "name")`
+// (also "remove", "clear").
 g.rustedscreep = {
     trapTest: (n = 1) => loader.scheduleTraps(Number(n)),
     status: () => loader.status(),
@@ -3188,6 +3414,12 @@ g.rustedscreep = {
     power: () => loader.power(),
     operators: () => loader.operators(),
     pixels: () => loader.pixels(),
+    offense: () => loader.offense(),
+    targets: () => loader.targets(),
+    boosts: () => loader.boosts(),
+    sorties: () => loader.sorties(),
+    nukes: () => loader.nukes(),
+    allies: (op, name) => loader.allies(op, name),
 };
 function loop() {
     try {
