@@ -1685,3 +1685,112 @@ fn a_booked_squads_approach_is_judged_after_the_landing() {
     let v = verdict(&[cover]);
     assert!(v.go(), "{v:?}");
 }
+
+/// ADR-054 amendment 1: a novice home's targets are novice rooms, at which the engine refuses a
+/// launch (V556, V591), so the nuker passes them by with no look; the same room at normal status,
+/// from a normal home, gets the look.
+#[test]
+fn a_novice_target_gets_no_nuke() {
+    let home = room(HOME);
+    let target = room(TARGET);
+    let now = 2_000_000;
+    let ocfg = OffenseConfig {
+        enabled: true,
+        ..OFFENSE_MMO
+    };
+    let snap = {
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::from_raw(now, 20, 500.0, 10_000));
+        let row = snap.rooms.push(home, Controller::Mine { level: 8 });
+        let capacity = capacity_at(8);
+        snap.rooms.set_energy(
+            row,
+            RoomEnergy {
+                available: capacity,
+                capacity,
+            },
+        );
+        snap.nukers.push(home);
+        snap.structures
+            .push(ObjectKey(14), || {
+                Ok(StructureStatic {
+                    kind: StructureType::Observer,
+                    pos: pos(home, 30, 20),
+                })
+            })
+            .expect("observer");
+        let at = pos(home, NUKER.0, NUKER.1);
+        let n = snap
+            .structures
+            .push(ObjectKey(13), || {
+                Ok(StructureStatic {
+                    kind: StructureType::Nuker,
+                    pos: at,
+                })
+            })
+            .expect("nuker");
+        snap.nukers.set_nuker(NukerState {
+            handle: n,
+            at,
+            energy: NUKER_ENERGY_CAPACITY,
+            ghodium: NUKER_GHODIUM_CAPACITY,
+            cooldown: 0,
+        });
+        snap.finish();
+        snap
+    };
+    let mut allies = Allies::default();
+    allies.loaded(RecordLoad::Empty).expect("empty");
+    let labs = Labs::default();
+    for status in [RoomStatus::Novice, RoomStatus::Normal] {
+        let mut atlas = Atlas::default();
+        let mut e = RoomIntel::new(target, now);
+        e.known = true;
+        e.status = status;
+        e.controller = Controller::Foreign { level: 8 };
+        e.controller_tile = Some(tile(25, 25));
+        e.sources = [Some(tile(10, 10)), Some(tile(40, 40)), None, None];
+        e.user = atlas.intern("bob");
+        e.towers = 1;
+        e.safe_charges = 1;
+        atlas.put(e);
+        let mut targets = Targets::default();
+        let homes = [TargetHome {
+            room: home,
+            level: 8,
+            status,
+        }];
+        targets.rank(&atlas, 1, &homes, &allies, now, &ocfg);
+        assert_eq!(
+            targets.list().first().map(|t| t.room),
+            Some(target),
+            "{status:?}: ranked from a home of its status"
+        );
+        let mut budget = OffenseBudget::default();
+        budget.begin(&snap, None, &ocfg);
+        let mut sorties = Sorties::default();
+        sorties.begin(&snap, &ocfg);
+        let mut nukes = Nukes::default();
+        nukes.begin(&snap);
+        let mut commit = Commit::default();
+        nukes.launch(
+            &snap,
+            &mut sorties,
+            &targets,
+            &atlas,
+            &labs,
+            &budget,
+            &allies,
+            &ocfg,
+            &ncfg(),
+            &mut commit,
+        );
+        if status == RoomStatus::Novice {
+            assert!(nukes.looks().is_empty(), "no look at a novice room");
+            assert_eq!(nukes.last_refusal, Some(NoNuke::NoTarget));
+        } else {
+            assert_eq!(nukes.looks(), [target], "{:?}", nukes.last_refusal);
+        }
+        assert!(nukes.orders().is_empty());
+    }
+}

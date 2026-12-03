@@ -13,8 +13,8 @@ use rustedscreep_consts::{
 
 use super::allies::{self, Allies, AllyError, AllyState, MAX_ALLIES, MAX_NAME};
 use super::targets::{
-    ECONOMY, Skip, TargetEvent, TargetHome, TargetKind, Targets, judge, owned_value, rampart_cost,
-    rank_key, reserved_value, safe_mode_ready, sortie_end, tower_cost,
+    ECONOMY, Skip, TargetEvent, TargetHome, TargetKind, Targets, judge, open_to, owned_value,
+    rampart_cost, rank_key, reserved_value, safe_mode_ready, sortie_end, tower_cost,
 };
 use crate::config::{OFFENSE_MMO, OffenseConfig};
 use crate::expansion::{Atlas, Reserved, RoomIntel};
@@ -1034,4 +1034,85 @@ fn a_schema_1_entry_is_never_ranked() {
         judge(entry, &old, &homes(), &allies(&[]), NOW, &cfg()).map(|t| t.room),
         Err(Skip::Unnamed)
     );
+}
+
+/// ADR-054 amendment 1 (the user's "Allow same-area targets" and "Same status only"): a novice
+/// room is open to attack from a home in a novice area too (V584, V515: no attack checks a room's
+/// status), and funded only by such a home; a respawn or closed room never is; a normal room only
+/// from a normal home.
+#[test]
+fn a_novice_room_is_a_target_only_from_a_novice_home() {
+    let all = [
+        RoomStatus::Normal,
+        RoomStatus::Novice,
+        RoomStatus::Respawn,
+        RoomStatus::Closed,
+    ];
+    for status in all {
+        for home in all {
+            let open = (status == RoomStatus::Normal && home == RoomStatus::Normal)
+                || (status == RoomStatus::Novice && home == RoomStatus::Novice);
+            assert_eq!(open_to(status, home), open, "{status:?} from {home:?}");
+        }
+    }
+    let c = cfg();
+    let friends = allies(&[]);
+    let mut atlas = Atlas::default();
+    let base = owned(&mut atlas, "E6N5", 4, "bob");
+    let level = u8::try_from(c.min_level).expect("level");
+    let home_of = |name: &str, status: RoomStatus| TargetHome {
+        room: room(name),
+        level,
+        status,
+    };
+    let judge_one = |e: &RoomIntel, homes: &[TargetHome]| {
+        judge(e, &atlas, homes, &friends, NOW, &c).map(|t| (t.room, t.home))
+    };
+    let novice = RoomIntel {
+        status: RoomStatus::Novice,
+        ..base
+    };
+    // From a normal home: protected, as before.
+    assert_eq!(judge_one(&novice, &homes()), Err(Skip::Protected));
+    // From a novice home: a target, funded by it.
+    let inside = [home_of(HOME, RoomStatus::Novice)];
+    assert_eq!(judge_one(&novice, &inside), Ok((room("E6N5"), room(HOME))));
+    // A normal room from the novice home alone: no home of its status.
+    assert_eq!(judge_one(&base, &inside), Err(Skip::NoHome));
+    // A respawn or closed room: protected whatever the homes, its own status's included.
+    for status in [RoomStatus::Respawn, RoomStatus::Closed] {
+        let e = RoomIntel { status, ..base };
+        assert_eq!(judge_one(&e, &inside), Err(Skip::Protected), "{status:?}");
+        assert_eq!(
+            judge_one(&e, &[home_of(HOME, status)]),
+            Err(Skip::Protected),
+            "{status:?} from its own status"
+        );
+    }
+    // With a normal home nearer and a novice one farther, the novice home funds the novice room,
+    // and the normal home the normal one.
+    let far = "E8N5";
+    assert!(room_distance(room(far), room("E6N5")) <= c.max_distance);
+    assert!(room_distance(room(HOME), room("E6N5")) < room_distance(room(far), room("E6N5")));
+    let both = [
+        home_of(HOME, RoomStatus::Normal),
+        home_of(far, RoomStatus::Novice),
+    ];
+    assert_eq!(judge_one(&novice, &both), Ok((room("E6N5"), room(far))));
+    assert_eq!(judge_one(&base, &both), Ok((room("E6N5"), room(HOME))));
+    // The ranking: the novice room from the novice home, and not from the normal one.
+    let mut ranked_atlas = Atlas::default();
+    let e = owned(&mut ranked_atlas, "E6N5", 4, "bob");
+    put(
+        &mut ranked_atlas,
+        RoomIntel {
+            status: RoomStatus::Novice,
+            ..e
+        },
+    );
+    let mut t = Targets::default();
+    t.rank(&ranked_atlas, 1, &inside, &friends, NOW, &c);
+    assert_eq!(t.list().first().map(|t| t.room), Some(room("E6N5")));
+    t.rank(&ranked_atlas, 2, &homes(), &friends, NOW, &c);
+    assert!(t.list().is_empty());
 }

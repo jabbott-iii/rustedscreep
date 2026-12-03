@@ -100,7 +100,9 @@ use crate::expansion::{Atlas, in_observer_range};
 use crate::intents::{CreepIntent, IntentBuffer, Outcome, Target as IntentTarget};
 use crate::movement::{MoveTo, Movement, Tile};
 use crate::scheduler::{Commit, Fault, Tier};
-use crate::snapshot::{Controller, CreepHandle, CreepStore, NukerRead, Snapshot, StructureHandle};
+use crate::snapshot::{
+    Controller, CreepHandle, CreepStore, NukerRead, RoomStatus, Snapshot, StructureHandle,
+};
 use crate::spawning::{BodySpec, EnergyBudget, Role, SpawnRequest, Spawner, room_distance};
 
 /// The spawn priority of a ghodium hauler: offense's ([`PRIORITY_OFFENSE`]), below every economy
@@ -1476,7 +1478,12 @@ impl Nukes {
             if judged >= MAX_JUDGED {
                 break;
             }
+            // The engine refuses a launch at a novice or respawn room (V556, V591), which a novice
+            // home's targets are (ADR-054 amendment 1).
             if !in_nuke_range(home, t.room)
+                || !atlas
+                    .get(t.room)
+                    .is_some_and(|e| e.status == RoomStatus::Normal)
                 || self.refused.iter().any(|&(r, _)| r == t.room)
                 || self.flights.iter().any(|f| f.target == Some(t.room))
                 || sorties.list().iter().any(|s| s.target == t.room)

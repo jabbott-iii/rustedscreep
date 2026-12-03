@@ -1307,3 +1307,31 @@ fn the_audits_aborts() {
         assert_eq!(next(phase, 0, 0, 1, &f, &c), Next::Abort(Abort::NoWay));
     }
 }
+
+/// ADR-054 amendment 1: the atlas bars a sortie at a respawn or closed room, never at a novice or
+/// normal one (the launch matched the statuses, and the route search refuses a mismatch live).
+#[test]
+fn a_novice_target_is_not_barred_by_the_atlas() {
+    use super::allies::Allies;
+    use super::sorties::atlas_bar;
+    use crate::expansion::{Atlas, RoomIntel};
+    use crate::signing::RecordLoad;
+    use crate::snapshot::{Controller, RoomStatus};
+
+    let now = 1_000_000;
+    let mut atlas = Atlas::default();
+    let mut e = RoomIntel::new(room(), now);
+    e.known = true;
+    e.controller = Controller::Foreign { level: 4 };
+    e.user = atlas.intern("bob");
+    let mut allies = Allies::default();
+    allies.loaded(RecordLoad::Empty).expect("empty");
+    let bar = |status: RoomStatus| {
+        let e = RoomIntel { status, ..e };
+        atlas_bar(Some(&e), &atlas, &allies, now)
+    };
+    assert_eq!(bar(RoomStatus::Normal), None);
+    assert_eq!(bar(RoomStatus::Novice), None);
+    assert_eq!(bar(RoomStatus::Respawn), Some(Bar::Closed));
+    assert_eq!(bar(RoomStatus::Closed), Some(Bar::Closed));
+}

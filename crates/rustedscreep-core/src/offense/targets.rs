@@ -12,13 +12,19 @@
 //! - No invader core stands there (an NPC's, not a player's).
 //! - The atlas has the holder's name ([`RoomIntel::user`]): without it the ally check cannot run.
 //! - The holder is not on the ally list ([`Allies::spares`], whatever the letter case).
-//! - The room is not in a protected area: its status is normal, not novice, respawn, or closed
-//!   (V510 to V515). The engine refuses no attack for a room's status; only the start areas' walls
-//!   keep outsiders out, so the bot leaves those rooms alone itself (SPEC §4a).
+//! - The room is not in a protected area ([`open_to`]): its status is normal, or novice while a
+//!   home is in a novice area too; never respawn or closed (V510 to V515, V584). The engine refuses
+//!   no attack for a room's status; only the start areas' walls keep outsiders out, so the bot
+//!   leaves a room alone itself where those walls would (SPEC §4a). From inside a novice area the
+//!   rooms of that area are open to attack (ADR-054 amendment 1, the user's "Allow same-area
+//!   targets"). No read tells which side of an area's inner walls a room is on (V575 to V582): a
+//!   room of another quarter ranks too, and a squad an inner wall stops stalls until its life
+//!   abort sends it home (the user's "Same status only"). A novice owner's safe mode has no
+//!   cooldown (V588), so such rooms rank last while a charge is left.
 //! - No safe mode is active there now. Another owner's safe mode turns every attack into a no-op
 //!   (V280, V516).
-//! - A home funds it: an owned room at `offense.min_level` or above, of the same (normal) status,
-//!   within `offense.max_distance` rooms. The nearest such home is its home.
+//! - A home funds it: an owned room at `offense.min_level` or above, of the same status (normal,
+//!   or novice), within `offense.max_distance` rooms. The nearest such home is its home.
 //!
 //! The ally list must be trusted before anything is ranked ([`Allies::trusted`]): until it loads,
 //! no room is a target.
@@ -149,7 +155,8 @@ pub enum Skip {
     Unnamed,
     /// The holder is on the ally list.
     Ally,
-    /// A novice, respawn, or closed room.
+    /// A respawn or closed room, or a novice one with no home in a novice area at
+    /// `offense.min_level` ([`open_to`], ADR-054 amendment 1).
     Protected,
     /// Its owner's safe mode is active.
     SafeMode,
@@ -309,6 +316,17 @@ pub fn safe_mode_ready(e: &RoomIntel, horizon: u32) -> bool {
     e.downgrade_at == 0 || e.downgrade_at.saturating_sub(e.seen) >= least_downgrade(level)
 }
 
+/// Whether a room of `status` may be attacked from a home of `home` status (module docs, ADR-054
+/// amendment 1): a normal room from a normal home, and a novice room from a home in a novice area
+/// too (V584, V515: no attack checks a room's status; only the area's walls keep outsiders out).
+/// A respawn or closed room never.
+pub const fn open_to(status: RoomStatus, home: RoomStatus) -> bool {
+    matches!(
+        (status, home),
+        (RoomStatus::Normal, RoomStatus::Normal) | (RoomStatus::Novice, RoomStatus::Novice)
+    )
+}
+
 /// Judges one room of the atlas at `now` (module docs): its target, or the first check it fails.
 /// `homes` are every owned room; those below `offense.min_level` fund nothing.
 pub fn judge(
@@ -340,7 +358,9 @@ pub fn judge(
     if allies.spares(name) {
         return Err(Skip::Ally);
     }
-    if e.status != RoomStatus::Normal {
+    // A start area's room is protected unless a home is in one too; a normal room unreachable
+    // from a novice home has no home of its status (below).
+    if e.status != RoomStatus::Normal && !homes.iter().any(|h| open_to(e.status, h.status)) {
         return Err(Skip::Protected);
     }
     if now < e.safe_until {

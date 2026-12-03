@@ -331,7 +331,19 @@ fn center(room: RoomName) -> Option<Position> {
 /// Why the atlas says `e` can no longer be attacked (module docs of [`super::sortie`]). With no
 /// entry (the atlas not loaded yet after a reset, or the room dropped from it) nothing is known,
 /// so nothing bars the sortie: a reset must not end every sortie out (the hot-path review).
-fn atlas_bar(e: Option<&RoomIntel>, atlas: &Atlas, allies: &Allies, now: u32) -> Option<Bar> {
+///
+/// A respawn or closed room bars it; a novice one does not (ADR-054 amendment 1). The launch
+/// already matched the target's status to its home's ([`super::targets::open_to`]), and the route
+/// search refuses a room whose live status differs from the home's, so a mismatch cannot arise
+/// unseen; comparing the atlas's status, read every `scout.refresh_ticks`, with the home's, read
+/// every `offense.score_ticks`, would only abort sorties while a novice area ends (the hot-path
+/// review of the amendment).
+pub(super) fn atlas_bar(
+    e: Option<&RoomIntel>,
+    atlas: &Atlas,
+    allies: &Allies,
+    now: u32,
+) -> Option<Bar> {
     let e = e?;
     let held = matches!(e.controller, IntelController::Foreign { .. })
         || matches!(e.reserved, Reserved::Other { until } if until > now);
@@ -340,7 +352,7 @@ fn atlas_bar(e: Option<&RoomIntel>, atlas: &Atlas, allies: &Allies, now: u32) ->
     };
     if allies.spares(name) {
         Some(Bar::Ally)
-    } else if e.status != RoomStatus::Normal {
+    } else if !matches!(e.status, RoomStatus::Normal | RoomStatus::Novice) {
         Some(Bar::Closed)
     } else if now < e.safe_until {
         Some(Bar::SafeMode)

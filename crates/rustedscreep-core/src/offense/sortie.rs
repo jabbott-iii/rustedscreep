@@ -106,7 +106,7 @@ pub enum Bar {
     Ally,
     /// Its owner's safe mode is active: no attack lands (V516).
     SafeMode,
-    /// Its room is closed, novice or respawn (ADR-054).
+    /// Its room is closed or respawn (ADR-054; a novice room no longer, its amendment 1).
     Closed,
     /// No other player owns or reserves it any more.
     Lost,

@@ -41,7 +41,8 @@
 //! [`Targets`] (P10.2, ADR-054) ranks the rooms of the atlas that other players hold, from what
 //! the scouts last saw, and never ranks a room of a player on the ally list ([`Allies`], kept in
 //! its own segment and edited from the console) or a room no attack could touch (an active safe
-//! mode, a novice or respawn area). A sortie launches at the best one that goes (P10.6). The ally list
+//! mode, a respawn area, or a novice area the home is outside of: from inside one, its rooms are
+//! open, ADR-054 amendment 1). A sortie launches at the best one that goes (P10.6). The ally list
 //! applies to offense only: the towers and defenders still fire at every hostile (the user's
 //! "Offense only for now").
 //!
