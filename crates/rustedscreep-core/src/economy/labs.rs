@@ -18,7 +18,9 @@
 //!   (`ResourceType::reaction_components`, V409) whose two reagents the terminal holds: a step runs
 //!   when both reagents hold at least the least of its shortfall and `labs.batch_min`, else its
 //!   first short reagent's own step is looked for, down to the base minerals. A target that needs a
-//!   base mineral the terminal lacks is passed over. A job makes at most `LAB_MINERAL_CAPACITY`, a
+//!   base mineral the terminal lacks is passed over. After the seven, a room with a nuker has
+//!   ghodium as a last target, its goal the ghodium its nuker lacks ([`pick_with`],
+//!   [`Labs::set_ghodium_goals`]; P10.7, ADR-059, the user's "Labs make it"). A job makes at most `LAB_MINERAL_CAPACITY`, a
 //!   source lab's load, so one empty output always has room for the whole product (V410, V411).
 //! - **Its phases** ([`Phase`]). While it runs, the lab hauler loads each source lab with its
 //!   reagent from the terminal up to the job's amount, and every output reacts when its cooldown
@@ -161,14 +163,27 @@ pub struct Step {
 /// Uses: `LAB_REACTION_AMOUNT`, `LAB_MINERAL_CAPACITY`, `REACTIONS`
 /// (`ResourceType::reaction_components`, V409).
 pub fn pick(stock: &Stock, cfg: &LabsConfig) -> Option<Step> {
+    pick_with(stock, cfg, 0)
+}
+
+/// [`pick`], with ghodium as a last target of goal `ghodium` after [`TARGETS`] (P10.7, ADR-059,
+/// the user's "Labs make it": a room with a nuker makes the ghodium the nuker lacks, after every
+/// boost compound; `offense::nukes::Nukes::ghodium_goals`). A goal of 0 is no target.
+///
+/// Uses: `LAB_REACTION_AMOUNT`, `LAB_MINERAL_CAPACITY`, `REACTIONS` (G from ZK and UL, V563).
+pub fn pick_with(stock: &Stock, cfg: &LabsConfig, ghodium: u32) -> Option<Step> {
     let min = cfg.batch_min.max(LAB_REACTION_AMOUNT);
-    TARGETS.iter().zip(goals(cfg)).find_map(|(&target, goal)| {
-        let have = stock_of(stock, target);
-        if goal == 0 || have.saturating_add(min) > goal {
-            return None;
-        }
-        step_for(stock, target, goal.saturating_sub(have), min, 0)
-    })
+    TARGETS
+        .iter()
+        .zip(goals(cfg))
+        .chain(core::iter::once((&ResourceType::Ghodium, ghodium)))
+        .find_map(|(&target, goal)| {
+            let have = stock_of(stock, target);
+            if goal == 0 || have.saturating_add(min) > goal {
+                return None;
+            }
+            step_for(stock, target, goal.saturating_sub(have), min, 0)
+        })
 }
 
 /// The step that brings `want` more of `product` closest (module docs, [`pick`]): `product`'s own
@@ -456,6 +471,9 @@ pub enum LabEvent {
 #[derive(Clone, Debug)]
 pub struct LabRoom {
     pub name: RoomName,
+    /// The ghodium the room's terminal should hold for its nuker (P10.7, ADR-059,
+    /// [`Labs::set_ghodium_goals`]): a last target after [`TARGETS`]; 0 for none. Unit: units.
+    pub ghodium: u32,
     /// Whether this tick read the room.
     pub read: bool,
     /// The last read: its terminal and stock.
@@ -610,6 +628,7 @@ impl Labs {
                         next_react: None,
                         held_until: 0,
                         boosts: Vec::new(),
+                        ghodium: 0,
                         fresh: true,
                         seen_tick: now,
                         stats: LabStats::default(),
@@ -674,6 +693,18 @@ impl Labs {
         }
     }
 
+    /// Sets each room's ghodium goal (P10.7, ADR-059, `offense::nukes::Nukes::ghodium_goals`): the
+    /// ghodium its nuker lacks, a lab target after every boost compound; every other room has
+    /// none. Call after [`Self::begin`] and before the `labs` job.
+    pub fn set_ghodium_goals(&mut self, goals: &[(RoomName, u32)]) {
+        for r in &mut self.rooms {
+            r.ghodium = goals
+                .iter()
+                .find(|(room, _)| *room == r.name)
+                .map_or(0, |&(_, g)| g);
+        }
+    }
+
     pub fn plan_room(
         &mut self,
         unit: u32,
@@ -701,8 +732,9 @@ impl Labs {
             // Whether the room wants labs changes only with what a read sees.
             r.wants = cfg.enabled
                 && (!r.labs.is_empty()
-                    || r.seen
-                        .is_some_and(|s| s.terminal.is_some() && pick(&s.stock, cfg).is_some()));
+                    || r.seen.is_some_and(|s| {
+                        s.terminal.is_some() && pick_with(&s.stock, cfg, r.ghodium).is_some()
+                    }));
         }
         if !cfg.enabled {
             r.wants = false;
@@ -1106,7 +1138,7 @@ impl LabRoom {
                 if !ready {
                     return None;
                 }
-                let step = pick(&self.seen?.stock, cfg)?;
+                let step = pick_with(&self.seen?.stock, cfg, self.ghodium)?;
                 self.job = Some(Job {
                     product: step.product,
                     reagents: step.reagents,

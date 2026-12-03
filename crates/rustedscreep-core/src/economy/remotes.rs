@@ -2081,6 +2081,7 @@ impl Remotes {
             | Role::LabHauler
             | Role::FactoryHauler
             | Role::PowerHauler
+            | Role::NukeHauler
             | Role::Attacker
             | Role::Healer => {}
         }

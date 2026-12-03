@@ -47,6 +47,9 @@
 //! only (V362), and that tick's snapshot reads it. No look goes out when nothing is due. A look
 //! whose room is not visible on the next tick (a room past the world's border, which `observeRoom`
 //! accepts by its name, V358, or a refused call) marks the room unreachable, so it waits too.
+//! Another module may ask for a room first ([`Scouting::set_priority`]; P10.7, ADR-059: a nuke's
+//! aim, its target looked at again before its booking, or a lost nuke's target after a reset):
+//! each observer in range of one that is not visible takes it ahead of its own due rooms.
 
 mod atlas;
 pub mod claim;
@@ -205,11 +208,22 @@ pub struct Scouting {
     /// A record loaded this global: its rooms held by another player with no name read are made
     /// due once, on the next tick (a schema 1 record names no player; ADR-054).
     rename: bool,
+    /// Rooms another module asks the observers to look at first this tick (P10.7, ADR-059: a
+    /// nuke's aim, or a lost nuke's target), [`Self::set_priority`].
+    priority: Vec<RoomName>,
 }
 
 impl Scouting {
     pub fn atlas(&self) -> &Atlas {
         &self.atlas
+    }
+
+    /// Sets the rooms the observers look at first this tick (P10.7, ADR-059,
+    /// `offense::nukes::Nukes::looks`): each observer in range of one takes it, ahead of its own
+    /// due rooms. Call before [`Self::observe`].
+    pub fn set_priority(&mut self, rooms: &[RoomName]) {
+        self.priority.clear();
+        self.priority.extend_from_slice(rooms);
     }
 
     pub fn explorer(&self) -> Option<&Explorer> {
@@ -1092,6 +1106,17 @@ impl Scouting {
             let Ok(row) = u32::try_from(row) else {
                 continue;
             };
+            // P10.7: a room another module asked for first, not visible this tick.
+            if let Some(room) = self.priority.iter().copied().find(|&r| {
+                in_observer_range(from, r)
+                    && rooms.row_of(r).is_none()
+                    && !self.looks.iter().any(|l| l.room == r)
+            }) {
+                self.looks.push(Look { row, room });
+                self.stats.looks = self.stats.looks.saturating_add(1);
+                commit.add(INTENT_CPU_COST);
+                continue;
+            }
             let mut best: Option<(u32, u32, u16, RoomName)> = None;
             for dx in -range..=range {
                 for dy in -range..=range {

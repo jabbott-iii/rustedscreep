@@ -88,6 +88,9 @@ pub enum Role {
     /// terminal to the power spawn whenever the power spawn has room for a whole load. At most
     /// one a room.
     PowerHauler,
+    /// A nuke hauler (P10.7, ADR-059): CARRY and MOVE parts; it carries ghodium from its room's
+    /// terminal to the nuker. At most one a room.
+    NukeHauler,
     /// An attacker (P10.6, ADR-058): TOUGH, ATTACK and MOVE parts of a sortie's boost plan
     /// (`offense::boosts`, ADR-056); it strikes the target room's structures next to its healers.
     /// A remote role: its name carries the target room.
@@ -99,7 +102,7 @@ pub enum Role {
 
 impl Role {
     /// Every role, in a fixed order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Worker,
         Self::Miner,
         Self::Hauler,
@@ -120,6 +123,7 @@ impl Role {
         Self::PowerHauler,
         Self::Attacker,
         Self::Healer,
+        Self::NukeHauler,
     ];
 
     /// The first byte of the role's creep names. Never change or reuse one (see the module docs).
@@ -143,6 +147,7 @@ impl Role {
             Self::LabHauler => b'l',
             Self::FactoryHauler => b'f',
             Self::PowerHauler => b'o',
+            Self::NukeHauler => b'q',
             Self::Attacker => b'a',
             Self::Healer => b'b',
         }
@@ -187,6 +192,7 @@ impl Role {
             Self::LabHauler => "lab hauler",
             Self::FactoryHauler => "factory hauler",
             Self::PowerHauler => "power hauler",
+            Self::NukeHauler => "nuke hauler",
             Self::Attacker => "attacker",
             Self::Healer => "healer",
         }
@@ -482,7 +488,7 @@ mod tests {
             "w",
             "wW1N1",
             "wW1N1-",
-            "qW1N1-1",
+            "zW1N1-1",
             "WW1N1-1",
             "ww1n1-1",
             "wW01N1-1",
@@ -595,7 +601,7 @@ mod tests {
             Role::ALL.map(Role::code),
             [
                 b'w', b'm', b'h', b'u', b's', b'r', b'n', b'c', b'g', b'd', b'p', b'x', b'k', b'e',
-                b't', b'l', b'f', b'o', b'a', b'b'
+                b't', b'l', b'f', b'o', b'a', b'b', b'q'
             ],
             "never change or reuse a code"
         );

@@ -67,7 +67,8 @@ pub use labs::{
     BoostLoad, Job as LabJob, LabEvent, LabRoom, LabStats, Labs, Member as LabMember,
     PRIORITY_LAB_HAULER, Phase as LabPhase, ReactionOrder, Step as LabStep, TARGETS as LAB_TARGETS,
     Task as LabTask, Why as LabWhy, goals as lab_goals, hauler_body as lab_hauler_body,
-    pick as lab_pick, product_of as lab_product, source_pair as lab_source_pair,
+    pick as lab_pick, pick_with as lab_pick_with, product_of as lab_product,
+    source_pair as lab_source_pair,
 };
 pub use minerals::{
     HARVEST_PERIOD, Member as MineralMember, MineralEvent, MineralPlan, MineralRoom, MineralStats,

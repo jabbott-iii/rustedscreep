@@ -85,6 +85,12 @@ impl ScoutGlue {
         &self.core
     }
 
+    /// Sets the rooms the observers look at first this tick (P10.7, ADR-059,
+    /// `Scouting::set_priority`).
+    pub fn set_priority(&mut self, rooms: &[screeps::RoomName]) {
+        self.core.set_priority(rooms);
+    }
+
     /// Marks `room`'s atlas entry due now (P8.3: a claim the game refused).
     pub fn expire(&mut self, room: screeps::RoomName, cfg: &ScoutConfig) {
         self.core.expire(room, cfg);

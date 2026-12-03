@@ -124,6 +124,8 @@ export interface Glue {
   boostsSummary?: () => string;
   /** One line about the sorties: the settings, the last launch attempt, each sortie's phase, members, strike, verdict and record (P10.6, ADR-058). */
   sortiesSummary?: () => string;
+  /** One line about the nukers: the settings, the last launch attempt, each room's nuker, each nuke in flight (P10.7, ADR-059). */
+  nukesSummary?: () => string;
   /** The ally list, or an edit of it: `op` "add", "remove" or "clear", and a player's name (ADR-054). */
   allies?: (op?: string, name?: string) => string;
 }
@@ -818,6 +820,11 @@ export class Loader {
     return this.summary('sortiesSummary', 'sorties summary');
   }
 
+  /** Console command `rustedscreep.nukes()`: the wasm's nukers and nukes in flight (P10.7, ADR-059). */
+  nukes(): string {
+    return this.summary('nukesSummary', 'nukes summary');
+  }
+
   /**
    * Console command `rustedscreep.allies(op, name)`: with no argument the ally list; `"add"` or `"remove"` and a
    * player's name, or `"clear"`. Only strings reach the wasm, which checks the operation and the name.
@@ -860,7 +867,7 @@ export class Loader {
       | 'remoteSummary' | 'signSummary' | 'scoutSummary' | 'claimsSummary' | 'mineralsSummary'
       | 'labsSummary' | 'factorySummary' | 'terminalsSummary' | 'marketSummary' | 'powerSummary'
       | 'operatorsSummary' | 'pixelsSummary' | 'offenseSummary' | 'targetsSummary' | 'boostsSummary'
-      | 'sortiesSummary',
+      | 'sortiesSummary' | 'nukesSummary',
     noun: string,
   ): string {
     const call = this.glue[name];

@@ -24,11 +24,11 @@ use rustedscreep_consts::{
     CARRY_CAPACITY, CONTAINER_CAPACITY, CPU_BUCKET_MAX, CPU_TICK_LIMIT_MAX, CREEP_LIFE_TIME,
     CREEP_RANGED_ACTION_RANGE, CREEP_SPAWN_TIME, ENERGY_REGEN_TIME, INTENT_CPU_COST,
     LAB_MINERAL_CAPACITY, LAB_REACTION_AMOUNT, LINK_CAPACITY, MAX_CONSTRUCTION_SITES,
-    MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, OBSERVER_RANGE,
-    POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL, POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT,
-    RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2, ROOM_SIZE, SOURCE_ENERGY_CAPACITY,
-    TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY, TOWER_FALLOFF, TOWER_POWER_ATTACK, extra,
-    rampart_hits_max,
+    MAX_CREEP_SIZE, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP, NUKE_LAND_TIME,
+    NUKER_COOLDOWN, OBSERVER_RANGE, POWER_CREEP_LIFE_TIME, POWER_CREEP_MAX_LEVEL,
+    POWER_SPAWN_POWER_CAPACITY, RAMPART_DECAY_AMOUNT, RAMPART_DECAY_TIME, RAMPART_HITS_MAX_RCL2,
+    ROOM_SIZE, SOURCE_ENERGY_CAPACITY, TERMINAL_CAPACITY, TERMINAL_COOLDOWN, TOWER_CAPACITY,
+    TOWER_FALLOFF, TOWER_POWER_ATTACK, extra, rampart_hits_max,
 };
 
 /// How the loader recovers after a trap or an aborted tick (ADR-003).
@@ -690,7 +690,9 @@ pub struct PlannerConfig {
     /// Places the ramparts (when ramparts are built is P7's, ADR-007; on since P7.3, ADR-032, whose
     /// workers keep them at [`UpkeepConfig::rampart_permille`] of their level's hits).
     pub ramparts: bool,
-    /// Places the nuker (nothing uses it yet; P10 does).
+    /// Places the nuker in every room at RCL8, whether offense is on or not. Off, it is placed only
+    /// in a room that wants one (P10.7, ADR-059, `offense::nukes::Nukes::wants_nuker`): a nuker
+    /// stands there, or the room is at RCL8 with a terminal while offense is on.
     pub late: bool,
     /// Places the observer (at RCL8, the only level that allows one), which the atlas's observer
     /// loop uses (P8.1, ADR-039). Split from [`Self::late`].
@@ -1658,6 +1660,47 @@ pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
 /// Uses: rustedscreep_consts::INTENT_CPU_COST.
 const OFFENSE_MEMBER_CPU: u32 = (2.0 * INTENT_CPU_COST * 100.0) as u32 + 10;
 
+/// The nuker (ROADMAP P10.7, ADR-059, `offense::nukes`): built at RCL8 only while offense is on,
+/// filled from the controller container's overflow and the labs' ghodium, and launched only at a
+/// target whose sortie it opens, with a sortie booked for the landing (the user's choices: "Where
+/// it opens a room", "Towers, spawns, value", "Labs make it", "Once offense is on").
+/// `docs/TUNING.md` gives each one's rationale and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NukesConfig {
+    /// Launches nukes, while [`OffenseConfig::enabled`] is on too. Off, nothing launches and no
+    /// sortie is booked; a nuker that stands is still filled, and a room wants one built only while
+    /// offense is on. Unit: flag.
+    pub enabled: bool,
+    /// The most CARRY parts of the ghodium hauler (the lab hauler's body: a MOVE part for every
+    /// `MOVE_POWER / MOVE_COST_ROAD` CARRY parts). 10 carries 500 ghodium, a tenth of
+    /// `NUKER_GHODIUM_CAPACITY`. Unit: CARRY parts.
+    pub hauler_carry: u32,
+    /// A room with an own nuker is read again (its stores and cooldown, the terminal's ghodium)
+    /// after this many ticks when nothing is due sooner: it is read on the tick after a hauler's
+    /// transfer into the nuker and every tick the Standard tier runs while its ghodium hauler has
+    /// work. It is also how long a nuker waits after a refused `launchNuke`. Unit: ticks.
+    pub read_ticks: u32,
+    /// The ticks between launch attempts while a nuker is ready. Each attempt judges up to 4
+    /// targets from the atlas and asks one observer look. Unit: ticks.
+    pub launch_ticks: u32,
+    /// How long a target the look refused (it does not open, or no look came back) waits before
+    /// it is judged again. Unit: ticks.
+    pub retry_ticks: u32,
+    /// The margin added to a booked sortie's lead (its members' spawn ticks and its walk) before
+    /// the landing. Unit: ticks.
+    pub lead_ticks: u32,
+}
+
+/// Nuker values for the official MMO.
+pub const NUKES_MMO: NukesConfig = NukesConfig {
+    enabled: true,
+    hauler_carry: 10,
+    read_ticks: 100,
+    launch_ticks: 500,
+    retry_ticks: 5_000,
+    lead_ticks: 300,
+};
+
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
 /// hit points.
 ///
@@ -1708,6 +1751,7 @@ pub struct Config {
     pub power_creeps: PowerCreepsConfig,
     pub pixels: PixelsConfig,
     pub offense: OffenseConfig,
+    pub nukes: NukesConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1751,6 +1795,7 @@ pub const MMO: Profile = Profile {
         power_creeps: POWER_CREEPS_MMO,
         pixels: PIXELS_MMO,
         offense: OFFENSE_MMO,
+        nukes: NUKES_MMO,
     },
 };
 
@@ -1911,7 +1956,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 260;
+pub const FIELD_COUNT: usize = 266;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2705,6 +2750,19 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     ),
     number!(offense, "OffenseConfig", judge_plays, 1, 200, true),
     number!(offense, "OffenseConfig", read_ticks, 1, 100, true),
+    flag!(nukes, "NukesConfig", enabled, true),
+    number!(
+        nukes,
+        "NukesConfig",
+        hauler_carry,
+        1,
+        MAX_CREEP_SIZE - 1,
+        true
+    ),
+    number!(nukes, "NukesConfig", read_ticks, 1, 10_000, true),
+    number!(nukes, "NukesConfig", launch_ticks, 1, NUKER_COOLDOWN, true),
+    number!(nukes, "NukesConfig", retry_ticks, 1, NUKE_LAND_TIME, true),
+    number!(nukes, "NukesConfig", lead_ticks, 0, CREEP_LIFE_TIME, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3034,6 +3092,7 @@ mod tests {
             power_creeps: _,
             pixels: _,
             offense: _,
+            nukes: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -3284,7 +3343,15 @@ mod tests {
             judge_plays: _,
             read_ticks: _,
         } = OFFENSE_MMO;
-        let expected: [(&str, &[&str]); 30] = [
+        let NukesConfig {
+            enabled: _,
+            hauler_carry: _,
+            read_ticks: _,
+            launch_ticks: _,
+            retry_ticks: _,
+            lead_ticks: _,
+        } = NUKES_MMO;
+        let expected: [(&str, &[&str]); 31] = [
             (
                 "loader",
                 &[
@@ -3653,6 +3720,17 @@ mod tests {
                     "judge_ticks",
                     "judge_plays",
                     "read_ticks",
+                ],
+            ),
+            (
+                "nukes",
+                &[
+                    "enabled",
+                    "hauler_carry",
+                    "read_ticks",
+                    "launch_ticks",
+                    "retry_ticks",
+                    "lead_ticks",
                 ],
             ),
         ];

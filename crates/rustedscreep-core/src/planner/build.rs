@@ -7,8 +7,9 @@
 //!   mineral container, P9.1, ADR-044), the observer, the labs (P9.2, ADR-045: only in a room
 //!   that wants them, [`Gates::with_labs`]), the factory (P9.3, ADR-046: likewise,
 //!   [`Gates::with_factory`]), the power spawn (P9.6, ADR-049: likewise, [`Gates::with_power`]),
-//!   and the late structure (the nuker) only when their gate is on (the user's choice,
-//!   2026-11-18: only what the bot uses); a
+//!   and the late structure (the nuker; P10.7, ADR-059: also where a room wants one,
+//!   [`Gates::with_nuker`]) only when their gate is on (the user's choice, 2026-11-18: only what
+//!   the bot uses); a
 //!   road from the earliest level a structure it serves is placed
 //!   ([`Gates::due_level`], `layout::RoadNeed`), so the mineral's road waits with the extractor. The mining tiles' containers, the controller container and
 //!   the controller and source links come from `economy::mining`, which keeps ADR-023 to
@@ -108,6 +109,17 @@ impl Gates {
     pub const fn with_power(self, wants: bool) -> Self {
         Self {
             power: self.power && wants,
+            ..self
+        }
+    }
+
+    /// These gates in a room that wants a nuker or not (`wants`,
+    /// `offense::nukes::Nukes::wants_nuker`): the nuker's gate ([`Gate::Late`]) is on wherever
+    /// `planner.late` is, and also in a room that wants one (ADR-059, the user's "Once offense is
+    /// on": a nuker is built at RCL8 while offense is on, or once one stands).
+    pub const fn with_nuker(self, wants: bool) -> Self {
+        Self {
+            late: self.late || wants,
             ..self
         }
     }

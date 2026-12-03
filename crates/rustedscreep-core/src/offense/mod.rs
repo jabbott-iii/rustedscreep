@@ -98,6 +98,17 @@
 //! (the user's "Leave and recycle"). A squad that fights in or next to its target room, or leaves
 //! it, is Critical work (the user's "Critical in the fight"). After a reset the members' names
 //! rebuild the sortie (the user's "Rebuild from names"). `rustedscreep.sorties()` shows them.
+//!
+//! # The nuker
+//!
+//! [`nukes`] (P10.7, ADR-059; optional in SPEC §4a) builds and fills a nuker in each home at RCL8
+//! while offense is on (the user's "Once offense is on"), with the overflow energy the upgraders
+//! cannot spend and ghodium the labs make after every boost compound ("Labs make it"). It launches
+//! only at a ranked target in range that a sortie cannot take without it and can after the
+//! landing, judged on an observer's look ("Where it opens a room"), aimed at the tile that destroys
+//! the most towers, then spawns, then build cost ("Towers, spawns, value"). A sortie is booked to
+//! arrive as it lands: it waits at the rally until the landing, which kills every creep in the
+//! room, and fights inside the ticks the landing bars the owner's safe mode.
 
 pub mod allies;
 pub mod boosts;
@@ -110,6 +121,9 @@ pub mod formation;
 #[cfg(test)]
 mod formation_tests;
 pub mod heal;
+pub mod nukes;
+#[cfg(test)]
+mod nukes_tests;
 pub mod sim;
 #[cfg(test)]
 mod sim_tests;
@@ -132,6 +146,9 @@ pub use formation::{
     quad_anchor, quad_regroup, quad_step, rearrange,
 };
 pub use heal::{HealOrder, HealPlan, plan_heals};
+pub use nukes::{
+    Cover, Flight, Hit, LaunchOrder, Look, LookKind, NoNuke, NukeEvent, NukerRoom, Nukes,
+};
 pub use sim::{
     AT_HAND, Aim, Battle, Defense, Fighter, Objective, Outcome, PlanSquad, SimTower, Verdict, Why,
     aims, intel_objectives, intel_ticks, judge,

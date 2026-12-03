@@ -8,7 +8,7 @@ import {
   claimsSummary as wasmClaimsSummary, configSummary as wasmConfigSummary, configUnset as wasmConfigUnset, constsSummary as wasmConstsSummary, initSync,
   factorySummary as wasmFactorySummary, labsSummary as wasmLabsSummary, loop as wasmLoop, mineralsSummary as wasmMineralsSummary, moveTo as wasmMoveTo, movementSummary as wasmMovementSummary,
   offenseSummary as wasmOffenseSummary, openingSummary as wasmOpeningSummary, operatorsSummary as wasmOperatorsSummary,
-  pixelsSummary as wasmPixelsSummary, sortiesSummary as wasmSortiesSummary,
+  nukesSummary as wasmNukesSummary, pixelsSummary as wasmPixelsSummary, sortiesSummary as wasmSortiesSummary,
   persistSummary as wasmPersistSummary, persistTest as wasmPersistTest, plannerSummary as wasmPlannerSummary,
   powerSummary as wasmPowerSummary,
   profilerSummary as wasmProfilerSummary, remoteSummary as wasmRemoteSummary, signSummary as wasmSignSummary,
@@ -131,6 +131,7 @@ const glue: Glue = {
   targetsSummary: wasmTargetsSummary,
   boostsSummary: wasmBoostsSummary,
   sortiesSummary: wasmSortiesSummary,
+  nukesSummary: wasmNukesSummary,
   allies: wasmAllies,
 };
 
@@ -169,7 +170,8 @@ function routeConsole(): void {
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
 // `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
-// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.sorties()`, `rustedscreep.allies()` or
+// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.sorties()`, `rustedscreep.nukes()`,
+// `rustedscreep.allies()` or
 // `rustedscreep.allies("add", "name")`
 // (also "remove", "clear").
 g.rustedscreep = {
@@ -210,6 +212,7 @@ g.rustedscreep = {
   targets: () => loader.targets(),
   boosts: () => loader.boosts(),
   sorties: () => loader.sorties(),
+  nukes: () => loader.nukes(),
   allies: (op?: unknown, name?: unknown) => loader.allies(op, name),
 };
 

@@ -561,6 +561,12 @@ impl OpeningGlue {
         self.placement.set_power_rooms(rooms);
     }
 
+    /// Sets the rooms whose plan's nuker the placement places this tick (P10.7, ADR-059,
+    /// `Nukes::wants_nuker`).
+    pub fn set_nuker_rooms(&mut self, rooms: &[RoomName]) {
+        self.placement.set_nuker_rooms(rooms);
+    }
+
     /// This tick's hauling (P9.6: the power glue reads which power spawns a hauler filled).
     pub fn hauling(&self) -> &Hauling {
         &self.hauling

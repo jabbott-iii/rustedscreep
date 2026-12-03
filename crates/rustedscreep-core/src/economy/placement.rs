@@ -269,6 +269,9 @@ pub struct Placement {
     /// power spawn, `economy::power::Powers::wants_power`), sorted by packed name
     /// ([`Self::set_power_rooms`]).
     power_rooms: Vec<RoomName>,
+    /// The rooms that want a nuker this tick (P10.7, ADR-059: `offense::nukes::Nukes::wants_nuker`),
+    /// sorted by packed name ([`Self::set_nuker_rooms`]).
+    nuker_rooms: Vec<RoomName>,
     field: FlowField,
     dial: Dial,
     occupied: Vec<(Tile, bool)>,
@@ -360,10 +363,21 @@ impl Placement {
         self.power_rooms.dedup();
     }
 
+    /// Sets the rooms that want a nuker this tick (P10.7, ADR-059): the plan's nuker, and the roads
+    /// only it needs, are placed there even while `planner.late` is off
+    /// ([`build::Gates::with_nuker`]). Call before the job.
+    pub fn set_nuker_rooms(&mut self, rooms: &[RoomName]) {
+        self.nuker_rooms.clear();
+        self.nuker_rooms.extend_from_slice(rooms);
+        self.nuker_rooms.sort_unstable_by_key(|r| r.packed_repr());
+        self.nuker_rooms.dedup();
+    }
+
     /// The gates room `name` places with under `pcfg`: the config's, with the labs' gate only
     /// where the room wants labs ([`Self::set_lab_rooms`]), the factory's only where it wants a
-    /// factory ([`Self::set_factory_rooms`]) and the power spawn's only where it wants a power
-    /// spawn ([`Self::set_power_rooms`]).
+    /// factory ([`Self::set_factory_rooms`]), the power spawn's only where it wants a power
+    /// spawn ([`Self::set_power_rooms`]), and the nuker's also where it wants a nuker
+    /// ([`Self::set_nuker_rooms`]).
     fn gates_for(&self, name: RoomName, pcfg: &PlannerConfig) -> Gates {
         let listed = |rooms: &[RoomName]| {
             rooms
@@ -374,6 +388,7 @@ impl Placement {
             .with_labs(listed(&self.lab_rooms))
             .with_factory(listed(&self.factory_rooms))
             .with_power(listed(&self.power_rooms))
+            .with_nuker(listed(&self.nuker_rooms))
     }
 
     /// The name of room `unit`.

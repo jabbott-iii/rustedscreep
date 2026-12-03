@@ -36,6 +36,7 @@ use super::boosts::{
 };
 use super::budget::{Grant, OffenseBudget, Refusal};
 use super::formation::{Hold, MAX_MEMBERS, Member, quad_regroup};
+use super::nukes::{Cover, Nuked, booking_lead, held_by, max_lead, remove_destroyed, reserve_from};
 use super::sim::{
     AT_HAND, Battle, Fighter, Judging, MAX_TOWERS, PlanSquad, Verdict, intel_objectives,
     intel_ticks, judge,
@@ -46,7 +47,7 @@ use super::sortie::{
     squad_orders, tough_gone,
 };
 use super::targets::{Target, TargetKind, Targets};
-use crate::config::{MovementConfig, OffenseConfig, ScoutConfig};
+use crate::config::{MovementConfig, NukesConfig, OffenseConfig, ScoutConfig};
 use crate::economy::{BoostLoad, LabRoom, Labs};
 use crate::expansion::{Atlas, Reserved, RoomIntel};
 use crate::intents::{CreepIntent, IntentBuffer};
@@ -260,6 +261,16 @@ pub enum NoLaunch {
     Verdict(RoomName, Verdict),
     Budget(RoomName, Refusal),
     NoWay(RoomName),
+    /// P10.7 (ADR-059): a nuke's target is not ranked now (no sortie can be booked there).
+    Unranked(RoomName),
+    /// A sortie booked for the nuke landing in this room at this tick is not due yet (or holds the
+    /// slot until it is).
+    Early(RoomName, u32),
+    /// A nuke's target is lost after a reset and not found yet: no launch.
+    Lost,
+    /// A sortie booked for the nuke landing in this room at this tick would reach it after the
+    /// owner's safe mode is barred no more.
+    Late(RoomName, u32),
 }
 
 /// The sorties of one global (module docs).
@@ -292,6 +303,10 @@ pub struct Sorties {
     fetch_buf: Vec<super::boosts::Fetch>,
     assigned: Vec<LabLoad>,
     whole_read_at: Vec<(RoomName, u32)>,
+    /// The nukes in flight this tick (P10.7, ADR-059, [`Self::set_covers`]), and the rooms a read
+    /// showed no lost nuke in.
+    covers: Vec<Cover>,
+    cleared: Vec<RoomName>,
 }
 
 /// A creep's body from the snapshot, empty when unread.
@@ -519,6 +534,23 @@ impl Sorties {
         &self.list
     }
 
+    /// Sets this tick's nukes in flight (P10.7, ADR-059, `Nukes::covers`): a sortie booked for a
+    /// landing launches before any other, no other launches at a covered target, and no squad
+    /// crosses into a target before the nuke that lands there has landed (or, while a nuke's
+    /// target is lost after a reset, into any target). Call after [`Self::begin`].
+    pub fn set_covers(&mut self, covers: &[Cover], cleared: &[RoomName]) {
+        self.covers.clear();
+        self.covers.extend_from_slice(covers);
+        self.cleared.clear();
+        self.cleared.extend_from_slice(cleared);
+    }
+
+    /// Whether a squad bound for `target` holds outside it this tick (P10.7, ADR-059): a nuke
+    /// lands there later (or a lost nuke might).
+    pub fn held(&self, target: RoomName) -> bool {
+        held_by(&self.covers, &self.cleared, target, self.time)
+    }
+
     pub fn events(&self) -> &[SortieEvent] {
         &self.events
     }
@@ -684,11 +716,15 @@ impl Sorties {
             strike_scratch,
             grid,
             field_key,
+            covers,
+            cleared,
+            time,
             ..
         } = self;
         let s = list
             .get_mut(i)
             .ok_or(Fault::new("no sortie for the unit", unit))?;
+        let hold = held_by(covers, cleared, s.target, *time);
         let fight = s.fighting();
         if !fight && !standard {
             return Ok(());
@@ -718,7 +754,7 @@ impl Sorties {
                 );
             }
             Phase::Approach => {
-                approach_work(s, snap, movement, buffer, tier, cfg, mcfg, commit);
+                approach_work(s, snap, movement, buffer, tier, hold, cfg, mcfg, commit);
             }
             Phase::Breach | Phase::Clear => {
                 fight_work(
@@ -769,6 +805,7 @@ impl Sorties {
         labs: &Labs,
         movement: &mut Movement,
         cfg: &OffenseConfig,
+        ncfg: &NukesConfig,
         scout: &ScoutConfig,
         mcfg: &MovementConfig,
         commit: &mut Commit,
@@ -790,9 +827,104 @@ impl Sorties {
             return;
         }
         commit.heavy();
+        // P10.7 (ADR-059): a sortie booked for a nuke's landing goes first; while a nuke's
+        // target is lost after a reset, or a booked sortie is due within a creep life, no other
+        // launches, so the slot is free for it.
         let mut refusal = NoLaunch::NoTarget;
+        for ci in 0..self.covers.len() {
+            let Some(c) = self.covers.get(ci).copied() else {
+                break;
+            };
+            let Some(target) = c.target else {
+                continue;
+            };
+            if self.list.iter().any(|s| s.target == target) || now > c.last_entry() {
+                continue;
+            }
+            // No booking is judged before the longest lead any squad could need.
+            if now.saturating_add(max_lead(cfg, ncfg)) < c.lands {
+                refusal = NoLaunch::Early(target, c.lands);
+                continue;
+            }
+            let Some(t) = targets.list().iter().find(|t| t.room == target) else {
+                refusal = NoLaunch::Unranked(target);
+                continue;
+            };
+            let after = c.after(t);
+            let balance = budget.home(after.home).map_or(0, |h| h.balance(now));
+            // Judged first as if on time (the lead comes from the plan), then again as it will
+            // arrive when that is later: a late booking reaches the rally after the landing and
+            // has less of the blocked safe mode (the reviews).
+            let on_time = c.nuked(t, c.lands, ncfg.lead_ticks, cfg);
+            let (mut p, mut verdict) =
+                match self.plan_and_judge(&after, snap, atlas, labs, balance, Some(on_time), cfg) {
+                    Ok(pv) => pv,
+                    Err(r) => {
+                        refusal = r;
+                        continue;
+                    }
+                };
+            let lead = booking_lead(&p, after.distance, ncfg);
+            if now.saturating_add(lead) < c.lands {
+                refusal = NoLaunch::Early(target, c.lands);
+                continue;
+            }
+            let arrive = now.saturating_add(lead);
+            let nuked = c.nuked(t, arrive, c.lands.saturating_sub(arrive.min(c.lands)), cfg);
+            if nuked.cap == Some(0) {
+                refusal = NoLaunch::Late(target, c.lands);
+                continue;
+            }
+            if nuked != on_time {
+                match self.plan_and_judge(&after, snap, atlas, labs, balance, Some(nuked), cfg) {
+                    Ok(pv) => (p, verdict) = pv,
+                    Err(r) => {
+                        refusal = r;
+                        continue;
+                    }
+                }
+            }
+            match self.commit_launch(
+                &after, p, verdict, snap, budget, atlas, movement, cfg, scout, mcfg, commit,
+            ) {
+                Ok(()) => {
+                    self.last_refusal = None;
+                    return;
+                }
+                Err(r) => {
+                    self.last_refusal = Some(r);
+                    return;
+                }
+            }
+        }
+        if self.covers.iter().any(|c| c.searching) {
+            self.last_refusal = Some(NoLaunch::Lost);
+            return;
+        }
+        if let Some(c) = self.covers.iter().find(|c| {
+            c.target
+                .is_some_and(|t| !self.list.iter().any(|s| s.target == t))
+                && now >= reserve_from(c.lands, cfg, ncfg)
+                && now <= c.last_entry()
+        }) {
+            self.last_refusal = Some(if matches!(refusal, NoLaunch::NoTarget) {
+                NoLaunch::Early(c.target.unwrap_or(c.home), c.lands)
+            } else {
+                refusal
+            });
+            return;
+        }
         for t in targets.list() {
-            if self.list.iter().any(|s| s.target == t.room) {
+            if self.list.iter().any(|s| s.target == t.room)
+                || self.covers.iter().any(|c| {
+                    c.may_land(t.room, &self.cleared)
+                        && if c.target.is_some() {
+                            now <= c.last_entry()
+                        } else {
+                            now < c.lands
+                        }
+                })
+            {
                 continue;
             }
             match self.try_launch(
@@ -828,7 +960,30 @@ impl Sorties {
         mcfg: &MovementConfig,
         commit: &mut Commit,
     ) -> Result<(), NoLaunch> {
-        let now = self.time;
+        let balance = budget.home(t.home).map_or(0, |h| h.balance(self.time));
+        let (p, verdict) = self.plan_and_judge(t, snap, atlas, labs, balance, None, cfg)?;
+        self.commit_launch(
+            t, p, verdict, snap, budget, atlas, movement, cfg, scout, mcfg, commit,
+        )
+    }
+
+    /// The plan a launch at `t` would send and its verdict from the atlas (module docs, step 4;
+    /// ADR-056, ADR-057): the plan within `max_energy`, the home's labs and every terminal's
+    /// stock, the stock check, and the verdict; after a nuke's landing (`nuked`, P10.7, ADR-059)
+    /// the fight is capped at the blocked safe mode left, shortened by the wait at the rally, and
+    /// what the landing destroyed is no payoff. No budget check and no route search. Also the
+    /// nuke module's judge of a target with and without a nuke.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_and_judge(
+        &mut self,
+        t: &Target,
+        snap: &Snapshot,
+        atlas: &Atlas,
+        labs: &Labs,
+        max_energy: u64,
+        nuked: Option<Nuked>,
+        cfg: &OffenseConfig,
+    ) -> Result<(SquadPlan, Verdict), NoLaunch> {
         let rooms = labs.rooms();
         let home_room = rooms.iter().find(|r| r.name == t.home);
         let capacity = snap
@@ -849,13 +1004,12 @@ impl Sorties {
             })
             .collect();
         let pool = pooled(std::iter::once(&at_home).chain(others.iter().map(|(_, s)| s)));
-        let balance = budget.home(t.home).map_or(0, |h| h.balance(now));
         let input = PlanInput {
             towers: t.towers,
             capacity,
             labs: home_room.map_or(0, |r| u32::try_from(r.labs.len()).unwrap_or(u32::MAX)),
             stock: &pool,
-            max_energy: balance,
+            max_energy,
             breach: breach_for(t.kind, t.ramparts, cfg),
             distance: t.distance,
         };
@@ -865,10 +1019,31 @@ impl Sorties {
         {
             return Err(NoLaunch::Stock(t.room, compound, missing));
         }
-        let verdict = atlas_verdict(&p, t, atlas, cfg, &mut self.objectives_buf);
+        let verdict = atlas_verdict(&p, t, atlas, nuked, cfg, &mut self.objectives_buf);
         if !verdict.go() {
             return Err(NoLaunch::Verdict(t.room, verdict));
         }
+        Ok((p, verdict))
+    }
+
+    /// Launches the sortie of plan `p` at `t` once the budget and a way allow it (module docs,
+    /// step 4).
+    #[allow(clippy::too_many_arguments)]
+    fn commit_launch(
+        &mut self,
+        t: &Target,
+        p: SquadPlan,
+        verdict: Verdict,
+        snap: &Snapshot,
+        budget: &mut OffenseBudget,
+        atlas: &Atlas,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<(), NoLaunch> {
+        let now = self.time;
         let cpu = f64::from(p.shape.members()) * f64::from(cfg.member_cpu) / 100.0;
         budget
             .check(t.home, p.energy, cpu, cfg)
@@ -1074,6 +1249,7 @@ impl Sorties {
             order,
             foes,
             objectives_buf,
+            covers,
             ..
         } = self;
         let s = list.get_mut(i).ok_or(Fault::new("no sortie", unit))?;
@@ -1088,11 +1264,19 @@ impl Sorties {
             {
                 commit.heavy();
                 s.judge_now = false;
-                let kind = targets
-                    .list()
+                // P10.7: a covered target as its nuke's landing leaves it (the audit's H1).
+                let cover = covers
                     .iter()
-                    .find(|t| t.room == s.target)
-                    .map(|t| (t.kind, t.ramparts, t.towers, t.distance));
+                    .find(|c| c.target == Some(s.target) && now <= c.last_entry())
+                    .copied();
+                let ranked = targets.list().iter().find(|t| t.room == s.target).copied();
+                let kind = ranked.map(|t| match cover {
+                    Some(c) => {
+                        let after = c.after(&t);
+                        (after.kind, after.ramparts, after.towers, after.distance)
+                    }
+                    None => (t.kind, t.ramparts, t.towers, t.distance),
+                });
                 let e = atlas.get(s.target);
                 let (kind, ramparts, towers) = match (kind, e) {
                     (Some((k, r, t, _)), _) => (k, r, t),
@@ -1128,6 +1312,20 @@ impl Sorties {
                 }; MAX_MEMBERS];
                 let n = squad_fighters(snap, &s.seen, s.target, &mut fighters);
                 intel_objectives(kind, ramparts, sources, cfg, objectives_buf);
+                // The fight within the blocked safe mode left, from the squad's arrival at its
+                // rally (about now plus its walk), and what the landing destroyed out.
+                let ticks = match (cover, ranked) {
+                    (Some(c), Some(t)) => {
+                        let wait = c.lands.saturating_sub(now.saturating_add(walk));
+                        let nuked = c.nuked(&t, now.saturating_add(walk), 0, cfg);
+                        remove_destroyed(objectives_buf, &nuked.destroyed);
+                        // The wait at the rally comes off the life left.
+                        ticks
+                            .saturating_sub(wait)
+                            .min(nuked.cap.unwrap_or(u32::MAX))
+                    }
+                    _ => ticks,
+                };
                 let tower_list = [AT_HAND; MAX_TOWERS];
                 let battle = Battle {
                     squad: fighters.get(..n).unwrap_or(&[]),
@@ -1322,6 +1520,7 @@ fn atlas_verdict(
     p: &SquadPlan,
     t: &Target,
     atlas: &Atlas,
+    nuked: Option<Nuked>,
     cfg: &OffenseConfig,
     objectives_buf: &mut Vec<super::sim::Objective>,
 ) -> Verdict {
@@ -1330,6 +1529,8 @@ fn atlas_verdict(
     squad.fighters(t.room, &mut fighters);
     let sources = atlas.get(t.room).map_or(0, RoomIntel::source_count);
     intel_objectives(t.kind, t.ramparts, sources, cfg, objectives_buf);
+    let n = nuked.unwrap_or_default();
+    remove_destroyed(objectives_buf, &n.destroyed);
     let towers = [AT_HAND; MAX_TOWERS];
     let battle = Battle {
         squad: &fighters,
@@ -1337,13 +1538,15 @@ fn atlas_verdict(
         foe_fire: 0,
         foe_repair: 0,
         objectives: objectives_buf,
-        ticks: intel_ticks(p, t.distance),
+        ticks: intel_ticks(p, t.distance)
+            .saturating_sub(n.wait)
+            .min(n.cap.unwrap_or(u32::MAX)),
     };
     judge(&battle, cfg)
 }
 
 /// The room's structures from the snapshot's objects (another player's, walls, containers).
-fn room_buildings(snap: &Snapshot, room: RoomName, out: &mut Vec<Building>) {
+pub(crate) fn room_buildings(snap: &Snapshot, room: RoomName, out: &mut Vec<Building>) {
     out.clear();
     let o = &snap.objects;
     for (i, (&kind, &pos)) in o.kinds().iter().zip(o.positions()).enumerate() {
@@ -1774,6 +1977,7 @@ fn approach_work(
     movement: &mut Movement,
     buffer: &mut IntentBuffer,
     tier: Tier,
+    hold: bool,
     cfg: &OffenseConfig,
     mcfg: &MovementConfig,
     commit: &mut Commit,
@@ -1795,11 +1999,16 @@ fn approach_work(
                 || (m.pos.room_name() == rally.room_name()
                     && Tile::of(m.pos).range(Tile::of(rally)) <= range))
     });
-    if rallied {
+    // P10.7 (ADR-059): a nuke that lands in the target kills every creep there, the squad's
+    // too, so it waits at the rally until the landing.
+    if hold {
+        s.going_in = false;
+    } else if rallied {
         s.going_in = true;
     }
     let inside = s.seen.iter().all(|m| m.pos.room_name() == s.target);
-    if inside && s.seen.iter().all(|m| !Tile::of(m.pos).is_edge()) {
+    // Held while inside (a cover seen late): out to the rally rather than forming there.
+    if inside && !hold && s.seen.iter().all(|m| !Tile::of(m.pos).is_edge()) {
         regroup(s, snap, movement, tier, mcfg, commit);
         return;
     }

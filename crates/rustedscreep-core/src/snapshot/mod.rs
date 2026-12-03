@@ -34,12 +34,13 @@ pub use tables::{
     CreepClass, CreepHandle, CreepRow, CreepStore, Creeps, FACTORY_MINERALS, FACTORY_RESOURCES,
     FactoryRead, FactorySites, FactoryState, FactoryStock, FactoryTerminal, INTEL_SOURCES,
     IntelRead, LAB_RESOURCES, LabRead, LabSites, LabState, LabTerminal, Links, MineralContainer,
-    MineralRead, MineralSite, MineralSites, MineralTerminal, ObjectClass, ObjectHandle, ObjectKind,
-    ObjectRow, ObjectStatic, PowerRead, PowerSites, PowerSpawnState, PowerTerminal, RemoteRead,
-    Reservation, RoomEnergy, RoomObjects, RoomStatus, Rooms, SIGN_TOWERS, SafeModeState, SignRead,
-    SignSeen, SortieRead, Spawns, StructureClass, StructureHandle, StructureStatic, Structures,
-    TerminalRead, TerminalSites, Towers, balanced_resource, factory_resource, known_structure_type,
-    lab_resource, position_from_packed,
+    MineralRead, MineralSite, MineralSites, MineralTerminal, NukeSeen, NukeSites, NukerRead,
+    NukerSites, NukerState, NukerTerminal, ObjectClass, ObjectHandle, ObjectKind, ObjectRow,
+    ObjectStatic, PowerRead, PowerSites, PowerSpawnState, PowerTerminal, RemoteRead, Reservation,
+    RoomEnergy, RoomObjects, RoomStatus, Rooms, SIGN_TOWERS, SafeModeState, SignRead, SignSeen,
+    SortieRead, Spawns, StructureClass, StructureHandle, StructureStatic, Structures, TerminalRead,
+    TerminalSites, Towers, balanced_resource, factory_resource, known_structure_type, lab_resource,
+    position_from_packed,
 };
 pub use tick::TickContext;
 
@@ -209,6 +210,10 @@ pub struct Snapshot {
     pub power: PowerSites,
     /// The account's operators (P9.7, ADR-050).
     pub operators: OperatorSites,
+    /// The owned rooms' nuker reads (P10.7, ADR-059).
+    pub nukers: NukerSites,
+    /// The nukes seen in the rooms the nuke module looked into (P10.7, ADR-059).
+    pub nukes: NukeSites,
     pub skipped: SkipCounts,
 }
 
@@ -229,6 +234,8 @@ impl Snapshot {
         self.terminals.begin();
         self.power.begin();
         self.operators.begin();
+        self.nukers.begin();
+        self.nukes.begin();
         self.skipped = SkipCounts::default();
     }
 

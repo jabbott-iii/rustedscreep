@@ -334,6 +334,17 @@ pub fn game_loop() {
                     &cfg.offense,
                 );
                 labs.core_mut().set_boosts(offense.sortie_boosts());
+                // P10.7 (ADR-059): Critical: the nukers' rooms, overflows, ghodium goals and the
+                // ghodium hauler's request (only while the Standard tier runs), before the labs',
+                // hauling and spawn plans.
+                offense.plan_nukes(
+                    &mut tick,
+                    snapshot,
+                    spawn.spawner_mut(),
+                    &cfg.offense,
+                    &cfg.nukes,
+                );
+                labs.core_mut().set_ghodium_goals(offense.ghodium_goals());
                 // Critical (the user's "Critical in the fight"): the squads' moves, heals and
                 // strikes, inside the offense CPU share; a sortie that does not fight acts only
                 // while the Standard tier runs.
@@ -430,7 +441,8 @@ pub fn game_loop() {
                         &cfg.power,
                     );
                 }
-                opening.set_overflows(power.overflows());
+                // P10.7: the nukers take what the power spawns leave (ADR-059).
+                opening.set_overflows(offense.overflows(power.overflows()));
                 // P10.1 (ADR-053): each home's yield for its offense share, and the share the
                 // upgraders leave out while a sortie the home funded is out, before the upgrading
                 // job.
@@ -546,6 +558,15 @@ pub fn game_loop() {
                     &cfg.power,
                     &cfg.movement,
                 );
+                // Standard: the ghodium hauler's work (P10.7, ADR-059).
+                offense.work_nukes(
+                    &mut tick,
+                    snapshot,
+                    &mut movement.core,
+                    &mut act.buffer,
+                    &cfg.nukes,
+                    &cfg.movement,
+                );
                 // Standard: the operators' spawns, casts and ops trips (P9.7, ADR-050), after the
                 // towers' plan, which says where the towers fight.
                 operators.work(
@@ -593,6 +614,8 @@ pub fn game_loop() {
                 opening.set_factory_rooms(factory.wants_factory());
                 // P9.6 (ADR-049): the plan's power spawn only in the rooms that want one.
                 opening.set_power_rooms(power.wants_power());
+                // P10.7 (ADR-059): the plan's nuker also in the rooms that want one.
+                opening.set_nuker_rooms(offense.wants_nuker());
                 opening.place(
                     &mut tick,
                     snapshot,
@@ -625,7 +648,9 @@ pub fn game_loop() {
                 if sign.take_save(&cfg.sign) {
                     persist.sign_changed();
                 }
-                // Optional: the explorer's trips, then the observers' looks (ADR-039).
+                // Optional: the explorer's trips, then the observers' looks (ADR-039), a nuke's
+                // look first (P10.7, asked by the last launch step).
+                scout.set_priority(offense.nuke_looks());
                 scout.work(
                     &mut tick,
                     snapshot,
@@ -660,6 +685,7 @@ pub fn game_loop() {
                     labs.core(),
                     &mut movement.core,
                     &cfg.offense,
+                    &cfg.nukes,
                     &cfg.scout,
                     &cfg.movement,
                 );
@@ -698,6 +724,8 @@ pub fn game_loop() {
                 terminals.set_reads(js, &cfg.terminals);
                 // P9.6: the rooms the next snapshot reads for their power.
                 power.set_reads(js, opening.hauling(), &cfg.power);
+                // P10.7: the rooms the next snapshot reads for their nuker and their nukes.
+                offense.set_nuke_reads(js, opening.hauling(), &cfg.nukes);
                 // P9.7: what the next snapshot reads for the operators.
                 operators.set_reads(js, &cfg.power_creeps);
                 opening.log_events();
@@ -712,6 +740,7 @@ pub fn game_loop() {
                 claim.log_events(&cfg.claim);
                 offense.log_events(scout.core());
                 offense.log_sortie_events();
+                offense.log_nuke_events();
                 defense.log_events(snapshot, js, &cfg.defense);
                 probe.decide();
                 // After the decide step: the scheduler reads the CPU clock no more (scheduler docs); the
@@ -808,6 +837,15 @@ pub fn game_loop() {
                     sched,
                     &cfg.scheduler,
                     &cfg.power,
+                );
+                // The nukers' launches (P10.7, ADR-059).
+                offense.issue_nukes(
+                    snapshot,
+                    js,
+                    act.log_mut(),
+                    sched,
+                    &cfg.scheduler,
+                    &cfg.nukes,
                 );
                 // The operators' account calls (P9.7, ADR-050): create, upgrade and spawn.
                 operators.issue(
@@ -1194,6 +1232,21 @@ pub fn sorties_summary() -> String {
             Err(_) => String::from("rustedscreep sorties: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep sorties: state unavailable"))
+}
+
+/// Exported to JS as `nukesSummary`, for the `rustedscreep.nukes()` console command (P10.7,
+/// ADR-059): the settings and the last launch attempt, each room's nuker, and each nuke in flight.
+#[wasm_bindgen(js_name = "nukesSummary")]
+pub fn nukes_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => {
+                let cfg = state.config.get();
+                state.offense.nukes_summary(&cfg.offense, &cfg.nukes)
+            }
+            Err(_) => String::from("rustedscreep nukes: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep nukes: state unavailable"))
 }
 
 /// Exported to JS as `allies`, for the `rustedscreep.allies(op, name)` console command (ADR-054):

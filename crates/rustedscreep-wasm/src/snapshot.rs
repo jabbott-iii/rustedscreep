@@ -114,20 +114,20 @@ use rustedscreep_core::snapshot::{
     BALANCED_RESOURCES, BalancedStock, BodyPartRead, BodyRead, Combat, Controller, ControllerState,
     CreepRow, CreepStore, FACTORY_RESOURCES, FactoryState, FactoryStock, FactoryTerminal,
     IntelRead, LabState, LabTerminal, MineralContainer, MineralRead, MineralSite, MineralTerminal,
-    OPERATOR_POWERS, ObjectKey, ObjectKind, ObjectRow, ObjectStatic, OperatorAccount,
-    OperatorPower, OperatorRead, OperatorTerminal, OperatorWorld, PowerSpawnState, PowerTerminal,
-    RemoteRead, Reservation, RoomEnergy, RoomStatus, SafeModeState, SignRead, SignSeen, SkipCounts,
-    SkipLog, SkipReason, SkipReport, Snapshot, SortieRead, StructureHandle, StructureStatic,
-    TerminalRead, TickContext, factory_resource, known_structure_type, lab_resource, operator_key,
-    parse_room_name, position_from_packed,
+    NukeSeen, NukerState, NukerTerminal, OPERATOR_POWERS, ObjectKey, ObjectKind, ObjectRow,
+    ObjectStatic, OperatorAccount, OperatorPower, OperatorRead, OperatorTerminal, OperatorWorld,
+    PowerSpawnState, PowerTerminal, RemoteRead, Reservation, RoomEnergy, RoomStatus, SafeModeState,
+    SignRead, SignSeen, SkipCounts, SkipLog, SkipReason, SkipReport, Snapshot, SortieRead,
+    StructureHandle, StructureStatic, TerminalRead, TickContext, factory_resource,
+    known_structure_type, lab_resource, operator_key, parse_room_name, position_from_packed,
 };
 use rustedscreep_core::spawning::{CreepName, Identity, Role};
 use screeps::{
-    ConstructionSite, Creep, FindConstant, HasId, MaybeHasId, Mineral, OwnedStructureProperties,
-    Part, Position, RawObjectId, Resource, ResourceType, Room, RoomName, RoomObject,
-    SYSTEM_USERNAME, Source, Store, Structure, StructureController, StructureExtractor,
-    StructureFactory, StructureLab, StructureLink, StructureSpawn, StructureTerminal,
-    StructureType, find, game,
+    ConstructionSite, Creep, FindConstant, HasId, MaybeHasId, Mineral, Nuke,
+    OwnedStructureProperties, Part, Position, RawObjectId, Resource, ResourceType, Room, RoomName,
+    RoomObject, SYSTEM_USERNAME, Source, Store, Structure, StructureController, StructureExtractor,
+    StructureFactory, StructureLab, StructureLink, StructureNuker, StructureSpawn,
+    StructureTerminal, StructureType, find, game,
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
@@ -160,6 +160,14 @@ extern "C" {
 
     #[wasm_bindgen(method, getter = cooldown)]
     fn cooldown_of(this: &PowerEntry) -> JsValue;
+
+    /// A nuke (P10.7, V569), for its launching room by the engine's name, `launchRoomName`:
+    /// screeps-game-api 0.23.5 binds `Nuke::launch_room_name` as a getter with no JS name, so it
+    /// reads a property `launch_room_name` the engine's object does not have (V574).
+    type NukeView;
+
+    #[wasm_bindgen(method, getter = launchRoomName)]
+    fn launch_room_value(this: &NukeView) -> JsValue;
 
     /// An account power creep (P9.7), for its getters as plain values: the crate's typed getters
     /// have no `catch`, and its `TryFrom` reads "spawned" from `id`, which the game sets on every
@@ -392,6 +400,11 @@ pub struct JsWorld {
     /// The sortie target rooms the next snapshot reads (P10.6, `Sorties::reads`): whether whole,
     /// and the struck structure's id for a read that is not.
     sortie_rooms: Vec<(RoomName, bool, Option<ObjectKey>)>,
+    /// The owned rooms whose terminal and nuker the next snapshot reads, sorted (P10.7, ADR-059,
+    /// `Nukes::reads`).
+    nuker_rooms: Vec<RoomName>,
+    /// The rooms whose nukes (`FIND_NUKES`) the next snapshot reads (P10.7, `Nukes::nuke_reads`).
+    nuke_rooms: Vec<RoomName>,
 }
 
 impl JsWorld {
@@ -478,6 +491,21 @@ impl JsWorld {
         self.power_rooms.extend_from_slice(rooms);
         self.power_rooms.sort_unstable_by_key(|n| n.packed_repr());
         self.power_rooms.dedup();
+    }
+
+    /// Sets the owned rooms whose terminal and nuker the next snapshot reads (P10.7, ADR-059,
+    /// `Nukes::reads`).
+    pub fn set_nuker_reads(&mut self, rooms: &[RoomName]) {
+        self.nuker_rooms.clear();
+        self.nuker_rooms.extend_from_slice(rooms);
+        self.nuker_rooms.sort_unstable_by_key(|n| n.packed_repr());
+        self.nuker_rooms.dedup();
+    }
+
+    /// Sets the rooms whose nukes the next snapshot reads (P10.7, `Nukes::nuke_reads`).
+    pub fn set_nuke_reads(&mut self, rooms: &[RoomName]) {
+        self.nuke_rooms.clear();
+        self.nuke_rooms.extend_from_slice(rooms);
     }
 
     /// Sets what the next snapshot reads for the operators (P9.7, ADR-050, `Operators::reads`).
@@ -869,6 +897,10 @@ fn push_room(
         if listed(&js.power_rooms, name) {
             snapshot.power.push(name);
         }
+        // P10.7: likewise for a room the nuke module asked for.
+        if listed(&js.nuker_rooms, name) {
+            snapshot.nukers.push(name);
+        }
         // P9.7: `isPowerEnabled` of a room the operator module asked for, or on a global's first
         // loop of one its operators stand in (a plain getter, V486).
         if let Some(c) = controller_object.as_ref()
@@ -926,6 +958,10 @@ fn push_room(
             controller_pushed,
         );
         snapshot.rooms.set_sign(row, read);
+    }
+    // P10.7: the nukes in a room the nuke module looked into, owned or not ([`push_nukes`]).
+    if js.nuke_rooms.contains(&name) {
+        push_nukes(snapshot, room.unchecked_ref::<Findable>(), name);
     }
     // P10.6: a sortie's target room a member stands in.
     if !owned && let Some((_, whole, struck)) = sortie {
@@ -1400,6 +1436,57 @@ fn read_power_spawn(
         energy,
         power,
     });
+}
+
+/// An own nuker in a room read for its nuker (P10.7, ADR-059): its `store`, then
+/// `getUsedCapacity` for energy and for ghodium, and `cooldown` (V559: a missing value reads 0):
+/// 4 calls.
+fn read_nuker(
+    snapshot: &mut Snapshot,
+    structure: &Structure,
+    handle: StructureHandle,
+    at: Position,
+) {
+    let store = structure.unchecked_ref::<Stored>().store_of();
+    let energy = store.get_used_capacity(Some(ResourceType::Energy));
+    let ghodium = store.get_used_capacity(Some(ResourceType::Ghodium));
+    let cooldown = structure.unchecked_ref::<StructureNuker>().cooldown();
+    snapshot.nukers.set_nuker(NukerState {
+        handle,
+        at,
+        energy,
+        ghodium,
+        cooldown,
+    });
+}
+
+/// The nukes in a room the nuke module looked into (P10.7, ADR-059; V569): `FIND_NUKES` and its
+/// `length`, and per nuke `get`, `pos` and `__packedPos`, `launchRoomName` and `timeToLand`: about
+/// 2 calls and 5 a nuke. A nuke whose position or launch room does not read is skipped.
+fn push_nukes(snapshot: &mut Snapshot, finder: &Findable, room: RoomName) {
+    snapshot.nukes.push_room(room);
+    let list = finder.find_array(find::NUKES.find_code());
+    for i in 0..list.length() {
+        let nuke: Nuke = list.get(i).unchecked_into();
+        let Ok(at) = position_of(nuke.unchecked_ref::<RoomObject>()) else {
+            continue;
+        };
+        let Some(launch) = nuke
+            .unchecked_ref::<NukeView>()
+            .launch_room_value()
+            .as_string()
+        else {
+            continue;
+        };
+        let Some(launch_room) = parse_room_name(launch.as_bytes()) else {
+            continue;
+        };
+        snapshot.nukes.push(NukeSeen {
+            at,
+            launch_room,
+            time_to_land: nuke.time_to_land(),
+        });
+    }
 }
 
 /// An own lab in a room read for its labs (P9.2, ADR-045): `mineralType` as a plain value (V413;
@@ -2066,6 +2153,7 @@ fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool)
                                 | Role::LabHauler
                                 | Role::FactoryHauler
                                 | Role::PowerHauler
+                                | Role::NukeHauler
                         )
                     );
                     let other = if hauls {
@@ -2259,7 +2347,10 @@ fn push_structure(
             // P9.6: in a room read for its power, the terminal's power and free room (1 call
             // past the store and free room other reads share), and the power spawn
             // ([`read_power_spawn`]).
-            // Only these five kinds look up their room's mineral, lab, factory and power reads.
+            // P10.7: in a room read for its nuker, the terminal's ghodium (1 call past the store
+            // other reads share) and the nuker ([`read_nuker`]).
+            // Only these six kinds look up their room's mineral, lab, factory, power and nuker
+            // reads.
             let lab_kinds = matches!(
                 kind,
                 Some(
@@ -2268,6 +2359,7 @@ fn push_structure(
                         | StructureType::Lab
                         | StructureType::Factory
                         | StructureType::PowerSpawn
+                        | StructureType::Nuker
                 )
             );
             let at = lab_kinds
@@ -2282,6 +2374,7 @@ fn push_structure(
                 !balanced && at.is_some_and(|at| listed(&js.terminal_energy_rooms, at.room_name()));
             let power = at.is_some_and(|at| snapshot.power.wants(at.room_name()));
             let operator = at.is_some_and(|at| snapshot.operators.wants_terminal(at.room_name()));
+            let nuker = at.is_some_and(|at| snapshot.nukers.wants(at.room_name()));
             if kind == Some(StructureType::Extractor)
                 && let (Some(at), Some(site)) = (at, site)
                 && site.at == at
@@ -2297,7 +2390,8 @@ fn push_structure(
                     || balanced
                     || fee_read
                     || power
-                    || operator)
+                    || operator
+                    || nuker)
                 && let Some(at) = at
             {
                 let store = structure.unchecked_ref::<Stored>().store_of();
@@ -2314,6 +2408,13 @@ fn push_structure(
                         at,
                         stock,
                         free,
+                    });
+                }
+                if nuker {
+                    snapshot.nukers.set_terminal(NukerTerminal {
+                        handle,
+                        at,
+                        ghodium: store.get_used_capacity(Some(ResourceType::Ghodium)),
                     });
                 }
                 if power {
@@ -2406,6 +2507,12 @@ fn push_structure(
                 && let Some(at) = at
             {
                 read_power_spawn(snapshot, &structure, handle, at);
+            }
+            if kind == Some(StructureType::Nuker)
+                && nuker
+                && let Some(at) = at
+            {
+                read_nuker(snapshot, &structure, handle, at);
             }
             let structures = &snapshot.structures;
             if kind == Some(StructureType::Link) {

@@ -32,18 +32,30 @@
 //!   `offense.launch_ticks` and play the verdicts. In the act step, each lab's `boostCreep`, each
 //!   spawn's `recycleCreep` and each fetch's terminal `send` ([`OffenseGlue::issue_sorties`]).
 //!   `rustedscreep.sorties()` shows them.
+//!
+//! - The nuker (P10.7, ADR-059, `offense::nukes::Nukes`): its tick starts with the sorties', and
+//!   its nukes in flight go to the sorties as covers. The Critical `nukes` job (one unit a room
+//!   with a nuker, or a terminal at RCL8, or a ghodium hauler) decides whether the room wants a
+//!   nuker, its overflow and ghodium goal, and the hauler's request; the Standard `nukes work`
+//!   job the hauler's moves, `withdraw` and `transfer`; the Optional `nuke launch` job (inside the
+//!   offense CPU share) a look's result, the aim and the order, or the next look. In the act
+//!   step, `launchNuke` for each order ([`OffenseGlue::issue_nukes`]). `rustedscreep.nukes()`
+//!   shows them.
 
 use std::fmt::Write as _;
 
 use rustedscreep_consts::{Part, RoomName};
-use rustedscreep_core::config::{MovementConfig, OffenseConfig, SchedulerConfig, ScoutConfig};
-use rustedscreep_core::economy::{BoostLoad, Labs, Upgrading};
+use rustedscreep_core::config::{
+    MovementConfig, NukesConfig, OffenseConfig, SchedulerConfig, ScoutConfig,
+};
+use rustedscreep_core::economy::{BoostLoad, Hauling, Labs, Upgrading};
 use rustedscreep_core::expansion::{RoomIntel, Scouting};
 use rustedscreep_core::intents::{ActLog, IntentBuffer, Outcome, error_name};
 use rustedscreep_core::movement::Movement;
 use rustedscreep_core::offense::boosts::{
     Stock, breach_for, check_stock, home_stock, plan, pooled,
 };
+use rustedscreep_core::offense::nukes::{NoNuke, NukeEvent, Nukes, merge_overflows};
 use rustedscreep_core::offense::sim::MAX_TOWERS;
 use rustedscreep_core::offense::sorties::{NoLaunch, SortieEvent, Sorties};
 use rustedscreep_core::offense::targets::SHOWN;
@@ -59,7 +71,7 @@ use rustedscreep_core::signing::RecordLoad;
 use rustedscreep_core::snapshot::{ObjectKey, StructureHandle};
 use rustedscreep_core::snapshot::{RoomStatus, Snapshot};
 use rustedscreep_core::spawning::Spawner;
-use screeps::{Position, ResourceType};
+use screeps::{Position, ResourceType, RoomCoordinate, RoomPosition};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 use crate::route::{Status, read_status};
@@ -99,6 +111,25 @@ const JUDGE_JOB: Job = Job {
 /// The act step's sortie calls, for their faults.
 const SORTIE_CALLS: &str = "sortie calls";
 
+/// The nukers' rooms, overflows, ghodium goals and requests: Critical, with the other spawn
+/// requests (P10.7, ADR-059).
+const NUKES_JOB: Job = Job {
+    name: "nukes",
+    tier: Tier::Critical,
+};
+
+/// The ghodium hauler's work: Standard (hauling's tier).
+const NUKES_WORK_JOB: Job = Job {
+    name: "nukes work",
+    tier: Tier::Standard,
+};
+
+/// The launch decisions and the looks: Optional (offense planning).
+const NUKE_LAUNCH_JOB: Job = Job {
+    name: "nuke launch",
+    tier: Tier::Optional,
+};
+
 #[wasm_bindgen]
 extern "C" {
     /// A lab, for `boostCreep(creep)` with no count (V290, V530, V532): bound with `catch`.
@@ -123,6 +154,14 @@ extern "C" {
         amount: u32,
         destination: &js_sys::JsString,
     ) -> Result<f64, JsValue>;
+
+    /// A nuker, for `launchNuke(pos)` (V556): bound here with `catch`, not through
+    /// screeps-game-api's `launch_nuke`, which converts the return with no `catch` and panics on a
+    /// code it does not list (V571).
+    type NukeActor;
+
+    #[wasm_bindgen(method, catch, js_name = launchNuke)]
+    fn launch_nuke(this: &NukeActor, pos: &RoomPosition) -> Result<f64, JsValue>;
 }
 
 /// The offense state of this global.
@@ -143,6 +182,16 @@ pub struct OffenseGlue {
     work_job: JobState,
     launch_job: JobState,
     judge_job: JobState,
+    /// The nuker (P10.7, ADR-059) and its jobs' states.
+    nukes: Nukes,
+    nukes_job: JobState,
+    nukes_work_job: JobState,
+    nuke_launch_job: JobState,
+    /// Whether this tick runs the Standard tier (the ghodium hauler acts only then).
+    nukes_standard: bool,
+    /// Scratch: the merged overflows and the rooms a transfer into the nuker went out to.
+    overflows: Vec<(RoomName, StructureHandle, Position, u32)>,
+    delivered: Vec<RoomName>,
 }
 
 /// A room's status for the checks; one that could not be read, or is unknown, counts as closed.
@@ -179,6 +228,238 @@ impl OffenseGlue {
         self.core.set_threats(threats);
         self.targets.begin();
         self.sorties.begin(snapshot, cfg);
+        // P10.7: the nukes in flight hold the squads bound for their targets.
+        self.nukes.begin(snapshot);
+        self.sorties
+            .set_covers(self.nukes.covers(), self.nukes.cleared());
+    }
+
+    /// The Critical `nukes` job (module docs; only with a room to plan). Call before the labs',
+    /// the hauling and the spawn plans.
+    pub fn plan_nukes<C: Clock>(
+        &mut self,
+        tick: &mut TickCpu<'_, C>,
+        snapshot: &Snapshot,
+        spawner: &mut Spawner,
+        cfg: &OffenseConfig,
+        ncfg: &NukesConfig,
+    ) {
+        let standard = tick.allows(Tier::Standard);
+        self.nukes_standard = standard;
+        let units = self.nukes.units();
+        if units == 0 {
+            return;
+        }
+        let Self {
+            nukes, nukes_job, ..
+        } = self;
+        tick.run_units(&NUKES_JOB, nukes_job, units, |unit, _commit| {
+            nukes.plan_room(unit, snapshot, spawner, cfg, ncfg, standard)
+        });
+    }
+
+    /// Each room's ghodium goal for the labs (`Labs::set_ghodium_goals`).
+    pub fn ghodium_goals(&self) -> &[(RoomName, u32)] {
+        self.nukes.ghodium_goals()
+    }
+
+    /// The power spawns' overflows merged with the nukers' (the power spawn first,
+    /// `nukes::merge_overflows`), for `Hauling::set_overflows`.
+    pub fn overflows(
+        &mut self,
+        power: &[(RoomName, StructureHandle, Position, u32)],
+    ) -> &[(RoomName, StructureHandle, Position, u32)] {
+        merge_overflows(power, self.nukes.overflows(), &mut self.overflows);
+        &self.overflows
+    }
+
+    /// The rooms that want a nuker built, for the placement.
+    pub fn wants_nuker(&mut self) -> &[RoomName] {
+        self.nukes.wants_nuker()
+    }
+
+    /// The rooms the observers look at first (`Scouting::set_priority`).
+    pub fn nuke_looks(&self) -> &[RoomName] {
+        self.nukes.looks()
+    }
+
+    /// The Standard `nukes work` job (not run with nothing to do).
+    pub fn work_nukes<C: Clock>(
+        &mut self,
+        tick: &mut TickCpu<'_, C>,
+        snapshot: &Snapshot,
+        movement: &mut Movement,
+        buffer: &mut IntentBuffer,
+        ncfg: &NukesConfig,
+        mcfg: &MovementConfig,
+    ) {
+        if !self.nukes.has_work() {
+            return;
+        }
+        let units = self.nukes.units();
+        let Self {
+            nukes,
+            nukes_work_job,
+            ..
+        } = self;
+        tick.run_units(&NUKES_WORK_JOB, nukes_work_job, units, |unit, commit| {
+            nukes.work_room(unit, snapshot, movement, buffer, ncfg, mcfg, commit)
+        });
+    }
+
+    /// Gives the next snapshot the rooms it reads for their nuker and their nukes: with this
+    /// tick's hauling, the rooms whose nuker a source hauler's transfer went out to.
+    pub fn set_nuke_reads(&mut self, js: &mut JsWorld, hauling: &Hauling, ncfg: &NukesConfig) {
+        self.delivered.clear();
+        for r in self.nukes.rooms() {
+            let Some(n) = r.nuker() else {
+                continue;
+            };
+            if hauling
+                .view(r.name)
+                .filled
+                .iter()
+                .any(|f| f.0 == n.handle && f.2)
+            {
+                self.delivered.push(r.name);
+            }
+        }
+        let reads = self.nukes.reads(ncfg, self.nukes_standard, &self.delivered);
+        js.set_nuker_reads(reads);
+        js.set_nuke_reads(self.nukes.nuke_reads());
+    }
+
+    /// Calls `launchNuke` for this tick's orders (module docs) and records each outcome.
+    pub fn issue_nukes(
+        &mut self,
+        snapshot: &Snapshot,
+        js: &JsWorld,
+        log: &mut ActLog,
+        sched: &mut Scheduler,
+        cfg: &SchedulerConfig,
+        ncfg: &NukesConfig,
+    ) {
+        let orders = self.nukes.orders().to_vec();
+        for (index, o) in orders.iter().enumerate() {
+            let Some(nuker) = snapshot
+                .structures
+                .row_of(o.nuker)
+                .and_then(|row| js.structures.get(row))
+            else {
+                nuke_fault(sched, cfg, snapshot, "no JS object for a nuker", index);
+                log.missing();
+                if let Some(e) = self.nukes.launched(index, Outcome::Threw, ncfg) {
+                    log_nuke_event(e);
+                }
+                continue;
+            };
+            let (Ok(x), Ok(y)) = (
+                RoomCoordinate::new(o.tile.x()),
+                RoomCoordinate::new(o.tile.y()),
+            ) else {
+                nuke_fault(sched, cfg, snapshot, "a tile out of the room", index);
+                continue;
+            };
+            let pos = RoomPosition::from(Position::new(x, y, o.target));
+            let outcome = match nuker.unchecked_ref::<NukeActor>().launch_nuke(&pos) {
+                Ok(v) => Outcome::from_return(v),
+                Err(_) => {
+                    nuke_fault(sched, cfg, snapshot, "launchNuke threw", index);
+                    Outcome::Threw
+                }
+            };
+            log.record_structure(outcome);
+            // The tick's log lines were written before the act step: this one goes out now.
+            if let Some(e) = self.nukes.launched(index, outcome, ncfg) {
+                log_nuke_event(e);
+            }
+        }
+    }
+
+    /// The nuke module's log lines.
+    pub fn log_nuke_events(&self) {
+        for &e in self.nukes.events() {
+            // The act step's launch and refusal lines went out when they happened.
+            if !matches!(e, NukeEvent::Launched { .. } | NukeEvent::Refused { .. }) {
+                log_nuke_event(e);
+            }
+        }
+    }
+
+    /// The `rustedscreep.nukes()` summary: the settings and the last attempt, then each room's
+    /// nuker (its stores, cooldown and hauler) and each nuke in flight.
+    pub fn nukes_summary(&self, cfg: &OffenseConfig, ncfg: &NukesConfig) -> String {
+        let now = self.core.time();
+        let mut out = format!(
+            "rustedscreep nukes: offense {} | nukes {}",
+            if cfg.enabled { "on" } else { "off" },
+            if ncfg.enabled { "on" } else { "off" }
+        );
+        if let Some(why) = self.nukes.last_refusal {
+            out.push_str(" | last attempt: ");
+            write_no_nuke(&mut out, why);
+        }
+        if let Some(l) = self.nukes.look() {
+            let _ = write!(out, " | looking at {} since tick {}", l.room, l.asked);
+        }
+        for r in self.nukes.rooms() {
+            let _ = write!(out, " | {}", r.name);
+            match r.nuker() {
+                Some(n) => {
+                    let _ = write!(
+                        out,
+                        ": nuker {}/{} energy, {}/{} ghodium, cooldown {}",
+                        n.energy,
+                        rustedscreep_consts::NUKER_ENERGY_CAPACITY,
+                        n.ghodium,
+                        rustedscreep_consts::NUKER_GHODIUM_CAPACITY,
+                        r.ready_at().map_or(0, |t| t.saturating_sub(now))
+                    );
+                    if r.ready(now) {
+                        out.push_str(", ready");
+                    }
+                }
+                None if r.standing => out.push_str(": nuker not read yet"),
+                None => out.push_str(": no nuker"),
+            }
+            if r.wants && !r.standing {
+                out.push_str(", wants one built");
+            }
+            let _ = write!(
+                out,
+                ", {} hauler(s), {} launched, {} refused",
+                r.haulers.len(),
+                r.stats.launches,
+                r.stats.refused
+            );
+        }
+        for f in self.nukes.flights() {
+            match f.target {
+                Some(t) => {
+                    let _ = write!(out, " | in flight from {} to {t}", f.home);
+                    if let Some(tile) = f.tile {
+                        let _ = write!(out, " ({}, {})", tile.x(), tile.y());
+                    }
+                }
+                None if f.gave_up => {
+                    let _ = write!(out, " | in flight from {}, target not found", f.home);
+                }
+                None => {
+                    let _ = write!(out, " | in flight from {}, looking for its target", f.home);
+                }
+            }
+            let _ = write!(
+                out,
+                ", lands at tick {} (in {}), {} towers left",
+                f.lands,
+                f.lands.saturating_sub(now),
+                f.towers_left
+            );
+            if f.capped {
+                out.push_str(", safe mode barred for the booked sortie");
+            }
+        }
+        out
     }
 
     /// The Critical `sorties` job (module docs; only with a sortie out): each sortie's phase, its
@@ -283,6 +564,7 @@ impl OffenseGlue {
         labs: &Labs,
         movement: &mut Movement,
         cfg: &OffenseConfig,
+        ncfg: &NukesConfig,
         scfg: &ScoutConfig,
         mcfg: &MovementConfig,
     ) {
@@ -292,10 +574,13 @@ impl OffenseGlue {
         let mut share = std::mem::take(self.core.share_mut());
         let Self {
             core,
+            allies,
             targets,
             sorties,
             launch_job,
             judge_job,
+            nukes,
+            nuke_launch_job,
             ..
         } = self;
         if cfg.enabled {
@@ -308,12 +593,37 @@ impl OffenseGlue {
                     labs,
                     movement,
                     cfg,
+                    ncfg,
                     scfg,
                     mcfg,
                     commit,
                 );
                 Ok(Step::Done)
             });
+        }
+        // P10.7: a look's result, a lost nuke's next look, or a launch attempt; it runs with
+        // offense off too, so a lost nuke is still looked for.
+        if nukes.wants_launch_step(cfg, ncfg) {
+            tick.run_steps_in(
+                &NUKE_LAUNCH_JOB,
+                nuke_launch_job,
+                &mut share,
+                |_, commit| {
+                    nukes.launch(
+                        snapshot,
+                        sorties,
+                        targets,
+                        scout.atlas(),
+                        labs,
+                        core,
+                        allies,
+                        cfg,
+                        ncfg,
+                        commit,
+                    );
+                    Ok(Step::Done)
+                },
+            );
         }
         let units = sorties.units();
         if units > 0 {
@@ -337,7 +647,14 @@ impl OffenseGlue {
     /// The target rooms the next snapshot reads (`Sorties::reads`), with the struck structure's id
     /// for a read that is not whole.
     pub fn set_sortie_reads(&mut self, js: &mut JsWorld, snapshot: &Snapshot, cfg: &OffenseConfig) {
-        let reads: Vec<(RoomName, bool)> = self.sorties.reads(cfg).to_vec();
+        let mut reads: Vec<(RoomName, bool)> = self.sorties.reads(cfg).to_vec();
+        // P10.7: a room the nuke module looks into, read whole.
+        for &room in self.nukes.room_reads() {
+            match reads.iter_mut().find(|r| r.0 == room) {
+                Some(r) => r.1 = true,
+                None => reads.push((room, true)),
+            }
+        }
         let list = self.sorties.list();
         js.set_sortie_reads(reads.into_iter().map(|(room, whole)| {
             let struck: Option<ObjectKey> = list
@@ -528,26 +845,7 @@ impl OffenseGlue {
         );
         if let Some(r) = self.sorties.last_refusal {
             out.push_str(" | last launch: ");
-            match r {
-                NoLaunch::Off => out.push_str("offense off"),
-                NoLaunch::Full => out.push_str("as many out as allowed"),
-                NoLaunch::NoTarget => out.push_str("no target"),
-                NoLaunch::Plan(room, why) => {
-                    let _ = write!(out, "{room}: no plan ({})", why.as_str());
-                }
-                NoLaunch::Stock(room, c, n) => {
-                    let _ = write!(out, "{room}: stock short {n} {c}");
-                }
-                NoLaunch::Verdict(room, v) => {
-                    let _ = write!(out, "{room}: {v}");
-                }
-                NoLaunch::Budget(room, why) => {
-                    let _ = write!(out, "{room}: {why}");
-                }
-                NoLaunch::NoWay(room) => {
-                    let _ = write!(out, "{room}: no way found");
-                }
-            }
+            write_no_launch(&mut out, r);
         }
         let now = self.core.time();
         for s in self.sorties.list() {
@@ -1139,6 +1437,191 @@ fn describe(t: &rustedscreep_core::offense::Target, scout: &Scouting, now: u32) 
         if t.safe_ready { "ready" } else { "not ready" },
         now.saturating_sub(t.seen)
     )
+}
+
+/// One nuke event's log line.
+fn log_nuke_event(e: NukeEvent) {
+    if !log::log_enabled!(log::Level::Info) {
+        return;
+    }
+    match e {
+        NukeEvent::NotLaunched { home, target } => log::info!(
+            "rustedscreep nukes: the launch from {home} at {target} did not happen (the nuker shows no nuke in flight)"
+        ),
+        NukeEvent::Refreshed {
+            home,
+            target,
+            towers_left,
+        } => log::info!(
+            "rustedscreep nukes: {target} looked at again before the sortie booked for the nuke from {home}: {towers_left} towers left after the landing"
+        ),
+        NukeEvent::Launched {
+            home,
+            target,
+            tile,
+            lands,
+            hit,
+            towers_left,
+            capped,
+        } => log::info!(
+            "rustedscreep nukes: {home} launches a nuke at {target} ({}, {}); it lands at tick {lands}, destroying {} towers, {} spawns and {} energy of structures, {towers_left} towers left{}",
+            tile.x(),
+            tile.y(),
+            hit.towers,
+            hit.spawns,
+            hit.value,
+            if capped {
+                "; its owner's safe mode is barred for the sortie booked to arrive"
+            } else {
+                "; a sortie is booked to arrive"
+            }
+        ),
+        NukeEvent::Refused {
+            home,
+            target,
+            outcome,
+        } => log::info!(
+            "rustedscreep nukes: {home}'s launchNuke at {target} was refused: {}",
+            outcome_text(outcome)
+        ),
+        NukeEvent::Passed { home, why } => {
+            let mut text = String::new();
+            write_no_nuke(&mut text, why);
+            log::info!("rustedscreep nukes: {home} launches no nuke: {text}");
+        }
+        NukeEvent::Lost { home, lands } => log::info!(
+            "rustedscreep nukes: the nuker of {home} has a nuke in flight landing at tick {lands}; looking for its target, and no squad crosses into a target until it is found"
+        ),
+        NukeEvent::Found {
+            home,
+            target,
+            lands,
+        } => log::info!(
+            "rustedscreep nukes: the nuke from {home} landing at tick {lands} is found in {target}"
+        ),
+        NukeEvent::GaveUp { home, lands } => log::info!(
+            "rustedscreep nukes: no nuke from {home} landing at tick {lands} was found in its targets in range (a new nuker's first cooldown looks like one)"
+        ),
+        NukeEvent::Landed {
+            home,
+            target,
+            lands,
+        } => match target {
+            Some(t) => {
+                log::info!(
+                    "rustedscreep nukes: the nuke from {home} landed in {t} at tick {lands}"
+                );
+            }
+            None => log::info!("rustedscreep nukes: the nuke from {home} landed at tick {lands}"),
+        },
+    }
+}
+
+/// A launch refusal as the console and the log print it.
+fn write_no_launch(out: &mut String, r: NoLaunch) {
+    match r {
+        NoLaunch::Off => out.push_str("offense off"),
+        NoLaunch::Full => out.push_str("as many out as allowed"),
+        NoLaunch::NoTarget => out.push_str("no target"),
+        NoLaunch::Plan(room, why) => {
+            let _ = write!(out, "{room}: no plan ({})", why.as_str());
+        }
+        NoLaunch::Stock(room, c, n) => {
+            let _ = write!(out, "{room}: stock short {n} {c}");
+        }
+        NoLaunch::Verdict(room, v) => {
+            let _ = write!(out, "{room}: {v}");
+        }
+        NoLaunch::Budget(room, why) => {
+            let _ = write!(out, "{room}: {why}");
+        }
+        NoLaunch::NoWay(room) => {
+            let _ = write!(out, "{room}: no way found");
+        }
+        NoLaunch::Unranked(room) => {
+            let _ = write!(out, "{room}: a nuke's target, not ranked now");
+        }
+        NoLaunch::Early(room, lands) => {
+            let _ = write!(
+                out,
+                "{room}: a sortie booked for the nuke landing at tick {lands}"
+            );
+        }
+        NoLaunch::Lost => out.push_str("a nuke's target not found yet"),
+        NoLaunch::Late(room, lands) => {
+            let _ = write!(
+                out,
+                "{room}: too late for the safe mode the nuke landing at tick {lands} bars"
+            );
+        }
+    }
+}
+
+/// Why no nuke went out, as the console and the log print it.
+fn write_no_nuke(out: &mut String, why: NoNuke) {
+    match why {
+        NoNuke::Off => out.push_str("offense or nukes off"),
+        NoNuke::NotReady => out.push_str("no nuker ready"),
+        NoNuke::NoTarget => out.push_str("no target in range needs one"),
+        NoNuke::NoLook(room) => {
+            let _ = write!(out, "{room}: no observer's look came back");
+        }
+        NoNuke::InFlight(room) => {
+            let _ = write!(out, "{room}: a nuke already flies there");
+        }
+        NoNuke::NoHit(room) => {
+            let _ = write!(out, "{room}: no landing destroys anything");
+        }
+        NoNuke::Unranked(room) => {
+            let _ = write!(out, "{room}: not ranked now");
+        }
+        NoNuke::Unheld(room) => {
+            let _ = write!(out, "{room}: no player holds it now");
+        }
+        NoNuke::Spared(room) => {
+            let _ = write!(out, "{room}: an ally's, or the ally list not trusted");
+        }
+        NoNuke::Unseen(room) => {
+            let _ = write!(out, "{room}: no own observer in range");
+        }
+        NoNuke::Refused(room) => {
+            let _ = write!(out, "{room}: launchNuke refused");
+        }
+        NoNuke::Busy(room) => {
+            let _ = write!(out, "{room}: a sortie is out there");
+        }
+        NoNuke::Closed(room, r) => {
+            let _ = write!(out, "{room}: the sortie would not go after the landing (");
+            write_no_launch(out, r);
+            out.push(')');
+        }
+    }
+}
+
+/// An act outcome's text.
+fn outcome_text(o: Outcome) -> &'static str {
+    match o {
+        Outcome::Ok => "OK",
+        Outcome::Failed(code) => error_name(code),
+        Outcome::Threw => "it threw",
+        Outcome::Unknown => "an unknown code",
+    }
+}
+
+/// Records a fault of the act step's nuke calls.
+fn nuke_fault(
+    sched: &mut Scheduler,
+    cfg: &SchedulerConfig,
+    snapshot: &Snapshot,
+    what: &'static str,
+    index: usize,
+) {
+    let record = FaultRecord {
+        time: snapshot.tick.time,
+        job: "nuke calls",
+        fault: Fault::new(what, u32::try_from(index).unwrap_or(u32::MAX)),
+    };
+    sched.faults_mut().record(record, cfg);
 }
 
 /// Records a fault of the act step's sortie calls.

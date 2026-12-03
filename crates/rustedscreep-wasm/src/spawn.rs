@@ -118,6 +118,7 @@ fn console_role(role: Role) -> bool {
         | Role::LabHauler
         | Role::FactoryHauler
         | Role::PowerHauler
+        | Role::NukeHauler
         | Role::Attacker
         | Role::Healer => false,
     }
@@ -195,6 +196,7 @@ impl SpawnGlue {
                 | Role::LabHauler
                 | Role::FactoryHauler
                 | Role::PowerHauler
+                | Role::NukeHauler
                 | Role::Attacker
                 | Role::Healer => return None,
             };

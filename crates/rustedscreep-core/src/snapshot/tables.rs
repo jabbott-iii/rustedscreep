@@ -2577,3 +2577,142 @@ mod tests {
         assert!(spawns.is_empty());
     }
 }
+
+/// An owned room's own nuker, as a nuker read gives it (P10.7, ADR-059).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NukerState {
+    pub handle: StructureHandle,
+    pub at: Position,
+    /// Its energy (`store.getUsedCapacity("energy")`; at most `NUKER_ENERGY_CAPACITY`, V559).
+    /// Unit: energy.
+    pub energy: u32,
+    /// Its ghodium (`store.getUsedCapacity("G")`; at most `NUKER_GHODIUM_CAPACITY`). Unit: units.
+    pub ghodium: u32,
+    /// Its `cooldown`: the ticks until it may launch again, 0 when it may (V559). Unit: ticks.
+    pub cooldown: u32,
+}
+
+/// An owned room's own terminal, as a nuker read gives it (P10.7, ADR-059).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NukerTerminal {
+    pub handle: StructureHandle,
+    pub at: Position,
+    /// Its ghodium (`store.getUsedCapacity("G")`). Unit: units.
+    pub ghodium: u32,
+}
+
+/// One owned room's nuker read (P10.7, ADR-059): its own terminal and its own nuker. The snapshot
+/// reads it only in the rooms the nuke module asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NukerRead {
+    pub room: RoomName,
+    pub terminal: Option<NukerTerminal>,
+    pub nuker: Option<NukerState>,
+}
+
+/// The owned rooms' nuker reads this tick (P10.7), one row a read room in the order the rooms were
+/// read.
+#[derive(Default)]
+pub struct NukerSites {
+    rows: Vec<NukerRead>,
+}
+
+impl NukerSites {
+    pub(super) fn begin(&mut self) {
+        self.rows.clear();
+    }
+
+    /// Adds `room`'s read, with no terminal and no nuker yet. A second read of the same room is
+    /// ignored.
+    pub fn push(&mut self, room: RoomName) {
+        if self.get(room).is_none() {
+            self.rows.push(NukerRead {
+                room,
+                terminal: None,
+                nuker: None,
+            });
+        }
+    }
+
+    /// Whether `room` has a read row this tick.
+    pub fn wants(&self, room: RoomName) -> bool {
+        self.get(room).is_some()
+    }
+
+    /// Records the own terminal of `terminal.at`'s room, if that room has a row.
+    pub fn set_terminal(&mut self, terminal: NukerTerminal) -> bool {
+        let room = terminal.at.room_name();
+        match self.rows.iter_mut().find(|r| r.room == room) {
+            Some(r) => {
+                r.terminal = Some(terminal);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Records the own nuker of `nuker.at`'s room, if that room has a row.
+    pub fn set_nuker(&mut self, nuker: NukerState) -> bool {
+        let room = nuker.at.room_name();
+        match self.rows.iter_mut().find(|r| r.room == room) {
+            Some(r) => {
+                r.nuker = Some(nuker);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `room`'s read this tick, if it was read.
+    pub fn get(&self, room: RoomName) -> Option<&NukerRead> {
+        self.rows.iter().find(|r| r.room == room)
+    }
+
+    pub fn rows(&self) -> &[NukerRead] {
+        &self.rows
+    }
+}
+
+/// A nuke seen in flight (P10.7, ADR-059; `FIND_NUKES`, V569): the room it lands in, its tile,
+/// the room it was launched from, and its `timeToLand`. Unit of `time_to_land`: ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NukeSeen {
+    pub at: Position,
+    pub launch_room: RoomName,
+    pub time_to_land: u32,
+}
+
+/// The nukes seen this tick in the rooms the nuke module asked to look into (P10.7). A room with
+/// a row was read: an empty room shows no nuke.
+#[derive(Default)]
+pub struct NukeSites {
+    rooms: Vec<RoomName>,
+    nukes: Vec<NukeSeen>,
+}
+
+impl NukeSites {
+    pub(super) fn begin(&mut self) {
+        self.rooms.clear();
+        self.nukes.clear();
+    }
+
+    /// Marks `room` as read for its nukes.
+    pub fn push_room(&mut self, room: RoomName) {
+        if !self.rooms.contains(&room) {
+            self.rooms.push(room);
+        }
+    }
+
+    pub fn push(&mut self, nuke: NukeSeen) {
+        self.nukes.push(nuke);
+    }
+
+    /// Whether `room` was read for its nukes this tick.
+    pub fn read(&self, room: RoomName) -> bool {
+        self.rooms.contains(&room)
+    }
+
+    pub fn nukes(&self) -> &[NukeSeen] {
+        &self.nukes
+    }
+}
