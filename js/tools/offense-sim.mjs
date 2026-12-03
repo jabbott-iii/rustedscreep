@@ -4,14 +4,15 @@
 // runs yet; the budget's tick reads only the snapshot, the scheduler's record, the threat assessment and the upgraders'
 // plans, and `rustedscreep.offense()` shows it. The ledger's rules (the rolling creep life, the reset's window, grants)
 // and the CPU share are tested natively (offense/budget_tests.rs, scheduler/slice.rs).
-// Run A, the profile's values at the free tier's limit of 20: on the last loop the summary says offense is off, the CPU
+// Run A, the profile's values at the free tier's limit of 20: on the last loop the summary says offense is on (the
+// profile's default since ADR-053 amendment 2), the CPU
 // share is 25% of the limit (5.00), nothing spent, the launch cap 80% of it (16.00), the base load's mean warming with
 // TICKS − 3 loops folded in (the loader compiles on the first tick and runs the first loop on the next, V99; a
 // global's first loop is left out of the mean; and each loop folds in the one before), the bucket and its minimum, and
-// W1N1 at RCL 2 with no yield, no share, no charge, and "no launch: offense off".
+// W1N1 at RCL 2 with no yield, no share, no charge, and "no launch: RCL 2 below MIN_LEVEL" (OFFENSE_MMO.min_level).
 // Run B, `offense.enabled`, `offense.min_level` 1, `offense.cpu_mean_loops` MEAN and `offense.launch_cpu_pct` 100 in the
 // record (segment 97), at a limit of LIMIT_B (the sandbox's clock is wall time, so a slow loop must not reach the launch
-// cap): the summary says off on the loop before the record loads and on after it; on the last loop the share is 25% of
+// cap): the summary says on on the loop before the record loads (the default) and after it; on the last loop the share is 25% of
 // LIMIT_B, the mean is a number, and the first refusal is "no yield counted" (the level, the threat, the bucket and the
 // CPU pass).
 // Run C, as B with `offense.min_level` 3: "no launch: RCL 2 below 3".
@@ -70,6 +71,7 @@ const SUMMARY = 'rustedscreep.offense()';
 const BUCKET = 10000; // CPU_BUCKET_MAX, the smoke world's bucket.
 /** OFFENSE_MMO (crates/rustedscreep-core/src/config.rs). */
 const CPU_PCT = 25;
+const MIN_LEVEL = 6;
 const LAUNCH_PCT = 80;
 const BUCKET_MIN = 5000;
 const MEAN_LOOPS = 1500;
@@ -136,7 +138,7 @@ const a = run({ config: [], limit: LIMIT_A });
 const aLines = commandResults(a, SUMMARY);
 assert.equal(aLines.length, TICKS - 1, 'run A: one summary a tick after the first');
 const aLast = aLines.at(-1);
-assert.equal(aLast, `${head(false, LIMIT_A, LAUNCH_PCT)}mean warming (${TICKS - 3} of ${MEAN_LOOPS} loops)${tail}${home('', 'offense off')}`, 'run A summary');
+assert.equal(aLast, `${head(true, LIMIT_A, LAUNCH_PCT)}mean warming (${TICKS - 3} of ${MEAN_LOOPS} loops)${tail}${home('', `RCL 2 below ${MIN_LEVEL}`)}`, 'run A summary');
 checkClean(a, 'run A');
 
 // Run B: on in the record.
@@ -145,7 +147,7 @@ const meanRe = /base load mean (\d+\.\d\d), /;
 const b = run({ config: B_CONFIG, limit: LIMIT_B });
 const bLines = commandResults(b, SUMMARY);
 assert.equal(bLines.length, TICKS - 1, 'run B: one summary a tick after the first');
-assert(bLines[0].startsWith('rustedscreep offense: off | '), `run B before the record loads: ${bLines[0]}`);
+assert(bLines[0].startsWith('rustedscreep offense: on | '), `run B before the record loads: ${bLines[0]}`);
 const bLast = bLines.at(-1);
 assert(bLast.startsWith(head(true, LIMIT_B, 100)), `run B head: ${bLast}`);
 assert(meanRe.test(bLast), `run B mean: ${bLast}`);
@@ -388,7 +390,7 @@ assert.match(bestLines[2], bestRe(bob), 'run E: the next best');
 // 7. The last summary.
 const summaries = commandResults(e, 'rustedscreep.targets()');
 const last = summaries.at(-1) ?? '';
-const lastRe = new RegExp(`^rustedscreep targets: 1 ranked at \\d+ \\(\\d+ rankings this global, every 100 ticks at most\\) \\| offense off \\| allies 1 \\(loaded\\) \\| homes ${ROOM} \\(RCL 2, normal\\) \\| left out: ally 1 \\| 1\\. `);
+const lastRe = new RegExp(`^rustedscreep targets: 1 ranked at \\d+ \\(\\d+ rankings this global, every 100 ticks at most\\) \\| offense on \\| allies 1 \\(loaded\\) \\| homes ${ROOM} \\(RCL 2, normal\\) \\| left out: ally 1 \\| 1\\. `);
 assert.match(last, lastRe, 'run E: the last summary');
 assert(last.includes(`${bob.head}, ${bob.rest}`), `run E: the last summary's target: ${last}`);
 // 8. The boost plan's line: the home has nothing to plan from.
@@ -526,4 +528,4 @@ assert(fSummaries.some((l) => fightRe.test(l)), `run F: the fight's summary ${JS
 assert.match(fSummaries.at(-1) ?? '', /^rustedscreep sorties: offense on \| at most 1 \| 0 out/, 'run F: the last summary');
 checkClean(f, 'run F');
 
-console.log(`offense-sim ok: run A off (mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit), run F a sortie (${attacks.length} strikes, ${heals.length} heals, ${fReads.whole} whole and ${fReads.towers} tower reads, 2 recycles)`);
+console.log(`offense-sim ok: run A on by default (below its level, mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit), run F a sortie (${attacks.length} strikes, ${heals.length} heals, ${fReads.whole} whole and ${fReads.towers} tower reads, 2 recycles)`);

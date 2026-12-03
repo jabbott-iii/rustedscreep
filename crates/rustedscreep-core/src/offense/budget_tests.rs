@@ -164,7 +164,12 @@ fn the_offense_priority_is_below_every_economy_and_defense_role() {
 fn the_default_home_level_is_the_first_with_labs() {
     let labs = earliest_level(StructureType::Lab, 1).expect("labs are allowed at some level");
     assert_eq!(OFFENSE_MMO.min_level, u32::from(labs));
-    const { assert!(!OFFENSE_MMO.enabled, "offense is off by default (ADR-053)") };
+    const {
+        assert!(
+            OFFENSE_MMO.enabled,
+            "offense is on by default (ADR-053 amendment 2)"
+        )
+    };
 }
 
 /// The CPU share is `offense.cpu_pct` of the CPU limit, and the launch cap

@@ -1490,8 +1490,10 @@ pub const PIXELS_MMO: PixelsConfig = PixelsConfig {
 /// one's rationale and safe range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OffenseConfig {
-    /// Runs offense. Off, the budget funds no sortie, whatever its other checks say. Default off
-    /// (the user's choice, ADR-053): on the MMO an attack hits a real player. Unit: flag.
+    /// Runs offense. Off, the budget funds no sortie, whatever its other checks say. Default on
+    /// (ADR-053 amendment 2, the user's "make offense on by default", 2026-12-03; it was off, the
+    /// user's first choice, since on the MMO an attack hits a real player): with it on, a sortie
+    /// launches at the best-ranked target by itself (ADR-054). Unit: flag.
     pub enabled: bool,
     /// The lowest controller level of a home that funds a sortie. The default, 6, is the first
     /// level `CONTROLLER_STRUCTURES` allows labs at, so a sortie's boosts can be prepared (P10.4).
@@ -1625,7 +1627,7 @@ pub struct OffenseConfig {
 
 /// The MMO's offense budgets.
 pub const OFFENSE_MMO: OffenseConfig = OffenseConfig {
-    enabled: false,
+    enabled: true,
     min_level: 6,
     income_pct: OFFENSE_INCOME_PCT,
     cpu_pct: 25,

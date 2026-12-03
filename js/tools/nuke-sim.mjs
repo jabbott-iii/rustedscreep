@@ -5,21 +5,21 @@
 // terminal). The aim, the covers, the booking and the fill's rules are tested natively (offense/nukes_tests.rs); this
 // run checks what crosses the wasm boundary: the reads, the looks, the calls, the log lines and the console summary.
 //
-// The world: W1N1 owned at LEVEL, the only level CONTROLLER_STRUCTURES allows a nuker: an open plain room with walls
-// on its border ring and on a source's neighbors but its mining tile, one spawn, the controller, a terminal, an
-// observer, and (from offset BUILT in run C) a nuker. The source is mined and linked as in link-sim.mjs (a container
-// on the mining tile, a source link next to it, a controller link at range 2 of the controller, and a miner named by
-// the bot standing on the tile, its calls accepted and not modeled), so the upgraders' plan counts a yield and
-// offense's budget gives W1N1 an allowance (a launch is judged on the sortie the budget could pay for, ADR-059). An
-// idle worker named by the bot stands next to the controller. The config record (segment 97) holds BASE_CONFIG in
-// every run: one worker at most, the upgraders, the interim sites, the planner, remote mining, the signer, claims,
-// minerals, the labs, the factory, terminal balancing and power off, so once it loads no spawn order is made but the
-// ghodium hauler's (before, the opening orders a worker, and other modules read the terminal); scouting stays on (the observer's looks are scouting's, `Scouting::set_priority`) with
-// `scout.max_distance` 1, and segment 94 holds an atlas (schema 2) of W1N1's eight neighbors, all seen just before
-// the run, so no room is due, no explorer is ordered and the observer looks only where the nuke module asks: W2N1
-// is Bob's at TARGET_LEVEL, with one tower, one spawn, no rampart, and a safe mode charge with no block (his safe mode
-// could end a sortie, so the target needs a nuke), and the other seven have no controller. The record loads on the
-// global's second loop.
+// The world: W1N1 owned at LEVEL, the only level CONTROLLER_STRUCTURES allows a nuker: an open plain room with walls on
+// its border ring and on a source's neighbors but its mining tile, one spawn, the controller, a terminal, an observer,
+// and (from offset BUILT in run C) a nuker. The source is mined and linked as in link-sim.mjs (a container on the
+// mining tile, a source link next to it, a controller link at range 2 of the controller, and a miner named by the bot
+// standing on the tile, its calls accepted and not modeled), so the upgraders' plan counts a yield and offense's budget
+// gives W1N1 an allowance (a launch is judged on the sortie the budget could pay for, ADR-059). An idle worker named by
+// the bot stands next to the controller. The config record (segment 97) holds BASE_CONFIG in every run: one worker at
+// most, the upgraders, the interim sites, the planner, remote mining, the signer, claims, minerals, the labs, the
+// factory, terminal balancing and power off, so once it loads no spawn order is made but the ghodium hauler's (before,
+// the opening orders a worker, and other modules read the terminal); scouting stays on (the observer's looks are
+// scouting's, `Scouting::set_priority`) with `scout.max_distance` 1, and segment 94 holds an atlas (schema 2) of W1N1's
+// eight neighbors, all seen just before the run, so no room is due, no explorer is ordered and the observer looks only
+// where the nuke module asks: W2N1 is Bob's at TARGET_LEVEL, with one tower, one spawn, no rampart, and a safe mode
+// charge with no block (his safe mode could end a sortie, so the target needs a nuke), and the other seven have no
+// controller. The record loads on the global's second loop.
 //
 // The harness plays the engine's part as far as the bot can see it:
 // - the nuker's `store` (a Store over NUKER_ENERGY_CAPACITY energy and NUKER_GHODIUM_CAPACITY ghodium) and `cooldown`
@@ -58,26 +58,25 @@
 //    (scouting takes the looks the nuke module asked for on the tick before), and on the last loop the flight with
 //    the nuker's cooldown and the landing counted from the launch tick; `rustedscreep.sorties()` with the sortie
 //    booked for the landing.
-// Run B, a reset with a nuke in flight: offense off, an empty nuker whose cooldown shows a launch AGO ticks before the
-// run, and a nuke from W1N1 in W2N1 landing NUKE_LAND_TIME after that launch. It checks the lost nuke's line once (its
-// landing from the cooldown alone), one `observeRoom("W2N1")` (a search runs with offense off), W2N1's nukes read on
-// the next loop and none of its structures (a search reads nothing else), the found line once, the nuker's reads on
-// the cadence, `rustedscreep.nukes()` with the flight and its landing, and no `launchNuke`.
+// Run B, a reset with a nuke in flight: `offense.enabled` off in the record, an empty nuker whose cooldown shows a
+// launch AGO ticks before the run, and a nuke from W1N1 in W2N1 landing NUKE_LAND_TIME after that launch. It checks the
+// lost nuke's line once (its landing from the cooldown alone), one `observeRoom("W2N1")` (a search runs with offense
+// off), W2N1's nukes read on the next loop and none of its structures (a search reads nothing else), the found line
+// once, the nuker's reads on the cadence, `rustedscreep.nukes()` with the flight and its landing, and no `launchNuke`.
 // Run C, a nuker built in this global: offense on, and no nuker until offset BUILT, when one stands with an empty
 // store and a cooldown of NUKER_COOLDOWN from the tick before (V559). It checks `rustedscreep.nukes()`: "no nuker,
 // wants one built" before, the nuker and its cooldown after with no flight; no nuke line (a new nuker's first cooldown
 // is no nuke in flight); no nuker read before it stands, then from the loop after it on the cadence; no look and no
 // `launchNuke`.
-// Run D, the ghodium: offense off, a nuker with full energy and GHODIUM_START ghodium, and the terminal holding what
-// the nuker lacks, a hauler's full load and some more. It checks one spawn order, for a ghodium hauler named for
-// W1N1, of HAULER_CARRY CARRY parts and a MOVE part for every MOVE_POWER / MOVE_COST_ROAD of them, within CAPACITY;
-// the hauler's `withdraw(terminal, "G", amount)` and `transfer(nuker, "G", amount)` next to their targets, a full
-// load and then the rest; every hauler call on a loop the room was read; nothing lost (the nuker full of ghodium, its
-// energy untouched, the terminal empty, the hauler carrying nothing); and `rustedscreep.nukes()` with the nuker ready
-// and one hauler.
-// Every run: every call returns OK, no fault, error or trap line, no model error, no construction site, no
-// `Memory.creeps` entry kept after a loop (ADR-018), no halt, one global.
-// npm run check runs it (row 36); standalone: node js/tools/nuke-sim.mjs [dir].
+// Run D, the ghodium: `offense.enabled` off in the record, a nuker with full energy and GHODIUM_START ghodium, and the
+// terminal holding what the nuker lacks, a hauler's full load and some more. It checks one spawn order, for a ghodium
+// hauler named for W1N1, of HAULER_CARRY CARRY parts and a MOVE part for every MOVE_POWER / MOVE_COST_ROAD of them,
+// within CAPACITY; the hauler's `withdraw(terminal, "G", amount)` and `transfer(nuker, "G", amount)` next to their
+// targets, a full load and then the rest; every hauler call on a loop the room was read; nothing lost (the nuker full
+// of ghodium, its energy untouched, the terminal empty, the hauler carrying nothing); and `rustedscreep.nukes()` with
+// the nuker ready and one hauler. Every run: every call returns OK, no fault, error or trap line, no model error, no
+// construction site, no `Memory.creeps` entry kept after a loop (ADR-018), no halt, one global. npm run check runs it
+// (row 36); standalone: node js/tools/nuke-sim.mjs [dir].
 import { join } from 'node:path';
 import { ROOT, fail, isMain } from './lib/common.mjs';
 import { crc32 } from './lib/crc32.mjs';
@@ -159,6 +158,9 @@ const BASE_CONFIG = [
   'power.enabled=false',
 ];
 const OFFENSE_ON = ['offense.enabled=true', 'offense.income_pct=100'];
+/** Runs B and D keep offense off (on by default since ADR-053 amendment 2): a search runs without it, and a filled
+ * nuker must not launch. */
+const OFFENSE_OFF = ['offense.enabled=false'];
 /** Run A also tries a sortie every other loop (`offense.launch_ticks`), so one is tried after the launch. */
 const SORTIE_TRIES = ['offense.launch_ticks=2'];
 /** The loop the config record loads in, after that loop's snapshot and spawn plan: before it the profile's values
@@ -913,7 +915,7 @@ function runLost(dir, problems) {
   });
   const TICKS = 16;
   const { world, memoryEntries } = run(dir, state, {
-    config: [...BASE_CONFIG, ...NUKES], ticks: TICKS, command: (o) => (o >= 1 ? SUMMARY : null),
+    config: [...BASE_CONFIG, ...OFFENSE_OFF, ...NUKES], ticks: TICKS, command: (o) => (o >= 1 ? SUMMARY : null),
   });
   checkClean(label, state, world, memoryEntries, problems);
   const last = world.ticksRun - 1;
@@ -983,7 +985,7 @@ function runGhodium(dir, problems) {
   const LINGER = 5;
   let fullAt = null;
   const { world, memoryEntries } = run(dir, state, {
-    config: [...BASE_CONFIG, ...NUKES],
+    config: [...BASE_CONFIG, ...OFFENSE_OFF, ...NUKES],
     ticks: RUN,
     command: (o) => {
       const carried = state.creeps.reduce((s, c) => s + used(c.store), 0);

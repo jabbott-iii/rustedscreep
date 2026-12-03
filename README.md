@@ -28,6 +28,12 @@ What it does today:
 - **Mines neighboring rooms it does not own** (remote mining): it scouts them, picks the ones that pay, and sends
   reservers, miners, and haulers. When armed hostiles show up, it sends remote defenders if a combat simulation says
   they win and the fight pays; otherwise its creeps come home.
+- **Attacks other players** (P10, on by default, `offense.enabled`): within energy and CPU budgets, it ranks the
+  rooms nearby that other players hold, skipping the players on an ally list (`rustedscreep.allies("add", name)`),
+  plans a squad and its boosts, and launches only when a combat simulation says the attack pays. The squad stages,
+  boosts, approaches, breaches (breaks through the ramparts), clears, then leaves. It launches at the best-ranked
+  target with no further approval, so an attack hits a real player: turn it off with
+  `rustedscreep.configSet("offense.enabled", false)`.
 - **Defends:** it assesses each hostile creep from its body and boosts, and its towers fire, focused by a combat
   simulation, and heal. When the towers cannot win, it spawns ranged defenders. It activates safe mode (a period in
   which other players' creeps cannot harm anything in the room) when a core structure would fall or an enemy claimer
@@ -52,10 +58,6 @@ Built but off by default (see [Settings](#settings)):
 - the storage: the planner can place it, but `planner.storage` is off;
 - trading the base minerals on the market within price, volume, and credit limits (`market.enabled`). Set the
   limits for your account before you turn it on;
-- offense (P10, not yet live): energy and CPU budgets, target choice that skips the players on an ally list, squad
-  formations, boost planning, a combat simulation that decides whether to attack, and a sortie that stages, boosts,
-  approaches, breaches (breaks through the ramparts), clears, and then claims the room or leaves
-  (`offense.enabled`). It is off because an attack hits a real player.
 
 Not built yet:
 
