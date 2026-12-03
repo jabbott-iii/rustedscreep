@@ -1019,7 +1019,7 @@ fn push_sortie(
     if let Some(c) = controller {
         let owner = owner_name(c);
         if owner.is_some() {
-            read.safe_mode = c.safe_mode().is_some_and(|t| t > 0);
+            read.safe_mode = c.safe_mode().unwrap_or(0);
         }
         let holder = match owner {
             Some(o) => Some(o),

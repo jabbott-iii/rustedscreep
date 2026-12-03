@@ -222,7 +222,8 @@ pub struct RoomIntel {
     pub controller: Controller,
     pub controller_tile: Option<Tile>,
     pub reserved: Reserved,
-    /// The tick another owner's safe mode ends; 0 for none. Unit: game tick.
+    /// The tick another owner's safe mode ends; 0 for none. Unit: game tick. From the read at
+    /// `seen`, or from a sortie's read of the room since ([`Atlas::note_safe_mode`]).
     pub safe_until: u32,
     /// The sources' tiles, the first [`MAX_SOURCES`].
     pub sources: [Option<Tile>; MAX_SOURCES],
@@ -511,6 +512,31 @@ impl Atlas {
         {
             e.seen = e.seen.min(old);
         }
+        true
+    }
+
+    /// Puts the safe mode a sortie's read of `room` showed at `now` (`ticks` left of its owner's,
+    /// 0 for none) in the room's entry (ADR-058, from the live run). Only the controller was read,
+    /// so the entry's other facts and its `seen` stay. Returns whether the entry changed: not when
+    /// it already holds the same end (each tick's read gives the same end, `ticks` falling by one),
+    /// nor when both say none; a room with no entry is left out.
+    pub fn note_safe_mode(&mut self, room: RoomName, ticks: u32, now: u32) -> bool {
+        let Ok(i) = self.find(room) else {
+            return false;
+        };
+        let Some(e) = self.entries.get_mut(i) else {
+            return false;
+        };
+        let until = if ticks > 0 {
+            now.saturating_add(ticks)
+        } else {
+            0
+        };
+        let held = if e.safe_until > now { e.safe_until } else { 0 };
+        if held == until {
+            return false;
+        }
+        e.safe_until = until;
         true
     }
 

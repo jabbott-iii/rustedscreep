@@ -390,6 +390,10 @@ impl Scouting {
             .retain(|&(_, t)| now < t.saturating_add(cfg.refresh_ticks));
         self.read_homes(snap, cfg);
         self.find_explorer(snap);
+        // The ranking reads the atlas once it has loaded, whether scouting runs or not.
+        if self.loaded {
+            self.record_sortie_reads(snap);
+        }
         if self.loaded && cfg.enabled {
             self.record_reads(snap);
             self.prune(cfg);
@@ -599,6 +603,33 @@ impl Scouting {
         // The next explorers keep out of it for a while, so they do not die there one after another.
         self.deaths.retain(|&(r, _)| r != room);
         self.deaths.push((room, self.time));
+    }
+
+    /// Puts the safe mode each sortie's read of its target room showed this tick in the atlas
+    /// (ADR-058, from the live run). A sortie aborts on its target owner's safe mode, but the
+    /// ranking reads the atlas, whose entry may predate the safe mode: without this the room stayed
+    /// first and every launch went back to it. A change raises the revision, so the ranking is due
+    /// again and leaves the room out until the safe mode ends. No JS call: the sortie's read
+    /// already holds the ticks. A read with no holder is left out: its owner could not be read
+    /// (V503), so its safe mode was not read either, and the sortie ends as lost anyway.
+    ///
+    /// It runs before [`Self::record_reads`] when the atlas has loaded, whether scouting runs or
+    /// not (the hot-path review); a read of the same room this tick gives the same end.
+    fn record_sortie_reads(&mut self, snap: &Snapshot) {
+        let rooms = &snap.rooms;
+        let now = self.time;
+        let mut changed = false;
+        for (&name, read) in rooms.names().iter().zip(rooms.sortie_reads()) {
+            if read.read
+                && read.holder.is_some()
+                && self.atlas.note_safe_mode(name, read.safe_mode, now)
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            self.changed();
+        }
     }
 
     /// Puts each room read for the atlas this tick in it.

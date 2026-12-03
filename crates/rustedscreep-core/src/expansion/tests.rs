@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use rustedscreep_consts::{
     CREEP_LIFE_TIME, OBSERVER_RANGE, Part, Position, ROOM_AREA, ROOM_SIZE, ResourceType,
-    RoomCoordinate, RoomName, StructureType,
+    RoomCoordinate, RoomName, SAFE_MODE_DURATION, StructureType,
 };
 
 use super::*;
@@ -19,7 +19,7 @@ use crate::scheduler::Commit;
 use crate::signing::RecordLoad;
 use crate::snapshot::{
     Controller, CreepRow, IntelRead, MineralRead, ObjectKey, Reservation, RoomEnergy, RoomStatus,
-    Snapshot, StructureStatic, TickContext,
+    Snapshot, SortieRead, StructureStatic, TickContext,
 };
 use crate::spawning::{Body, BodySpec, Identity, Role, Spawner};
 
@@ -711,6 +711,8 @@ struct World {
     claimed: Vec<(RoomName, u8)>,
     /// The players' names the snapshot's reads index ([`IntelRead::user`]), in index order.
     users: Vec<&'static str>,
+    /// Rooms a sortie's member stands in this tick, another player's, and what it read there.
+    sorties: Vec<(RoomName, SortieRead)>,
     snap: Snapshot,
     movement: Movement,
     spawner: Spawner,
@@ -735,6 +737,7 @@ impl World {
             observers: Vec::new(),
             claimed: Vec::new(),
             users: Vec::new(),
+            sorties: Vec::new(),
             snap: Snapshot::default(),
             movement,
             spawner: Spawner::default(),
@@ -863,6 +866,10 @@ impl World {
                 self.snap.rooms.set_intel(row, read);
             }
         }
+        for &(r, read) in &self.sorties {
+            let row = self.snap.rooms.push(r, Controller::Foreign { level: 5 });
+            self.snap.rooms.set_sortie(row, read);
+        }
         self.snap.finish();
     }
 
@@ -906,6 +913,7 @@ impl World {
         self.begin();
         self.work();
         self.seen.clear();
+        self.sorties.clear();
         self.time += 1;
     }
 
@@ -1326,6 +1334,139 @@ fn the_revision_moves_on_a_new_fact_and_not_on_a_refresh() {
     w.tick();
     assert_eq!(w.scouting.revision(), first, "the same facts again");
     assert!(w.scouting.is_dirty(), "the new tick is saved");
+}
+
+#[test]
+fn a_sorties_read_of_safe_mode_is_kept_in_the_atlas_until_it_ends() {
+    // ADR-058, from the live run: a sortie aborted on its target owner's safe mode, but the atlas,
+    // read before the safe mode began, kept the room first in the ranking.
+    let mut w = World::new();
+    let r = room("E3N2");
+    let seen = w.time - 9_000;
+    let mut e = RoomIntel::new(r, seen);
+    e.known = true;
+    e.controller = Controller::Foreign { level: 5 };
+    w.scouting.atlas.put(e);
+    w.tick();
+    let start = w.scouting.revision();
+    let ticks = SAFE_MODE_DURATION - 100;
+    let read = SortieRead {
+        read: true,
+        holder: Some(0),
+        safe_mode: ticks,
+        ..SortieRead::default()
+    };
+    let now = w.time;
+    w.sorties.push((r, read));
+    w.tick();
+    let e = *w.scouting.atlas().get(r).expect("entry");
+    assert_eq!(e.safe_until, now + ticks, "the safe mode's end");
+    assert_eq!(e.seen, seen, "only the controller was read");
+    let first = w.scouting.revision();
+    assert_ne!(first, start, "the ranking is due again");
+    assert!(w.scouting.is_dirty(), "saved");
+    // The next tick's read gives the same end, a tick less left: nothing changes.
+    w.sorties.push((
+        r,
+        SortieRead {
+            safe_mode: ticks - 1,
+            ..read
+        },
+    ));
+    w.tick();
+    assert_eq!(
+        w.scouting.atlas().get(r).expect("entry").safe_until,
+        now + ticks
+    );
+    assert_eq!(w.scouting.revision(), first, "the same end");
+    // A read with no holder (its owner could not be read, V503) says nothing of the safe mode.
+    w.sorties.push((
+        r,
+        SortieRead {
+            holder: None,
+            safe_mode: 0,
+            ..read
+        },
+    ));
+    w.tick();
+    assert_eq!(
+        w.scouting.atlas().get(r).expect("entry").safe_until,
+        now + ticks
+    );
+    assert_eq!(w.scouting.revision(), first, "no holder read");
+    // A read with no safe mode before its end (a nuke's landing ends one, V332) ends it in the
+    // atlas.
+    w.sorties.push((
+        r,
+        SortieRead {
+            safe_mode: 0,
+            ..read
+        },
+    ));
+    w.tick();
+    assert_eq!(w.scouting.atlas().get(r).expect("entry").safe_until, 0);
+    let ended = w.scouting.revision();
+    assert_ne!(ended, first, "no safe mode now");
+    // A safe mode read to its natural end: on its end tick the getter reads none, and the atlas
+    // already counts it over, so nothing changes.
+    let short = 2;
+    let start = w.time;
+    w.sorties.push((
+        r,
+        SortieRead {
+            safe_mode: short,
+            ..read
+        },
+    ));
+    w.tick();
+    let begun = w.scouting.revision();
+    assert_ne!(begun, ended, "a new safe mode");
+    while w.time < start + short {
+        w.tick();
+    }
+    w.sorties.push((
+        r,
+        SortieRead {
+            safe_mode: 0,
+            ..read
+        },
+    ));
+    w.tick();
+    assert_eq!(w.scouting.revision(), begun, "ended as the atlas expected");
+    // With scouting off, the atlas loaded is still the ranking's, so the read still counts.
+    w.cfg.enabled = false;
+    let off = w.time;
+    w.sorties.push((r, read));
+    w.tick();
+    assert_eq!(
+        w.scouting.atlas().get(r).expect("entry").safe_until,
+        off + ticks
+    );
+    w.cfg.enabled = true;
+    w.sorties.push((
+        r,
+        SortieRead {
+            safe_mode: 0,
+            ..read
+        },
+    ));
+    w.tick();
+    // A room the atlas lacks gets no entry from a sortie's read.
+    let other = room("E1N3");
+    assert!(w.scouting.atlas().get(other).is_none());
+    w.sorties.push((other, read));
+    w.tick();
+    assert!(w.scouting.atlas().get(other).is_none());
+    // Nor does a row the sortie did not read.
+    w.sorties.push((
+        r,
+        SortieRead {
+            read: false,
+            ..read
+        },
+    ));
+    w.tick();
+    assert_eq!(w.scouting.atlas().get(r).expect("entry").safe_until, 0);
 }
 
 #[test]

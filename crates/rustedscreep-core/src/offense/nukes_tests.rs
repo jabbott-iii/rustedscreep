@@ -1121,7 +1121,7 @@ fn a_safe_mode_target_gets_a_nuke_and_a_cover() {
                     read: true,
                     whole: true,
                     holder,
-                    safe_mode: false,
+                    safe_mode: 0,
                 },
             );
             snap.nukes.push_room(target);

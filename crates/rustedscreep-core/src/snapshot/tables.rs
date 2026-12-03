@@ -194,8 +194,10 @@ pub struct SortieRead {
     /// The controller's owner, or with none its reservation's holder, among this tick's names
     /// ([`Rooms::intern_user`]); `None` when no player holds it.
     pub holder: Option<u16>,
-    /// The holder's safe mode is active (V522).
-    pub safe_mode: bool,
+    /// The ticks left of the controller owner's safe mode (`safeMode`, V522); 0 for none, or for a
+    /// room no player owns. Scouting keeps its end in the atlas ([`crate::expansion::Scouting`]'s
+    /// sortie reads), so the ranking leaves the room out until it ends.
+    pub safe_mode: u32,
 }
 
 /// What the snapshot reads in a room an own signer stands in (ADR-030): its controller's sign and

@@ -1642,7 +1642,7 @@ fn facts_of(
         Some(r) => match r.holder.and_then(|u| snap.rooms.user_name(u)) {
             None => Some(Bar::Lost),
             Some(name) if allies.spares(name) => Some(Bar::Ally),
-            Some(_) if r.safe_mode => Some(Bar::SafeMode),
+            Some(_) if r.safe_mode > 0 => Some(Bar::SafeMode),
             Some(_) => None,
         },
         None => atlas_bar(atlas.get(s.target), atlas, allies, now),
@@ -2584,7 +2584,7 @@ mod tests {
                 read: true,
                 whole: true,
                 holder: None,
-                safe_mode: false,
+                safe_mode: 0,
             },
         );
         for (i, &kind) in kinds.iter().enumerate() {
