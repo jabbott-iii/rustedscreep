@@ -352,6 +352,31 @@ fn the_aborts_in_the_fight() {
     }
 }
 
+/// Turning `offense.enabled` off sends every sortie out home, in every phase but Leave.
+#[test]
+fn turning_offense_off_leaves() {
+    let c = cfg();
+    for phase in [
+        Phase::Stage,
+        Phase::Boost,
+        Phase::Approach,
+        Phase::Breach,
+        Phase::Clear,
+    ] {
+        let mut f = calm(2);
+        f.off = true;
+        f.strike = Some(Strike::Objective);
+        assert_eq!(
+            next(phase, 0, 0, 1, &f, &c),
+            Next::Abort(Abort::Off),
+            "{phase:?}"
+        );
+    }
+    let mut f = calm(2);
+    f.off = true;
+    assert_eq!(next(Phase::Leave, 0, 0, 1, &f, &c), Next::Stay);
+}
+
 /// No member left ends any phase but a stage still waiting for its first spawn; Leave stays
 /// while members walk home.
 #[test]

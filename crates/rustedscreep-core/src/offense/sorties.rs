@@ -556,8 +556,9 @@ impl Sorties {
     }
 
     /// The facts and the next phase of every sortie, its spawn requests while `standard` (the
-    /// Standard tier runs), and the boosts' loads and banks (module docs, step 2). Call before the
-    /// spawn plan.
+    /// Standard tier runs), and the boosts' loads and banks (module docs, step 2). With
+    /// `offense.enabled` off once the config record is in force (`overrides_in_force`), every
+    /// sortie out leaves (`Abort::Off`). Call before the spawn plan.
     #[allow(clippy::too_many_arguments)]
     pub fn plan(
         &mut self,
@@ -568,6 +569,7 @@ impl Sorties {
         labs: &Labs,
         spawner: &mut Spawner,
         standard: bool,
+        overrides_in_force: bool,
         cfg: &OffenseConfig,
     ) {
         let now = self.time;
@@ -576,7 +578,7 @@ impl Sorties {
         let mut i = 0;
         while i < self.list.len() {
             let Some(s) = self.list.get_mut(i) else { break };
-            let facts = facts_of(
+            let mut facts = facts_of(
                 s,
                 snap,
                 budget,
@@ -587,6 +589,9 @@ impl Sorties {
                 now,
                 cfg,
             );
+            // `offense.enabled` is the user's only once the config record has loaded: until then
+            // a reset's default (off) would send every sortie out home.
+            facts.off &= overrides_in_force;
             match next(s.phase, s.since, s.launched, now, &facts, cfg) {
                 Next::Stay => {}
                 Next::Go(to) => {
@@ -1403,6 +1408,7 @@ fn facts_of(
     cfg: &OffenseConfig,
 ) -> Facts {
     let mut f = Facts {
+        off: !cfg.enabled,
         alive: s.members_alive(),
         out: u32::try_from(s.seen.iter().filter(|m| !m.spawning).count()).unwrap_or(0),
         wanted: s.wanted,
@@ -1971,6 +1977,9 @@ fn fight_work(
     commit: &mut Commit,
 ) -> Result<(), Fault> {
     let room = s.target;
+    // The room's terrain and scans are read for rooms creeps move in; ask for them, since a squad
+    // that only heals and holds makes no request.
+    movement.want(room);
     let read = snap
         .rooms
         .row_of(room)

@@ -40,13 +40,27 @@
 //    `left out: ally 1`, and W2N1's line;
 // 8. `rustedscreep.boosts()` on the last loop (P10.4, ADR-056) names W2N1 with 0 towers from W1N1, which has no terminal
 //    or lab to plan boosts from (the plan itself is tested natively, offense/boosts_tests.rs).
+// Run F, a sortie's glue (P10.6, ADR-058), with `offense.enabled` and `offense.min_level` 1 in the record: an attacker
+// `aW1N1W2N1-1` and a healer `bW1N1W2N1-2` stand in W2N1, Bob's room, next to an armed tower under a rampart, the
+// attacker damaged; the sandbox does not move creeps, so from offset HOME_F they stand next to W1N1's spawn, as if
+// they had walked home. It checks:
+// 1. the lines: the sortie rebuilt from the members' names in breach, its abort in breach once Bob is made an ally
+//    (`rustedscreep.allies("add", "Bob")` after loop ALLY_F), and its end with both members recycled, nothing lost;
+// 2. W2N1's reads: whole ones (`FIND_HOSTILE_STRUCTURES`, then the walls and containers through `FIND_STRUCTURES`'s
+//    filters, as many of each), and between them the towers through the tower filter and the struck rampart by id
+//    (`Game.getObjectById`);
+// 3. `attack` by the attacker on the rampart that shields the tower (V520), only before the ally edit took effect;
+// 4. `heal` by the healer on the attacker;
+// 5. `recycleCreep` at W1N1's spawn on the attacker, then on the healer the next tick (one a spawn a tick, V538);
+// 6. `rustedscreep.sorties()` in the fight (a duo in breach, 2 of 2 members, striking a barrier) and with none out at
+//    the end.
 // Every run: no fault, error or trap line, no halt, one global.
 // npm run check runs it (row 35); standalone: node js/tools/offense-sim.mjs [dir].
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { ROOT } from './lib/common.mjs';
 import { crc32 } from './lib/crc32.mjs';
-import { IDS, findFiltered, FIND_HOSTILE_CREEPS, packPos, sceneAt } from './lib/world.mjs';
+import { IDS, findFiltered, FIND_HOSTILE_CREEPS, makeStore, packPos, sceneAt } from './lib/world.mjs';
 import { ATLAS_SEGMENT, CONFIG_SEGMENT, ENGINE_CONSTANTS, commandResults, configRecord, simulate } from './smoke.mjs';
 
 const C = Object.fromEntries(ENGINE_CONSTANTS.map(([name, json]) => [name, JSON.parse(json)]));
@@ -383,4 +397,133 @@ assert.equal(boosts.length, 1, `run E: boosts answers ${JSON.stringify(boosts)}`
 assert.match(boosts[0], new RegExp(`^rustedscreep boosts: ${OWNED} \\(0 towers, seen \\d+ ticks ago\\) from ${ROOM}: no terminal or lab there$`), 'run E: the boosts line');
 checkClean(e, 'run E');
 
-console.log(`offense-sim ok: run A off (mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit)`);
+// ---- Run F: a sortie's glue (P10.6, ADR-058) ----
+
+const TARGET = 'W2N1';
+const ATTACKER = `a${ROOM}${TARGET}-1`;
+const HEALER = `b${ROOM}${TARGET}-2`;
+const TICKS_F = 18;
+/** The loop after which Bob is made an ally: the next loop's sortie aborts and leaves. */
+const ALLY_F = 9;
+/** From this offset the members stand next to W1N1's spawn, as if they had walked home. */
+const HOME_F = 12;
+const F_CONFIG = ['offense.enabled=true', 'offense.min_level=1'];
+const F_IDS = {
+  attacker: '5bbcaa9099f9b0a0f7f4d001', healer: '5bbcaa9099f9b0a0f7f4d002', controller: '5bbcaa9099f9b0a0f7f4d010',
+  spawn: '5bbcaa9099f9b0a0f7f4d011', rampart: '5bbcaa9099f9b0a0f7f4d012', tower: '5bbcaa9099f9b0a0f7f4d013',
+};
+const FIND_STRUCTURES = C.FIND_STRUCTURES;
+const fReads = { whole: 0, towers: 0, byId: 0, walls: 0, containers: 0 };
+const fCalls = [];
+const recycles = [];
+const fPos = (room, x, y) => ({ x, y, roomName: room, __packedPos: packPos(room, x, y) });
+
+/** A member as the engine shows it: its body, hits and life, and its recorded calls. */
+function member(id, name, room, x, y, parts, hits, offset) {
+  const body = parts.map((type) => ({ type, hits: 100 }));
+  const c = {
+    id, name, my: true, spawning: false, owner: { username: 'bot' }, pos: fPos(room, x, y), fatigue: 0,
+    body, hits, hitsMax: 100 * body.length, ticksToLive: 1000,
+  };
+  for (const m of ['move', 'heal', 'rangedHeal', 'attack', 'say']) {
+    c[m] = (...args) => { fCalls.push([offset, m, name, ...args.map((a) => a?.name ?? a?.structureType ?? a)]); return C.OK; };
+  }
+  return c;
+}
+
+/** Bob's room: an armed tower under a rampart, a spawn, the controller; `find` and `getObjectById` count the reads. */
+function bobRoom() {
+  const bob = { username: BOB };
+  const controller = {
+    id: F_IDS.controller, structureType: 'controller', my: false, level: LEVEL, owner: bob, pos: fPos(TARGET, 10, 10),
+    safeMode: undefined, reservation: undefined,
+  };
+  // The tower is the first objective (towers, spawns, then value: the user's order, ADR-058), and the rampart on its
+  // tile is struck first (V520).
+  const spawn = { id: F_IDS.spawn, structureType: 'spawn', my: false, owner: bob, pos: fPos(TARGET, 35, 35), hits: 5000, hitsMax: 5000 };
+  const rampart = {
+    id: F_IDS.rampart, structureType: 'rampart', my: false, owner: bob, pos: fPos(TARGET, 25, 25), hits: 10000, hitsMax: 10000, isPublic: false,
+  };
+  const tower = {
+    id: F_IDS.tower, structureType: 'tower', my: false, owner: bob, pos: fPos(TARGET, 25, 25), hits: 3000, hitsMax: 3000,
+    store: makeStore({ energy: 500 }, { resourceCapacity: { energy: C.TOWER_CAPACITY } }),
+  };
+  const all = [controller, spawn, rampart, tower];
+  const byId = Object.fromEntries(all.map((o) => [o.id, o]));
+  const room = {
+    name: TARGET, controller, energyAvailable: 0, energyCapacityAvailable: 0,
+    find: (type, opts) => {
+      if (type === FIND_HOSTILE_STRUCTURES) {
+        if (opts?.filter?.structureType === 'tower') fReads.towers += 1;
+        else if (!opts) fReads.whole += 1;
+        return findFiltered(all, opts);
+      }
+      if (type === FIND_STRUCTURES) {
+        if (opts?.filter?.structureType === 'constructedWall') fReads.walls += 1;
+        if (opts?.filter?.structureType === 'container') fReads.containers += 1;
+        return findFiltered(all, opts);
+      }
+      return [];
+    },
+    getTerrain: () => ({ getRawBuffer: () => new Uint8Array(2500) }),
+  };
+  return { room, byId };
+}
+
+const f = simulate(DIR, {
+  ticks: TICKS_F,
+  setup: (_context, w) => {
+    w.segments[CONFIG_SEGMENT] ??= configRecord(F_CONFIG);
+  },
+  cpuExtra: () => ({ limit: LIMIT_B, tickLimit: 500 }),
+  scene: (offset) => {
+    const scene = sceneAt(offset);
+    delete scene.rooms[TARGET];
+    const { room, byId } = bobRoom();
+    scene.rooms[TARGET] = room;
+    scene.getObjectById = (id) => { fReads.byId += 1; return byId[id] ?? null; };
+    const home = offset >= HOME_F;
+    const gone = new Set(recycles.filter(([o]) => o < offset).map(([, n]) => n));
+    const members = [
+      member(F_IDS.attacker, ATTACKER, home ? ROOM : TARGET, 25, 24, [C.ATTACK, C.ATTACK, C.ATTACK, C.MOVE, C.MOVE, C.MOVE], 500, offset),
+      member(F_IDS.healer, HEALER, home ? ROOM : TARGET, home ? 26 : 25, home ? 24 : 23, [C.HEAL, C.HEAL, C.MOVE, C.MOVE], 400, offset),
+    ].filter((c) => !gone.has(c.name));
+    for (const c of members) scene.creeps[c.name] = c;
+    scene.structures[IDS.spawn].recycleCreep = (creep) => { recycles.push([offset, creep.name]); return C.OK; };
+    return scene;
+  },
+  command: (w) => {
+    if (w.ticksRun === ALLY_F) return `rustedscreep.allies("add", "${BOB}")`;
+    return w.ticksRun >= 1 ? 'rustedscreep.sorties()' : null;
+  },
+});
+const fOwn = ownLines(f);
+const sortieLines = fOwn.filter((l) => l.startsWith(`rustedscreep offense: a sortie of ${ROOM}`) || l.startsWith(`rustedscreep offense: the sortie of ${ROOM}`));
+// 1. The rebuild from the members' names, the abort on the ally edit, and the end, in that order.
+assert.deepEqual(sortieLines, [
+  `rustedscreep offense: a sortie of ${ROOM} at ${TARGET} rebuilt from 2 members' names, in breach`,
+  `rustedscreep offense: the sortie of ${ROOM} at ${TARGET} aborts in breach: an ally holds it; it leaves`,
+  `rustedscreep offense: the sortie of ${ROOM} at ${TARGET} ends: charged 0 energy, 2 spawned, 0 lost, 2 recycled, 0 destroyed`,
+], 'run F: the sortie\'s lines');
+// 2. The target room's reads: whole ones (another player's structures, then walls and containers), and between them
+//    the towers and the struck rampart by id.
+assert(fReads.whole >= 1 && fReads.walls === fReads.whole && fReads.containers === fReads.whole, `run F: whole reads ${JSON.stringify(fReads)}`);
+assert(fReads.towers >= 1 && fReads.byId >= 1, `run F: partial reads ${JSON.stringify(fReads)}`);
+// 3. The strikes: the attacker on the rampart that shields the tower (V520), only before the ally edit took effect.
+const attacks = fCalls.filter(([, m]) => m === 'attack');
+assert(attacks.length >= 1, `run F: no attack (${JSON.stringify(fCalls)})`);
+assert(attacks.every(([o, , who, what]) => who === ATTACKER && what === 'rampart' && o <= ALLY_F), `run F: attacks ${JSON.stringify(attacks)}`);
+// 4. The heals: the healer on the damaged attacker, next to it.
+const heals = fCalls.filter(([, m]) => m === 'heal' || m === 'rangedHeal');
+assert(heals.some(([, m, who, target]) => m === 'heal' && who === HEALER && target === ATTACKER), `run F: heals ${JSON.stringify(heals)}`);
+// 5. The recycles at home: the attacker, then the healer, one a tick at the one spawn (V538).
+assert.deepEqual(recycles.map(([, n]) => n), [ATTACKER, HEALER], `run F: recycles ${JSON.stringify(recycles)}`);
+assert.equal(recycles[1][0], recycles[0][0] + 1, `run F: one recycle a tick ${JSON.stringify(recycles)}`);
+// 6. The console line in the fight.
+const fSummaries = commandResults(f, 'rustedscreep.sorties()');
+const fightRe = new RegExp(`^rustedscreep sorties: offense on \\| at most 1 \\| 1 out( \\| last launch: [^|]+)? \\| ${ROOM} at ${TARGET}: duo in breach for \\d+ ticks, 2 of 2 members, striking a barrier, charged 0, 0 lost, 0 recycled, 0 destroyed$`);
+assert(fSummaries.some((l) => fightRe.test(l)), `run F: the fight's summary ${JSON.stringify(fSummaries.slice(0, 6))}`);
+assert.match(fSummaries.at(-1) ?? '', /^rustedscreep sorties: offense on \| at most 1 \| 0 out/, 'run F: the last summary');
+checkClean(f, 'run F');
+
+console.log(`offense-sim ok: run A off (mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit), run F a sortie (${attacks.length} strikes, ${heals.length} heals, ${fReads.whole} whole and ${fReads.towers} tower reads, 2 recycles)`);

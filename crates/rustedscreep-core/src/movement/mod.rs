@@ -954,6 +954,16 @@ impl Movement {
         Ok(Progress::Moving)
     }
 
+    /// Asks for `room`'s reads as a move request would (its terrain and scans), with no request:
+    /// a sortie's squad needs its target room's grid before any of its members moves there
+    /// (P10.6, ADR-058).
+    pub fn want(&mut self, room: RoomName) {
+        let now = self.time;
+        if let Some(r) = self.room_mut(room) {
+            r.wanted_at = Some(now);
+        }
+    }
+
     /// Keeps `creep` on its tile this tick: no mover shoves it (P10.6, ADR-058: a formation's
     /// member that holds, so the shape stays whole). It replaces any plan the creep had this tick.
     /// Nothing is committed.

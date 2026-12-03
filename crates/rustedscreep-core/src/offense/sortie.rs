@@ -147,8 +147,10 @@ pub enum Abort {
     Verdict(Why),
     /// A member's TOUGH parts are gone: the plan's margin is spent.
     Tough,
-    /// No way to the target room was found.
+    /// No way to the target room was found, or in the fight none to the objectives left.
     NoWay,
+    /// `offense.enabled` was turned off.
+    Off,
 }
 
 impl Abort {
@@ -164,6 +166,7 @@ impl Abort {
             Self::Verdict(w) => w.as_str(),
             Self::Tough => "a member's TOUGH parts are gone",
             Self::NoWay => "no way to the target",
+            Self::Off => "offense was turned off",
         }
     }
 }
@@ -178,6 +181,9 @@ pub enum Strike {
 /// What a sortie knows this tick, for [`next`] (module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// `offense.enabled` is off: every sortie out leaves (the switch is the user's way to stop
+    /// offense).
+    pub off: bool,
     /// Members alive, spawning ones included. Unit: creeps.
     pub alive: u32,
     /// Members out of their spawns. Unit: creeps.
@@ -231,6 +237,9 @@ pub fn next(
 ) -> Next {
     if f.alive == 0 && (phase != Phase::Stage || f.wanted == 0) {
         return Next::Done;
+    }
+    if f.off && phase != Phase::Leave {
+        return Next::Abort(Abort::Off);
     }
     match phase {
         Phase::Leave => Next::Stay,

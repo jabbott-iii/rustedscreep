@@ -183,7 +183,10 @@ impl OffenseGlue {
 
     /// The Critical `sorties` job (module docs; only with a sortie out): each sortie's phase, its
     /// members' spawn requests while the Standard tier runs, the labs' boost loads and the
-    /// haulers' bank. Call after the threat assessment and before the labs' and spawn plans.
+    /// haulers' bank. `overrides_in_force`: the config record has loaded, so `offense.enabled`
+    /// is the user's (before, a reset's default would send every sortie out home). Call after
+    /// the threat assessment and before the labs' and spawn plans.
+    #[allow(clippy::too_many_arguments)]
     pub fn plan_sorties<C: Clock>(
         &mut self,
         tick: &mut TickCpu<'_, C>,
@@ -191,6 +194,7 @@ impl OffenseGlue {
         scout: &Scouting,
         labs: &Labs,
         spawner: &mut Spawner,
+        overrides_in_force: bool,
         cfg: &OffenseConfig,
     ) {
         if !self.sorties.any() {
@@ -213,6 +217,7 @@ impl OffenseGlue {
                 labs,
                 spawner,
                 standard,
+                overrides_in_force,
                 cfg,
             );
             Ok(Step::Done)

@@ -330,6 +330,7 @@ pub fn game_loop() {
                     scout.core(),
                     labs.core(),
                     spawn.spawner_mut(),
+                    overrides_in_force,
                     &cfg.offense,
                 );
                 labs.core_mut().set_boosts(offense.sortie_boosts());
