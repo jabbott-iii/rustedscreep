@@ -1,27 +1,31 @@
 # Publishes a release of rustedscreep when a tag `v<version>` is pushed: the
 # workspace's three crates on crates.io, the files in deploy/ (the bot as the
-# MMO runs it at that commit) on a GitHub release, and the same files as the
-# bot's item in the Steam Workshop of Screeps: World (ADR-034). It is
+# MMO runs it at that commit) on a GitHub release, the same files as a
+# container image on the GitHub Container Registry (ADR-034 amendment 2), and
+# as the bot's item in the Steam Workshop of Screeps: World (ADR-034). It is
 # specified in docs/RELEASE.md, with the secrets and settings it needs.
 #
 # Rules for this file:
-# - Pin every action by its full commit SHA, and the one image by its digest,
-#   with the tag in a comment.
+# - Pin every action by its full commit SHA, and every image by its digest,
+#   with the tag in a comment (the BuildKit image in .github/image/build.sh).
 # - Use no actions other than actions/checkout and
-#   actions/upload-artifact / download-artifact; SteamCMD runs from its image.
+#   actions/upload-artifact / download-artifact; SteamCMD runs from its image,
+#   and the container image is built with the runner's docker and buildx.
 # - Install the toolchain with rustup, not with an action.
 # - Only the publishing jobs see secrets or may write, each in an environment
 #   that only `v*` tags may use: `crates` in `crates-io`
 #   (CARGO_REGISTRY_TOKEN), `release` in `release` (contents: write),
-#   `workshop` in `steam-workshop` (STEAM_USERNAME, STEAM_CONFIG_VDF).
+#   `image` in `release` too (packages: write), and `workshop` in
+#   `steam-workshop` (STEAM_USERNAME, STEAM_CONFIG_VDF).
 # - Never push to main: a push there is a live MMO deploy (ADR-012).
 #
-# Nothing is built for the release: it ships deploy/ as committed at the tag
-# (`npm run stage` wrote it). The Workshop item's preview image and
+# No code is built for the release: it ships deploy/ as committed at the tag
+# (`npm run stage` wrote it), and the container image only wraps those files
+# (.github/image/). The Workshop item's preview image and
 # description come from .github/workshop/ at the tag (ADR-034 amendment 1). crates.io publishes first: it refuses what no
 # check here sees, and nothing else is published until it has taken every
-# crate. The GitHub release and the Workshop item follow, and either can run
-# again.
+# crate. The GitHub release, the container image and the Workshop item
+# follow, and any of them can run again.
 
 name: Release
 
@@ -144,6 +148,15 @@ jobs:
           name: deploy
           path: deploy/
           if-no-files-found: error
+
+      # The container image, built as the image job builds it but not
+      # pushed, so that a build that fails stops the release before
+      # crates.io takes anything (ADR-034 amendment 2).
+      - name: Build the container image
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          BUILD: ${{ needs.gate.outputs.build }}
+        run: bash .github/image/build.sh deploy "$VERSION" "$BUILD"
 
       # The Workshop item's page for this release (ADR-034 amendment 1): the
       # description template filled with the version, the build and the
@@ -296,6 +309,54 @@ jobs:
             gh release edit "$TAG" --draft=false --latest
           fi
 
+  # The container image on the GitHub Container Registry (ADR-034
+  # amendment 2): deploy/'s files in /rustedscreep of an image built FROM
+  # scratch for linux/amd64 and linux/arm64 (.github/image/), tagged with
+  # the version, and with `latest` too unless the version is a pre-release.
+  # Every time in it is the commit's, so a run again pushes the same image.
+  # The registry makes a new package private (V596): the first release's
+  # package is made public by hand (docs/RELEASE.md).
+  image:
+    name: Publish the container image
+    needs: [gate, check, crates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # For the Dockerfile, its build script and the commit's time.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download deploy/
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deploy
+          path: ${{ runner.temp }}/image
+
+      # The job's GITHUB_TOKEN logs in (V596); the login is removed when
+      # the step ends.
+      - name: Publish
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+          BUILD: ${{ needs.gate.outputs.build }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=("$image:$VERSION")
+          if [ "$PRERELEASE" = false ]; then
+            tags+=("$image:latest")
+          fi
+          trap 'docker logout ghcr.io > /dev/null 2>&1 || true' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          bash .github/image/build.sh "$RUNNER_TEMP/image" "$VERSION" "$BUILD" "${tags[@]}"
+
   # The Workshop item of Screeps: World (app 464350), whose Workshop holds
   # bots and mods for private servers (VERIFICATION_LOG V318): deploy/'s
   # files, uploaded with SteamCMD's `workshop_build_item` (V319) from the
@@ -352,8 +413,11 @@ jobs:
           config="$HOME/Steam/config/config.vdf"
           trap 'rm -f "$config"' EXIT
           mkdir -p "$(dirname "$config")"
-          if ! (set -o pipefail; umask 077; printf '%s' "$STEAM_CONFIG_VDF" | base64 -d | gzip -d > "$config"); then
-            echo "::error::STEAM_CONFIG_VDF must be a base64-encoded gzip-compressed config.vdf."
+          # The secret is config.vdf base64-encoded, gzip-compressed first or
+          # not: with -c, gzip's -f copies input that is not gzip data
+          # unchanged, so -dcf takes either.
+          if ! (set -o pipefail; umask 077; printf '%s' "$STEAM_CONFIG_VDF" | base64 -d | gzip -dcf > "$config") || [ ! -s "$config" ]; then
+            echo "::error::STEAM_CONFIG_VDF must be SteamCMD's config.vdf, base64-encoded (gzip-compressed first or not)."
             exit 1
           fi
           content="$PWD/workshop/content"

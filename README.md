@@ -269,6 +269,8 @@ A version tag, `v<version>`, publishes a release ([`docs/RELEASE.md`](docs/RELEA
   [rustedscreep-core](https://crates.io/crates/rustedscreep-core), and
   [rustedscreep-wasm](https://crates.io/crates/rustedscreep-wasm);
 - `deploy/`'s files on a [GitHub release](https://github.com/jabbott-iii/rustedscreep/releases);
+- the same files as a container image, `ghcr.io/jabbott-iii/rustedscreep:<version>`, with the files in
+  `/rustedscreep` (it runs nothing; copy them out, for example with `COPY --from=` in another Dockerfile);
 - the same files as an item in the Steam Workshop of Screeps: World.
 
 ## License

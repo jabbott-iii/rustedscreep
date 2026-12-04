@@ -1,8 +1,8 @@
 # Releases
 
 A release is a version tag, `v<version>`, pushed to GitHub. The tag starts the release workflow
-(`.github/workflows/release.yml`, ADR-034), which publishes one version in three places. It builds nothing:
-it ships `deploy/` exactly as committed at the tag.
+(`.github/workflows/release.yml`, ADR-034), which publishes one version in four places. It builds no code: it
+ships `deploy/` exactly as committed at the tag, and the container image only wraps those files.
 
 ## What a release publishes
 
@@ -12,6 +12,8 @@ it ships `deploy/` exactly as committed at the tag.
 - **A GitHub release:** the files in `deploy/` and nothing else. These are `main.js` and the wasm's base64 text modules
   (`rustedscreep_wasm.js`, then `rustedscreep_wasm_1.js` and so on when needed; the wasm is compressed with DEFLATE
   before the base64, ADR-040, and ADR-028 splits the text across modules of at most 905709 bytes each). The release notes give the build ID from `main.js` and each file's SHA-256 sum.
+- **The GitHub Container Registry:** the same files as a container image, `ghcr.io/jabbott-iii/rustedscreep:<version>`,
+  also tagged `latest` unless the version is a pre-release (ADR-034 amendment 2; below, "The container image").
 - **The Steam Workshop of Screeps: World** (app 464350): the same files, as one Workshop item. That Workshop is "Server
   Mods & Bots": it holds bots and mods for private, self-hosted servers, not code for the MMO (V318). Each release
   also sets the item's preview image and its description from `.github/workshop/` (below, "The Workshop page").
@@ -30,6 +32,31 @@ the GitHub link follows `main`, not tags.
 Only the MMO's support for the wasm features this build uses has been probed (ADR-002, V72). A private server's Node
 may reject them, so PS1 (the private track's first phase) probes a server before the bot is run there. Whether the
 Steam client's private server loads these files as a Workshop bot is unverified (VERIFICATION_LOG §E).
+
+## The container image
+
+The image holds `deploy/`'s files at the tag, in `/rustedscreep`, and nothing else. It is built `FROM scratch` (an
+empty image), so it has no shell and no program, and runs nothing. It is a way to fetch a release's files with a
+container tool: a private server's own image, for example, can copy them in from another Dockerfile:
+
+```dockerfile
+COPY --from=ghcr.io/jabbott-iii/rustedscreep:0.2.0 /rustedscreep/ /bots/rustedscreep/
+```
+
+- **Where it comes from:** `.github/image/`. Its `Dockerfile` copies the files in, and `build.sh` builds it for
+  linux/amd64 and linux/arm64. The image holds the same files for both platforms, but a build that copies from it
+  looks for its own platform, so an image for one platform alone would fail on the other.
+- **What it says about itself:** labels and annotations in the Open Container Initiative's format (`org.opencontainers.image.*`) give
+  its version, the commit, the repository, the MIT license, and a description with the build ID. The registry shows
+  the description and links the package to this repository (V594, V596).
+- **The same image every time:** every time in it, including each file's, is the tagged commit's time
+  (`SOURCE_DATE_EPOCH`, V595), and it has no provenance or SBOM attestation, which would record when it was built. So a
+  job run again pushes an image with the same digest, and a published version is not changed. This is inferred from
+  BuildKit's documentation: no two runs have been compared yet.
+- **Built by a pinned BuildKit:** the runner's Docker Engine 28 cannot keep a multi-platform image in its own store
+  (V593), so `build.sh` runs the build in a BuildKit container from `moby/buildkit:v0.35.1`, pinned by digest.
+- **To build it yourself,** from the repository's root, with docker and the buildx plugin: `.github/image/build.sh
+  deploy <version> <build ID>` builds it and pushes nothing. Tags after the build ID push the image under each tag.
 
 ## The Workshop page
 
@@ -106,7 +133,8 @@ previous release has finished.
    - and `node js/tools/smoke.mjs deploy base64`, which boots `deploy/`'s own files in the sandbox, as the GitHub link
      delivers them.
 
-   Then it uploads `deploy/` for the later jobs, and prepares the Workshop page (below, under `workshop`). This is a subset of `npm run check`, which also builds the wasm and runs
+   Then it uploads `deploy/` for the later jobs, builds the container image without pushing it (so a build that fails
+   stops the release before anything is published), and prepares the Workshop page (below, under `workshop`). This is a subset of `npm run check`, which also builds the wasm and runs
    the tool tests and every sandbox sim. This repository has no CI workflow apart from CodeQL, so run the full gate
    before tagging.
 3. **`crates`**, in the `crates-io` environment, runs `cargo publish --workspace --locked` with `CARGO_REGISTRY_TOKEN`.
@@ -118,10 +146,13 @@ previous release has finished.
    - An attempt that crates.io stops with `status 429` (too many new crates; it takes 5 at once, then one every 10
      minutes) waits 10 minutes and tries again. One that times out waiting for the index waits 1 minute. Either way,
      at most 6 attempts.
-4. Once every crate is on crates.io, two jobs run at the same time:
+4. Once every crate is on crates.io, three jobs run at the same time:
    - **`release`**, in the `release` environment with `contents: write`, makes the GitHub release as a draft with
      `deploy/`'s files, and then publishes it. That way the newest release's files are never half there. A draft
      left by a failed attempt is filled again; a published release is never changed.
+   - **`image`**, in the `release` environment too, with `packages: write`, logs in to `ghcr.io` with the job's
+     `GITHUB_TOKEN` and runs `.github/image/build.sh`, which pushes the image under the version and, unless it is a
+     pre-release, `latest` (above, "The container image"). The login is removed when the step ends.
    - **`workshop`**, in the `steam-workshop` environment, runs SteamCMD (Valve's command-line Steam client) in the
      `steamcmd/steamcmd:ubuntu-22` image, pinned by digest (V322). That image has no Node, so the `check` job
      prepares the Workshop page for it: `node js/tools/workshop.mjs page` fills the description for this version,
@@ -140,7 +171,8 @@ previous release has finished.
      - The login file is deleted when the step ends.
 
 Re-run a failed job once its cause is fixed. A crate version crates.io has, a published GitHub release, and an
-uploaded Workshop version cannot be taken back. The next version mends a broken release.
+uploaded Workshop version cannot be taken back. A pushed image can be deleted from the package's settings, but others
+may have pulled it. The next version mends a broken release.
 
 ## Setting it up, once
 
@@ -150,14 +182,15 @@ The repository holds no secret. The workflow names only these:
 | :- | :- | :- | :- |
 | `CARGO_REGISTRY_TOKEN` | secret | `crates-io` | A crates.io API token with the scopes `publish-new` and `publish-update`, limited to the crates `rustedscreep-*` |
 | `STEAM_USERNAME` | secret | `steam-workshop` | The Steam account that uploads the Workshop item |
-| `STEAM_CONFIG_VDF` | secret | `steam-workshop` | That account's SteamCMD `config.vdf`, gzip-compressed and base64-encoded, saved after a login with Steam Guard (Steam's two-factor check) |
+| `STEAM_CONFIG_VDF` | secret | `steam-workshop` | That account's SteamCMD `config.vdf`, base64-encoded (gzip-compressed first or not), saved after a login with Steam Guard (Steam's two-factor check) |
 | `STEAM_WORKSHOP_ITEM_ID` | variable | `steam-workshop` | The item's id. Leave it unset for the first release, which makes the item |
 
 1. **Environments** (Settings → Environments): make `crates-io`, `release`, and `steam-workshop`. Under "Deployment
    branches and tags", allow only tags that match `v*`.
    - A required reviewer on `crates-io` makes the whole release wait for approval before anything is published,
-     since the other two publishing jobs wait for the crates.
-   - One on `release` or `steam-workshop` holds only that job.
+     since the other publishing jobs wait for the crates.
+   - One on `release` holds the GitHub release and the container image, and one on `steam-workshop` holds only the
+     Workshop job.
 2. **Who may tag** (Settings → Rules → Rulesets): add a tag ruleset for `v*` that lets only you create tags, and that
    blocks updating and deleting them. The gate is a step of the tagged commit's own workflow, so anyone who can push a
    `v*` tag can reach the environments' secrets.
@@ -166,15 +199,23 @@ The repository holds no secret. The workflow names only these:
    exist, crates.io's trusted publishing (a short-lived token that crates.io issues to this workflow, with no stored
    secret) can replace it. Until then the token needs `publish-new`, since trusted publishing cannot create a crate.
 4. **The Steam login,** on a trusted machine. Log in once with SteamCMD as the uploading account: `steamcmd +login
-   <account> +quit`, with its password and Steam Guard code. Then store the file it saves, gzip-compressed and base64-encoded, as
-   `STEAM_CONFIG_VDF`.
+   <account> +quit`, with its password and Steam Guard code. Then store the file it saves, base64-encoded, as
+   `STEAM_CONFIG_VDF`. You may gzip-compress it before the base64 or not: the job decompresses gzip data and takes
+   anything else as it is (V597).
    - SteamCMD keeps the file in its Steam folder, as `config/config.vdf`. In the image the workflow uses, that is
-     `$HOME/Steam/config/config.vdf` (V320). On Linux:
+     `$HOME/Steam/config/config.vdf` (V320). On Linux, uncompressed:
+
+     ```bash
+     base64 -w0 ~/Steam/config/config.vdf
+     ```
+
+     Or compressed, which is smaller:
 
      ```bash
      gzip -c ~/Steam/config/config.vdf | base64 -w0
      ```
 
+   - Paste the base64 text as the secret, not the file itself: the job refuses text that is not base64.
    - The file holds a login token for the whole Steam account, not only for uploads. Keep the tag ruleset of step 2.
    - The token can expire. A failed login in the `workshop` job means logging in again and replacing the secret.
    - It is not verified whether the account must own Screeps: World to upload to its Workshop (VERIFICATION_LOG §E).
@@ -188,4 +229,14 @@ The repository holds no secret. The workflow names only these:
 
    ```bash
    curl -s https://hub.docker.com/v2/repositories/steamcmd/steamcmd/tags/ubuntu-22 | jq -r .digest
+   ```
+7. **The container package:** the first release's `image` job makes the package `rustedscreep` on the GitHub
+   Container Registry. It is linked to this repository, but private, as every new package is (V596). On GitHub, open
+   the package (your profile → Packages → rustedscreep), and under "Package settings" change its visibility to public.
+   It needs no secret: the job's own `GITHUB_TOKEN` pushes it.
+8. **The BuildKit image:** `.github/image/build.sh` pins `moby/buildkit` v0.35.1 by digest (V593). To move the pin,
+   read the new tag's digest (the command below reads v0.35.1's) and change the tag and the digest together:
+
+   ```bash
+   curl -s https://hub.docker.com/v2/repositories/moby/buildkit/tags/v0.35.1 | jq -r .digest
    ```
