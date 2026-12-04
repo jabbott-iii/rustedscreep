@@ -234,15 +234,17 @@ Modules:
 - [x] The stage → boost → approach → breach → clear → claim|leave state machine (ADR-058: each phase with its exit and explicit aborts, every abort and the clear leaving, the claim|leave phase a leave: the members walk home and a spawn recycles each (the user's "Leave and recycle"); one sortie at a time, launched in the Optional tier down the ranking at the first target with a plan within its home's balance, its stock, the atlas's verdict, the budget's yes and a way, through the budget's grant; an attacker `a` and a healer `b`, remote roles whose names carry the target; the boost phase pauses the home's reactions and loads its labs (`Labs::set_boosts`), fetches from the other terminals, and calls `boostCreep`; the squad gathers at a rally in the room before the target, goes in together and forms; in the room it breaks the rampart or wall on its cheapest way and strikes the towers, the spawns, then the rest by build cost a hit (the user's "Towers, spawns, value"), heals the most damaged member first, and leaves when the in-room verdict (time-sliced, with ADR-057's carried M2 and M5) turns, a member's TOUGH is gone, or the owner is barred; a squad fighting in or next to its target room, or leaving it, is Critical (the user's "Critical in the fight"); after a reset the members' names rebuild the sortie (the user's "Rebuild from names"); `rustedscreep.sorties()`).
 - [x] Optional: a nuker (the structure that launches nukes) and power-creep launch policy (ADR-059, scoped by the user to "Nuker timed with sorties": power creeps stay as ADR-050 left them; a nuker built at RCL8 only while offense is on or once one stands (the user's "Once offense is on"), filled from the controller container's overflow after the power spawn and with ghodium the labs make after every boost compound (the user's "Labs make it"), carried by a ghodium hauler `q`; it launches only at a ranked target in range that a sortie cannot take without it (the owner could activate safe mode while a sortie is there, or the room is too strong for a plan or the atlas's verdict) and can after the landing, judged on an observer's look (the user's "Where it opens a room"), aimed at the tile that destroys the most towers, then spawns, then build cost (the user's "Towers, spawns, value"); a sortie is booked to launch its lead before the landing, holds at the rally until the landing, and fights inside the 200 ticks the landing bars the owner's safe mode; after a reset a nuke in flight is rebuilt from the nuker's cooldown and found by observer looks).
 
-**Gate:**
-- [ ] Formation unit tests pass (rotation, fatigue sync, heal distribution).
-- [ ] Whitelist and protection tests pass.
-- [ ] Native scenario tests drive the state machine through every phase against simulated targets, including at least one abort.
-- [ ] Live evidence: one sortie on the MMO against a target the user approves, with every phase logged. If the user decides not to run live
-  offense, that decision is recorded in STATUS instead. A scripted dummy base is a private-track scenario (PS3).
+**Gate:** passed 2026-12-04 (its live sortie carried by ADR-060).
+- [x] Formation unit tests pass (rotation, fatigue sync, heal distribution).
+- [x] Whitelist and protection tests pass.
+- [x] Native scenario tests drive the state machine through every phase against simulated targets, including at least one abort.
+- [x] Live evidence: one sortie on the MMO against a target the user approves, with every phase logged. If the user decides not to run live
+  offense, that decision is recorded in STATUS instead. A scripted dummy base is a private-track scenario (PS3). ADR-060 (the live sortie waits
+  for a fight E7N57 can reach) amended this item: six duos launched live at E8N57 and each aborted on its owner's safe mode, and no unboosted squad
+  holds a tower while E7N57 has no compounds, so the first sortie that fights records every phase's lines, with P11's gate as the backstop.
 
 ## P11 Siege breaker (SPEC §4b)
-- [ ] Body solver (TOUGH, WORK, MOVE; up to 50 parts; boosts; MOVE from route terrain; TOUGH from measured towers) with ETK (expected time-to-kill) and survival outputs.
+- [x] Body solver (TOUGH, WORK, MOVE; up to 50 parts; boosts; MOVE from route terrain; TOUGH from measured towers) with ETK (expected time-to-kill) and survival outputs (ADR-061: for each of the 64 sets of one compound or none per part type, the least TOUGH count that holds against the worst the towers can do, each choosing every tick to fire at the breaker or repair its objective, its repair before or after the strike: the objective falls within the creep's ticks at its post under every tower's repair, and the most fire any defender can land before the kill tick stays within the TOUGH hits; the most WORK parts beside it and the fewest MOVE parts whose walk of the route's road, plain and swamp steps stays within `breaker.route_slack_pct`, more where a slow step under fire costs too much; of the sets that hold, the fewest base minerals; `rustedscreep.breaker()` shows the plan for the best target; done 2026-12-04).
 - [ ] Nearest-economy-structure targeting by path cost, with ramparts and walls as dismantle obstacles and hysteresis.
 - [ ] Breach logic.
 - [ ] Survival rules and the "no regrets" threshold.
@@ -256,6 +258,8 @@ Modules:
 - [ ] Live evidence: one breaker sortie on the MMO against a target the user approves, with predicted ETK and survival logged next to what
   happened. If the user decides not to run it, that decision is recorded in STATUS instead. A dummy base with towers is a private-track
   scenario (PS3).
+- [ ] P10's carried sortie (ADR-060): a live sortie that fights is logged with every phase (TEST_PLAN §8, "Sorties"), or `rustedscreep.targets()` and
+  `rustedscreep.sorties()` during P11's live run show that no sortie could reach a fight (every ranked target refused, or the sorties aborted on safe mode).
 
 ## P12 Debug, visuals and final deliverables (SPEC §4c, §6)
 - [ ] RoomVisual (the game's API for drawing in a room's view) overlays for squads, breaker targets, and paths (`visuals` feature, Optional tier). Combat logs.

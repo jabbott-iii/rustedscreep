@@ -46,7 +46,7 @@ use std::fmt::Write as _;
 
 use rustedscreep_consts::{Part, RoomName};
 use rustedscreep_core::config::{
-    MovementConfig, NukesConfig, OffenseConfig, SchedulerConfig, ScoutConfig,
+    BreakerConfig, MovementConfig, NukesConfig, OffenseConfig, SchedulerConfig, ScoutConfig,
 };
 use rustedscreep_core::economy::{BoostLoad, Hauling, Labs, Upgrading};
 use rustedscreep_core::expansion::{RoomIntel, Scouting};
@@ -55,6 +55,7 @@ use rustedscreep_core::movement::Movement;
 use rustedscreep_core::offense::boosts::{
     Stock, breach_for, check_stock, home_stock, plan, pooled,
 };
+use rustedscreep_core::offense::breaker;
 use rustedscreep_core::offense::nukes::{NoNuke, NukeEvent, Nukes, merge_overflows};
 use rustedscreep_core::offense::sim::MAX_TOWERS;
 use rustedscreep_core::offense::sorties::{NoLaunch, SortieEvent, Sorties};
@@ -1353,6 +1354,111 @@ impl OffenseGlue {
             out,
             " | sim, {ticks} ticks at the post: {}",
             judge(&battle, cfg)
+        );
+        out
+    }
+
+    /// `rustedscreep.breaker()` (P11.1, ADR-061): the best target and its home, then the siege
+    /// breaker's plan for it from the atlas's counts ([`breaker::Intel`]) with no energy cap (the
+    /// home's balance is shown beside it): the body, the boosts, a tick's fire, repair and dismantle
+    /// at the post, the walk, the approach's loss, the expected time to kill (ETK) with every tower
+    /// firing and the latest whatever the towers do, the survival and the ticks at the post, the
+    /// minerals and the energy; or why none holds. The stock is the one `rustedscreep.boosts()` pools.
+    pub fn breaker_summary(
+        &self,
+        labs: &Labs,
+        cfg: &OffenseConfig,
+        breaker_cfg: &BreakerConfig,
+    ) -> String {
+        let mut out = String::from("rustedscreep breaker: ");
+        let Some(t) = self.targets.best() else {
+            out.push_str("no target (rustedscreep.targets() says why)");
+            return out;
+        };
+        let now = self.core.time();
+        let _ = write!(
+            out,
+            "{} ({} towers, {} ramparts, seen {} ticks ago) from {}",
+            t.room,
+            t.towers,
+            t.ramparts,
+            now.saturating_sub(t.seen),
+            t.home
+        );
+        let rooms = labs.rooms();
+        let Some(home) = rooms.iter().find(|r| r.name == t.home) else {
+            out.push_str(": no terminal or lab there");
+            return out;
+        };
+        let Some(read) = home.seen.filter(|s| s.terminal.is_some()) else {
+            out.push_str(": its terminal not read yet");
+            return out;
+        };
+        let balance = self.core.home(t.home).map_or(0, |h| h.balance(now));
+        let _ = write!(
+            out,
+            " (capacity {}, {} labs, balance {balance})",
+            home.capacity,
+            home.labs.len()
+        );
+        let at_home = home_stock(&read.stock, &home.labs);
+        let others: Vec<Stock> = rooms
+            .iter()
+            .filter(|r| r.name != t.home)
+            .filter_map(|r| r.seen.filter(|s| s.terminal.is_some()).map(|s| s.stock))
+            .collect();
+        let pool = pooled(std::iter::once(&at_home).chain(others.iter()));
+        let intel = breaker::Intel::new(t.towers, t.kind, t.ramparts, t.distance, cfg, breaker_cfg);
+        let input = intel.input(
+            home.capacity,
+            u32::try_from(home.labs.len()).unwrap_or(u32::MAX),
+            &pool,
+            u64::MAX,
+        );
+        let p = match breaker::plan(&input, cfg, breaker_cfg) {
+            Ok(p) => p,
+            Err(why) => {
+                let _ = write!(out, " | no plan: {}", why.as_str());
+                return out;
+            }
+        };
+        let _ = write!(
+            out,
+            " | T{} W{} M{} | boosts",
+            p.body.count(Part::Tough),
+            p.body.count(Part::Work),
+            p.body.count(Part::Move)
+        );
+        let mut any = false;
+        for l in p.loads() {
+            let _ = write!(
+                out,
+                "{} {} {} parts ({} units, {} energy)",
+                if any { "," } else { "" },
+                l.compound,
+                l.parts,
+                l.units,
+                l.energy
+            );
+            any = true;
+        }
+        if !any {
+            out.push_str(" none");
+        }
+        let _ = write!(
+            out,
+            " | a tick: fire {}, repair {}, dismantle {} | walk {}, approach loss {}, ETK {} ({} at the latest), survival ",
+            p.fire, p.repair, p.dismantle, p.walk, p.approach_loss, p.etk, p.etk_latest
+        );
+        if p.survival == u32::MAX {
+            out.push_str("no fire");
+        } else {
+            let _ = write!(out, "{}", p.survival);
+        }
+        let _ = write!(
+            out,
+            ", {} ticks at the post | minerals {}, energy {}",
+            p.ticks, p.minerals, p.energy
         );
         out
     }

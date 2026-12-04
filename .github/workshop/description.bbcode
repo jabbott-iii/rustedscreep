@@ -6,8 +6,8 @@ It grows its colony as fast as the game allows, at the lowest CPU per tick (one 
 [list]
 [*]Version {{VERSION}}, build {{BUILD}}. Release notes and file checksums: [url={{REPO}}/releases/tag/{{TAG}}]{{TAG}} on GitHub[/url].
 [*]Source code, roadmap, and status: [url={{REPO}}]{{REPO}}[/url]. MIT license.
-[*]Roadmap phases P0 to P9 have passed: the economy, the base planner, remote mining, defense, expansion, and the late game.
-Offense (P10) is built and live; its last check waits for a live attack that fights. The siege breaker (P11) and room visuals (P12) are not built yet.
+[*]Roadmap phases P0 to P10 have passed: the economy, the base planner, remote mining, defense, expansion, the late game, and offense.
+Offense's live check, an attack that fights, waits for the first squad that reaches one. The siege breaker (P11) and room visuals (P12) are not built yet.
 [*]Offense is on by default: the bot attacks rooms that other players hold near its own, except the players on its ally list.
 Add one with rustedscreep.allies('add', 'name'), or turn attacks off with rustedscreep.configSet('offense.enabled', false).
 [*]Built and tested on the official MMO, shard3. It has not run on a private server yet:

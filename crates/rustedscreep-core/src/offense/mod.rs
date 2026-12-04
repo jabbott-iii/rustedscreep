@@ -110,11 +110,26 @@
 //! the most towers, then spawns, then build cost ("Towers, spawns, value"). A sortie is booked to
 //! arrive as it lands: it waits at the rally until the landing, which kills every creep in the
 //! room, and fights inside the ticks the landing bars the owner's safe mode.
+//!
+//! # The siege breaker
+//!
+//! [`breaker`] (P11.1, ADR-061; SPEC §4b) sizes the siege breaker: one creep of TOUGH, then WORK,
+//! then MOVE parts that dismantles an economy structure (`dismantle`, `DISMANTLE_POWER` hits a WORK
+//! part) with no healer, since `heal` blocks `dismantle` (V44). [`breaker::plan`] picks the
+//! boosts and the TOUGH count that hold against the worst the towers can do, each tick firing at it
+//! or repairing its objective, with the fewest base minerals (the user's "Least that holds"), and
+//! the MOVE parts that walk the route's road, plain and swamp steps within `breaker.route_slack_pct`
+//! ("Route mix with slack"), or more where a slow step under fire costs too much. It reports the
+//! expected time to kill (ETK) and the ticks the TOUGH parts last ("Kill, then the rules").
+//! `rustedscreep.breaker()` shows the plan for the best target.
 
 pub mod allies;
 pub mod boosts;
 #[cfg(test)]
 mod boosts_tests;
+pub mod breaker;
+#[cfg(test)]
+mod breaker_tests;
 mod budget;
 #[cfg(test)]
 mod budget_tests;

@@ -1221,6 +1221,24 @@ pub fn boosts_summary() -> String {
         .unwrap_or_else(|_| String::from("rustedscreep boosts: state unavailable"))
 }
 
+/// Exported to JS as `breakerSummary`, for the `rustedscreep.breaker()` console command (P11.1,
+/// ADR-061): one line with the best target, its home, and the siege breaker's plan for it from the
+/// atlas's counts (body, boosts, ETK, survival, cost) or why none holds.
+#[wasm_bindgen(js_name = "breakerSummary")]
+pub fn breaker_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => {
+                let config = state.config.get();
+                state
+                    .offense
+                    .breaker_summary(state.labs.core(), &config.offense, &config.breaker)
+            }
+            Err(_) => String::from("rustedscreep breaker: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep breaker: state unavailable"))
+}
+
 /// Exported to JS as `sortiesSummary`, for the `rustedscreep.sorties()` console command (P10.6,
 /// ADR-058): one line with the settings and the last launch attempt, then each sortie's home,
 /// target, shape, phase, members, strike, verdict and record.

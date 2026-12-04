@@ -263,7 +263,7 @@ pub fn moves_for(weight: u32, mult: u32) -> u32 {
 
 /// A body of `tough` TOUGH parts, `work` parts of type `kind`, and `moves` MOVE parts, in that
 /// order; `None` when it would be empty or longer than `MAX_CREEP_SIZE`.
-fn build(tough: u32, kind: Part, work: u32, moves: u32) -> Option<Body> {
+pub(crate) fn build(tough: u32, kind: Part, work: u32, moves: u32) -> Option<Body> {
     let len = tough.checked_add(work)?.checked_add(moves)?;
     if len == 0 || len > MAX_CREEP_SIZE {
         return None;

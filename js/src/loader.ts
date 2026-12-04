@@ -122,6 +122,8 @@ export interface Glue {
   targetsSummary?: () => string;
   /** One line about the boost plan for the best target: the squad, its boosts, the stock check (P10.4, ADR-056), the combat sim's verdict (P10.5, ADR-057). */
   boostsSummary?: () => string;
+  /** One line about the siege breaker's plan for the best target: the body, boosts, ETK, survival and cost, or why none holds (P11.1, ADR-061). */
+  breakerSummary?: () => string;
   /** One line about the sorties: the settings, the last launch attempt, each sortie's phase, members, strike, verdict and record (P10.6, ADR-058). */
   sortiesSummary?: () => string;
   /** One line about the nukers: the settings, the last launch attempt, each room's nuker, each nuke in flight (P10.7, ADR-059). */
@@ -815,6 +817,11 @@ export class Loader {
     return this.summary('boostsSummary', 'boosts summary');
   }
 
+  /** Console command `rustedscreep.breaker()`: the wasm's siege breaker plan for the best target (body, boosts, ETK, survival; P11.1, ADR-061). */
+  breaker(): string {
+    return this.summary('breakerSummary', 'breaker summary');
+  }
+
   /** Console command `rustedscreep.sorties()`: the wasm's sorties, each with its phase, members, strike, verdict and record (P10.6, ADR-058). */
   sorties(): string {
     return this.summary('sortiesSummary', 'sorties summary');
@@ -867,7 +874,7 @@ export class Loader {
       | 'remoteSummary' | 'signSummary' | 'scoutSummary' | 'claimsSummary' | 'mineralsSummary'
       | 'labsSummary' | 'factorySummary' | 'terminalsSummary' | 'marketSummary' | 'powerSummary'
       | 'operatorsSummary' | 'pixelsSummary' | 'offenseSummary' | 'targetsSummary' | 'boostsSummary'
-      | 'sortiesSummary' | 'nukesSummary',
+      | 'breakerSummary' | 'sortiesSummary' | 'nukesSummary',
     noun: string,
   ): string {
     const call = this.glue[name];

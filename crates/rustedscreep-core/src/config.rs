@@ -1703,6 +1703,30 @@ pub const NUKES_MMO: NukesConfig = NukesConfig {
     lead_ticks: 300,
 };
 
+/// The siege breaker (ROADMAP P11, SPEC §4b, ADR-061, `offense::breaker`): one creep of TOUGH, WORK
+/// and MOVE parts that dismantles the nearest enemy economy structure. P11.1 adds the body solver's
+/// values; the launch's cooldown, caps and gates and the "no regrets" threshold come with P11.4 and
+/// P11.5. `docs/TUNING.md` gives each one's rationale and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BreakerConfig {
+    /// The most the breaker's walk of its route may take beyond one step a tick, in percent of its
+    /// steps: the solver gives it the fewest MOVE parts whose walk (each step's ticks from the
+    /// fatigue rules on its road, plain or swamp tile) stays within it (the user's "Route mix with
+    /// slack"). 0 asks for one step a tick on every tile, swamp included. Default 25. Unit:
+    /// percent. Safe range 0 to 400.
+    pub route_slack_pct: u32,
+    /// The steps a plan from the atlas (which counts towers but not where they stand) assumes the
+    /// breaker walks under every tower's full fire before it reaches its post. Default 10. Unit:
+    /// steps. Safe range 0 to 50 (`ROOM_SIZE`).
+    pub intel_approach_steps: u32,
+}
+
+/// Breaker values for the official MMO.
+pub const BREAKER_MMO: BreakerConfig = BreakerConfig {
+    route_slack_pct: 25,
+    intel_approach_steps: 10,
+};
+
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
 /// hit points.
 ///
@@ -1754,6 +1778,7 @@ pub struct Config {
     pub pixels: PixelsConfig,
     pub offense: OffenseConfig,
     pub nukes: NukesConfig,
+    pub breaker: BreakerConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1798,6 +1823,7 @@ pub const MMO: Profile = Profile {
         pixels: PIXELS_MMO,
         offense: OFFENSE_MMO,
         nukes: NUKES_MMO,
+        breaker: BREAKER_MMO,
     },
 };
 
@@ -1958,7 +1984,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 266;
+pub const FIELD_COUNT: usize = 268;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2765,6 +2791,15 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(nukes, "NukesConfig", launch_ticks, 1, NUKER_COOLDOWN, true),
     number!(nukes, "NukesConfig", retry_ticks, 1, NUKE_LAND_TIME, true),
     number!(nukes, "NukesConfig", lead_ticks, 0, CREEP_LIFE_TIME, true),
+    number!(breaker, "BreakerConfig", route_slack_pct, 0, 400, true),
+    number!(
+        breaker,
+        "BreakerConfig",
+        intel_approach_steps,
+        0,
+        ROOM_SIZE as u32,
+        true
+    ),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3095,6 +3130,7 @@ mod tests {
             pixels: _,
             offense: _,
             nukes: _,
+            breaker: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -3353,7 +3389,11 @@ mod tests {
             retry_ticks: _,
             lead_ticks: _,
         } = NUKES_MMO;
-        let expected: [(&str, &[&str]); 31] = [
+        let BreakerConfig {
+            route_slack_pct: _,
+            intel_approach_steps: _,
+        } = BREAKER_MMO;
+        let expected: [(&str, &[&str]); 32] = [
             (
                 "loader",
                 &[
@@ -3735,6 +3775,7 @@ mod tests {
                     "lead_ticks",
                 ],
             ),
+            ("breaker", &["route_slack_pct", "intel_approach_steps"]),
         ];
         let mut total = 0;
         for (group, names) in expected {

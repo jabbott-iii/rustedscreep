@@ -4,7 +4,7 @@
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
 import { textCodecSource } from './text-polyfill.js';
 import {
-  __wbg_reset_state, actSummary as wasmActSummary, allies as wasmAllies, boostsSummary as wasmBoostsSummary, configReset as wasmConfigReset, configSet as wasmConfigSet,
+  __wbg_reset_state, actSummary as wasmActSummary, allies as wasmAllies, boostsSummary as wasmBoostsSummary, breakerSummary as wasmBreakerSummary, configReset as wasmConfigReset, configSet as wasmConfigSet,
   claimsSummary as wasmClaimsSummary, configSummary as wasmConfigSummary, configUnset as wasmConfigUnset, constsSummary as wasmConstsSummary, initSync,
   factorySummary as wasmFactorySummary, labsSummary as wasmLabsSummary, loop as wasmLoop, mineralsSummary as wasmMineralsSummary, moveTo as wasmMoveTo, movementSummary as wasmMovementSummary,
   offenseSummary as wasmOffenseSummary, openingSummary as wasmOpeningSummary, operatorsSummary as wasmOperatorsSummary,
@@ -130,6 +130,7 @@ const glue: Glue = {
   offenseSummary: wasmOffenseSummary,
   targetsSummary: wasmTargetsSummary,
   boostsSummary: wasmBoostsSummary,
+  breakerSummary: wasmBreakerSummary,
   sortiesSummary: wasmSortiesSummary,
   nukesSummary: wasmNukesSummary,
   allies: wasmAllies,
@@ -170,7 +171,8 @@ function routeConsole(): void {
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
 // `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
-// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.sorties()`, `rustedscreep.nukes()`,
+// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.breaker()`, `rustedscreep.sorties()`,
+// `rustedscreep.nukes()`,
 // `rustedscreep.allies()` or
 // `rustedscreep.allies("add", "name")`
 // (also "remove", "clear").
@@ -211,6 +213,7 @@ g.rustedscreep = {
   offense: () => loader.offense(),
   targets: () => loader.targets(),
   boosts: () => loader.boosts(),
+  breaker: () => loader.breaker(),
   sorties: () => loader.sorties(),
   nukes: () => loader.nukes(),
   allies: (op?: unknown, name?: unknown) => loader.allies(op, name),

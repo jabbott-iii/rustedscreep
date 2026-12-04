@@ -40,7 +40,9 @@
 // 7. the last `rustedscreep.targets()` shows 1 ranked, the ally list loaded with 1 player, W1N1 as a normal home,
 //    `left out: ally 1`, and W2N1's line;
 // 8. `rustedscreep.boosts()` on the last loop (P10.4, ADR-056) names W2N1 with 0 towers from W1N1, which has no terminal
-//    or lab to plan boosts from (the plan itself is tested natively, offense/boosts_tests.rs).
+//    or lab to plan boosts from (the plan itself is tested natively, offense/boosts_tests.rs);
+// 9. `rustedscreep.breaker()` on the loop before (P11.1, ADR-061) names W2N1 with 0 towers and its ramparts from W1N1,
+//    with the same answer (the siege breaker's plan is tested natively, offense/breaker_tests.rs).
 // Run F, a sortie's glue (P10.6, ADR-058), with `offense.enabled` and `offense.min_level` 1 in the record: an attacker
 // `aW1N1W2N1-1` and a healer `bW1N1W2N1-2` stand in W2N1, Bob's room, next to an armed tower under a rampart, the
 // attacker damaged; the sandbox does not move creeps, so from offset HOME_F they stand next to W1N1's spawn, as if
@@ -348,6 +350,7 @@ const e = simulate(DIR, {
   command: (w) => {
     if (w.ticksRun === ALLY_AT) return 'rustedscreep.allies("add", "CAROL")';
     if (w.ticksRun === TICKS_E - 1) return 'rustedscreep.boosts()';
+    if (w.ticksRun === TICKS_E - 2) return 'rustedscreep.breaker()';
     return w.ticksRun >= 1 ? 'rustedscreep.targets()' : null;
   },
 });
@@ -397,6 +400,10 @@ assert(last.includes(`${bob.head}, ${bob.rest}`), `run E: the last summary's tar
 const boosts = commandResults(e, 'rustedscreep.boosts()');
 assert.equal(boosts.length, 1, `run E: boosts answers ${JSON.stringify(boosts)}`);
 assert.match(boosts[0], new RegExp(`^rustedscreep boosts: ${OWNED} \\(0 towers, seen \\d+ ticks ago\\) from ${ROOM}: no terminal or lab there$`), 'run E: the boosts line');
+// 9. The breaker plan's line: the same home, with the target's ramparts.
+const breaker = commandResults(e, 'rustedscreep.breaker()');
+assert.equal(breaker.length, 1, `run E: breaker answers ${JSON.stringify(breaker)}`);
+assert.match(breaker[0], new RegExp(`^rustedscreep breaker: ${OWNED} \\(0 towers, ${RAMPARTS} ramparts, seen \\d+ ticks ago\\) from ${ROOM}: no terminal or lab there$`), 'run E: the breaker line');
 checkClean(e, 'run E');
 
 // ---- Run F: a sortie's glue (P10.6, ADR-058) ----

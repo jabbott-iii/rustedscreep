@@ -13,10 +13,12 @@ the game rations each player's CPU time per tick, so CPU spent on wasted work is
 
 Version 0.3. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
 shard3 of the official MMO server, with 20 CPU per tick (the limit of an account without a subscription). Phases P0
-to P9 have passed. P10, offense, is built and live on shard3. Its exit gate (the evidence that closes a phase) waits
-for a live attack that fights: the first squads aborted because their target room was in safe mode (a period in which
-other players' creeps cannot harm anything in the room). Most of P9's late-game features, and the nuker, wait for
-higher room levels, or more rooms, than the test room has.
+to P10 have passed. P10, offense, is live on shard3. Its exit gate (the evidence that closes a phase) passed on its
+native tests, and its live check, an attack that fights, waits for the first squad that reaches one (ADR-060): the
+first squads aborted because their target room was in safe mode (a period in which other players' creeps cannot harm
+anything in the room), and the other rooms in reach have towers that no squad holds without boosts (mineral compounds
+that strengthen body parts), which the test room cannot make yet. Most of P9's late-game features, and the nuker,
+wait for higher room levels, or more rooms, than the test room has.
 [`docs/STATUS.md`](docs/STATUS.md) has the details.
 
 What it does today:

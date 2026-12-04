@@ -173,9 +173,9 @@ previous release has finished.
          re-run the job. GitHub's docs do not say whether a re-run reads a variable changed since the run (V599). If
          the re-run fails the same way, the next version's release uploads the item.
      - Why an unset variable stops the job (ADR-034 amendment 3): the job used to make a new item whenever the
-       variable read empty. The v0.3.0 release read it empty and made a second item, although an id had been stored
-       for the first. An id stored as a secret, under another name, or in another environment reads as empty, with
-       no error (V598). A stopped job can be re-run. A duplicate item has to be deleted on Steam by hand, and anyone
+       variable read empty. The v0.3.0 release made a second item because the first item's id was stored as a
+       secret, which the job does not read. An id stored as a secret, under another name, or in another environment
+       reads as empty, with no error (V598). A stopped job can be re-run. A duplicate item has to be deleted on Steam by hand, and anyone
        subscribed to it loses it.
      - The login file is deleted when the step ends.
 

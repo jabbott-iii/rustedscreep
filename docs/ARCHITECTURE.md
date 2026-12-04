@@ -749,6 +749,20 @@ offense item spends only through them. Off by default (`offense.enabled`).
   read of the target room (`sortie::RoomBattle`), where each count of firing towers is also played with the strongest
   repairers repairing (`Order::Repair`) and the hostile creeps' repair adds to the towers' (`Battle::foe_repair`), time-sliced
   by `Judging` at `offense.judge_plays` plays a tick (1.5 to 3 ms natively for a quad against 3 towers, whole).
+- Siege breaker body solver (P11.1, ADR-061, `offense::breaker`): a pure plan of one creep of TOUGH, then WORK, then MOVE
+  parts that dismantles an economy structure with no healer (`heal` blocks `dismantle`). For each of the 64 sets of one
+  compound or none per part type it takes the least TOUGH count that holds, with the most WORK parts beside it and the
+  fewest MOVE parts that walk the route's road, plain and swamp steps within `breaker.route_slack_pct` (one MOVE part more
+  at a time while a slow step under fire keeps a body from holding). If the objective stands after `n` ticks at the post,
+  the towers restored more than `n × dismantle − hits` (the hits with the approach's repair and a tick's dismantle for
+  each kill before the last), in whatever order the server runs the intents (V179). A plan holds when that caps `n`
+  within the creep's ticks at its post under every tower's repair (the latest fall), and the TOUGH parts, after the
+  approach under every tower's fire, keep the WORK parts whole against the most fire any defender can land before the
+  kill tick: the fire that the repair gives up is at least a fractional knapsack's (the most repair for its fire first),
+  a bound concave in `n`, so the solver checks it next to the ends of each linear piece. Of the sets that hold it keeps the fewest base minerals, then the earliest worst-case fall, then
+  the least energy. `breaker::Intel` builds the input from the atlas's counts, the towers at their worst;
+  `rustedscreep.breaker()` shows the plan for the best target (0.05 to 1.0 ms natively a plan). P11.5's launch controller
+  will call it.
 - Sorties (P10.6, ADR-058, `offense::sortie` and `offense::sorties`): the state machine stage → boost → approach → breach →
   clear → leave (`sortie::next`, pure, each phase with its exit and explicit aborts; every abort and the clear leave). One
   sortie at a time (`offense.max_sorties`). The Optional `launch` job (every `offense.launch_ticks`, in the offense CPU share)
