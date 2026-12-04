@@ -792,6 +792,27 @@ Claude proposes ADRs and the user accepts them. Numbers are never reused.
   - Consequences: a release publishes in four places. The first release makes the package private, and it is made public by hand once (`docs/RELEASE.md`, setup step 7). The BuildKit pin is moved by hand (step 8). The GitHub release's notes do not name the image.
   - Risks: nothing has run on GitHub, and the image was not built on this machine, where docker needs root; the inferred points are listed in VERIFICATION_LOG §E. An `image` job that fails after the crates are published leaves the release partial until it runs again, as the other two publishing jobs would.
   - Evidence (2026-12-03): the workflow parses (pyyaml) and its 15 `run` blocks pass `bash -n`. `build.sh` was run against a recording `docker` stub: it refuses a missing argument and a folder with no `main.js`, builds into an OCI archive that it deletes when given no tag, pushes under both tags with the registry output and reads the digest back when given two, and removes its builder either way. The BuildKit digest was read directly from Docker Hub (V593). Not yet run: a real build, or the jobs on GitHub.
+- **Amendment 3 (2026-12-04): an unset `STEAM_WORKSHOP_ITEM_ID` stops the Workshop job, and `new` makes the item** (the user's report "new release created a new workshop item instead of updating the existing one", and their "Yes, change it" to this change).
+  - What happened, from the `workshop` jobs' logs:
+    - v0.1.0 (run 45311237333) read the variable empty, as the first release should, and made the private item 3845100116.
+    - v0.2.0 (run 47276762115) failed before its login, on the login secret's decode that 7f928cb fixed.
+    - v0.3.0 (run 47293951414) read the variable empty and made a second private item, 3850485765. The user had stored the first item's id. They then deleted that item and stored the second one's id.
+  - Why v0.3.0 read the variable empty is not known. Its two Steam secrets came through, so it ran in `steam-workshop`. The repository has no variables, and this machine's GitHub token cannot list the environment's (HTTP 403). An id stored as a secret, under another name, or in another environment reads as an empty string with no error (V598). The old job took empty to mean "make the item", so a misplaced id became a duplicate item without a warning.
+  - Options:
+    - (a) fail the job when the variable is unset or empty, and make an item only when it says `new`;
+    - (b) keep making an item when it is empty, but fail the job afterward so the run shows red. Running that job again would make yet another item;
+    - (c) look up the account's items on Steam before making one. That needs a Steam Web API key, another secret;
+    - (d) check the variable in the `gate` job, before anything publishes. An environment's variable reaches only the jobs that use the environment (V598), so the id would have to move to the repository, which the setup does not ask for.
+  - Decision: (a), as proposed to the user. The Upload step checks the variable before it writes the login file:
+    - unset or empty: fails, naming the variable and that a secret of that name is not read;
+    - `new`: makes the item as before (private, visibility 2, titled `rustedscreep`), and the notice and the step summary say to store its id in place of `new`;
+    - digits only: updates that item, as before;
+    - anything else: fails, as a value that was not a number did before.
+  - Consequences:
+    - Setting up a first release now takes one more step: the variable set to `new` (`docs/RELEASE.md`, setup step 5).
+    - A release whose id reads empty publishes the crates, the GitHub release, and the image, and then stops in the `workshop` job. Setting the variable and re-running that job finishes it, if a re-run reads the new value (V599, unverified); otherwise the next version does.
+    - A `new` left in the variable still makes an item on every release. The notice and summary say so, and no check here can tell a first item from a duplicate without the Steam key of (c).
+  - Evidence (2026-12-04): the workflow parses (pyyaml), and its 15 `run` blocks pass `bash -n`. The Upload step was run in bash, with the runner's shell options, against a `steamcmd` stub that records its call and writes an id back into the item file. Unset and empty failed with the new error and no `steamcmd` call. `new` passed `publishedfileid` 0, visibility 2, and the title, and printed the notice and summary with the id. `3850485765` passed that id with no title or visibility and wrote the update summary. `12a` and ` 3850485765` (a leading space) failed with no call. The login file was gone in every case. Not run on GitHub.
 
 ## ADR-035 Safe-mode triggers: when the bot spends a safe mode, and for whom: Accepted (2026-11-23)
 - Context: ROADMAP P7.4 and SPEC §3.6 ask for safe-mode triggers. Safe mode (`StructureController.activateSafeMode`) stops every other user's creep, NPC invaders included, from attacking, dismantling, healing, or withdrawing anything in the room for `SAFE_MODE_DURATION` (20000) ticks, while the owner's creeps and towers act as usual (V280, V281, V300, V330, V331). It is scarce:

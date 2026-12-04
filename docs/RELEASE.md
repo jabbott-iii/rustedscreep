@@ -163,11 +163,20 @@ previous release has finished.
      - `item.vdf` (V319) names app 464350, `deploy/`'s files as the item's content folder, the preview image, the
        description, and a change note with the version, the build ID, and the GitHub release's address. The job
        checks the description again first: one line, at most 8000 bytes, with no double quote or backslash.
-     - With no `STEAM_WORKSHOP_ITEM_ID` variable, it makes a new item: private (visibility 2, V321), titled
-       `rustedscreep`. It then prints the new id, which you store as that variable.
-     - With the variable set, it updates that item's files, preview image, description, and change note, leaving its
-       title and visibility as they are on Steam (V502: the file sets only the keys it gives). A description edited
-       on Steam by hand is replaced by the next release's.
+     - The variable `STEAM_WORKSHOP_ITEM_ID` says which item to upload to. The job reads it before it logs in:
+       - **An id** (digits only) updates that item's files, preview image, description, and change note, leaving its
+         title and visibility as they are on Steam (V502: the file sets only the keys it gives). A description
+         edited on Steam by hand is replaced by the next release's.
+       - **`new`** makes a new item: private (visibility 2, V321), titled `rustedscreep`. The job then prints the new
+         id, which you store in the variable in place of `new`. Until you do, every release makes another item.
+       - **Unset or anything else** fails the job before it logs in, so nothing is uploaded. Set the variable, then
+         re-run the job. GitHub's docs do not say whether a re-run reads a variable changed since the run (V599). If
+         the re-run fails the same way, the next version's release uploads the item.
+     - Why an unset variable stops the job (ADR-034 amendment 3): the job used to make a new item whenever the
+       variable read empty. The v0.3.0 release read it empty and made a second item, although an id had been stored
+       for the first. An id stored as a secret, under another name, or in another environment reads as empty, with
+       no error (V598). A stopped job can be re-run. A duplicate item has to be deleted on Steam by hand, and anyone
+       subscribed to it loses it.
      - The login file is deleted when the step ends.
 
 Re-run a failed job once its cause is fixed. A crate version crates.io has, a published GitHub release, and an
@@ -183,7 +192,7 @@ The repository holds no secret. The workflow names only these:
 | `CARGO_REGISTRY_TOKEN` | secret | `crates-io` | A crates.io API token with the scopes `publish-new` and `publish-update`, limited to the crates `rustedscreep-*` |
 | `STEAM_USERNAME` | secret | `steam-workshop` | The Steam account that uploads the Workshop item |
 | `STEAM_CONFIG_VDF` | secret | `steam-workshop` | That account's SteamCMD `config.vdf`, base64-encoded (gzip-compressed first or not), saved after a login with Steam Guard (Steam's two-factor check) |
-| `STEAM_WORKSHOP_ITEM_ID` | variable | `steam-workshop` | The item's id. Leave it unset for the first release, which makes the item |
+| `STEAM_WORKSHOP_ITEM_ID` | variable | `steam-workshop` | The item's id, or `new` for the first release, which makes the item. Store it under the environment's variables, not its secrets: the job reads only the variable, and fails when it is unset |
 
 1. **Environments** (Settings → Environments): make `crates-io`, `release`, and `steam-workshop`. Under "Deployment
    branches and tags", allow only tags that match `v*`.
@@ -219,8 +228,9 @@ The repository holds no secret. The workflow names only these:
    - The file holds a login token for the whole Steam account, not only for uploads. Keep the tag ruleset of step 2.
    - The token can expire. A failed login in the `workshop` job means logging in again and replacing the secret.
    - It is not verified whether the account must own Screeps: World to upload to its Workshop (VERIFICATION_LOG §E).
-5. **The first Workshop item:** the first release makes it private, with its preview image and description. Store the
-   id it prints as the variable `STEAM_WORKSHOP_ITEM_ID` in `steam-workshop`, or the next release makes another item.
+5. **The first Workshop item:** set the variable `STEAM_WORKSHOP_ITEM_ID` to `new` in `steam-workshop` (Settings →
+   Environments → `steam-workshop` → Environment variables). The first release then makes the item private, with its
+   preview image and description. Replace `new` with the id it prints, or the next release makes another item.
    On Steam, check that the description's headings and lists render (V500 is inferred), choose its category tags, and
    set it public when ready.
 6. **The SteamCMD image:** the digest in `release.yml` pins the `ubuntu-22` tag as of 2026-11-23 (V322). SteamCMD

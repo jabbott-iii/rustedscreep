@@ -362,10 +362,12 @@ jobs:
   # files, uploaded with SteamCMD's `workshop_build_item` (V319) from the
   # steamcmd/steamcmd image, logged in with the account's cached login
   # (V320). Every upload sets the preview image and the description from
-  # the check job's Workshop page (ADR-034 amendment 1). With no
-  # STEAM_WORKSHOP_ITEM_ID variable it makes the item, private, and says to
-  # store its id; with one it updates that item, leaving its title and
-  # visibility as they are on Steam.
+  # the check job's Workshop page (ADR-034 amendment 1). The
+  # STEAM_WORKSHOP_ITEM_ID variable names the item: with an id it updates
+  # that item, leaving its title and visibility as they are on Steam; with
+  # `new` it makes the item, private, and says to store its id in place of
+  # `new`. Unset, the job stops before it logs in: an unset id used to make
+  # another item on every release (ADR-034 amendment 3).
   workshop:
     name: Publish the Steam Workshop item
     needs: [gate, check, crates]
@@ -406,8 +408,12 @@ jobs:
             echo "::error::The steam-workshop environment needs the secrets STEAM_USERNAME and STEAM_CONFIG_VDF (docs/RELEASE.md)."
             exit 1
           fi
-          if [ -n "$ITEM_ID" ] && ! [[ "$ITEM_ID" =~ ^[0-9]+$ ]]; then
-            echo "::error::STEAM_WORKSHOP_ITEM_ID is not a number: $ITEM_ID"
+          if [ -z "$ITEM_ID" ]; then
+            echo "::error::The steam-workshop environment needs the variable STEAM_WORKSHOP_ITEM_ID, under Environment variables (a secret of that name is not read): the Workshop item's id, or new to make the item (docs/RELEASE.md)."
+            exit 1
+          fi
+          if [ "$ITEM_ID" != new ] && ! [[ "$ITEM_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::STEAM_WORKSHOP_ITEM_ID is neither a number nor new: $ITEM_ID"
             exit 1
           fi
           config="$HOME/Steam/config/config.vdf"
@@ -446,12 +452,12 @@ jobs:
             echo '"workshopitem"'
             echo '{'
             echo '  "appid" "464350"'
-            if [ -n "$ITEM_ID" ]; then
-              echo "  \"publishedfileid\" \"$ITEM_ID\""
-            else
+            if [ "$ITEM_ID" = new ]; then
               echo '  "publishedfileid" "0"'
               echo '  "visibility" "2"'
               echo '  "title" "rustedscreep"'
+            else
+              echo "  \"publishedfileid\" \"$ITEM_ID\""
             fi
             echo "  \"contentfolder\" \"$content\""
             echo "  \"previewfile\" \"$preview\""
@@ -467,9 +473,9 @@ jobs:
             echo "::error::SteamCMD gave no item id: the upload did not make an item."
             exit 1
           fi
-          if [ -z "$ITEM_ID" ]; then
-            echo "::notice::Made the private Workshop item $id. Store it as the variable STEAM_WORKSHOP_ITEM_ID in the steam-workshop environment, or the next release makes another."
-            echo "Made the private Workshop item [$id](https://steamcommunity.com/sharedfiles/filedetails/?id=$id): store its id as STEAM_WORKSHOP_ITEM_ID." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ITEM_ID" = new ]; then
+            echo "::notice::Made the private Workshop item $id. Store it in place of new as the variable STEAM_WORKSHOP_ITEM_ID in the steam-workshop environment, or the next release makes another."
+            echo "Made the private Workshop item [$id](https://steamcommunity.com/sharedfiles/filedetails/?id=$id): store its id in place of new as STEAM_WORKSHOP_ITEM_ID, or the next release makes another." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Updated the Workshop item [$id](https://steamcommunity.com/sharedfiles/filedetails/?id=$id) to $VERSION." >> "$GITHUB_STEP_SUMMARY"
           fi
