@@ -13,7 +13,7 @@ come from [rustedscreep-consts](https://crates.io/crates/rustedscreep-consts). T
 
 ## Status
 
-Version 0.1. The crate builds a `cdylib` (a library compiled into a standalone wasm module) for
+Version 0.2. The crate builds a `cdylib` (a library compiled into a standalone wasm module) for
 `wasm32-unknown-unknown`, so no Rust crate depends on it. It is published so that each release's source is on
 crates.io. To run the bot, use the files of a
 [GitHub release](https://github.com/jabbott-iii/rustedscreep/releases), or build them from the repository.
@@ -28,8 +28,9 @@ runs in three steps:
    value once and later steps read the tables.
 2. **Decide.** rustedscreep-core's scheduler runs the bot's work in three CPU tiers, chosen by the bucket (the CPU that
    earlier ticks left unused, which the game banks for later). Critical work (spawning, defense, and harvesting)
-   always runs. Standard work (hauling, upgrading, and building) runs unless the bucket is critically low. Optional
-   work (planning, scouting, and the controller signer) runs only above bucket thresholds.
+   always runs, and so does a squad fighting in or next to its target's room. Standard work (hauling, upgrading,
+   building, and moving the squads) runs unless the bucket is critically low. Optional work (planning, scouting, the
+   market, pixels, the controller signer, and choosing attack targets) runs only above bucket thresholds.
 3. **Act.** The decisions become intents (the commands, such as a move or a harvest, that the game applies once the
    tick's code has run). Intents are de-duplicated and checked against the engine's rules for which intents block
    others, and intents that would change nothing are skipped, since each one costs a fixed amount of CPU. The rest are
@@ -42,6 +43,7 @@ only when it changed:
 
 | Segment | What it holds |
 | :- | :- |
+| 93 | The ally list: the players the bot never attacks, edited with `rustedscreep.allies()` |
 | 94 | The atlas: what the bot last saw of each room near its homes, for expansion |
 | 95 | The controller signer's record: the rooms it signed or gave up on, and when each is due again |
 | 96 | The base planner's record: each room's plan anchor and the structures it adopted |
@@ -77,8 +79,17 @@ game's console, for example `rustedscreep.scheduler()` for `schedulerSummary`:
 | `mineralsSummary` | `rustedscreep.minerals()` | Each room's mineral mining: why it mines or not, its last read, its plan, its creeps, and its counters since boot (P9.1, ADR-044) |
 | `labsSummary` | `rustedscreep.labs()` | The labs' targets and goals, then each room's lab state, its last read, its roles, its job, its hauler, and its counters since boot (P9.2, ADR-045) |
 | `factorySummary` | `rustedscreep.factory()` | The factory's settings and pace, then each room's factory state, its last read, its job, its hauler, and its counters since boot (P9.3, ADR-046) |
+| `terminalsSummary` | `rustedscreep.terminals()` | Terminal balancing's settings and next plan, then each member's last read, the send it waits to make, and its counters (P9.4, ADR-047) |
+| `marketSummary` | `rustedscreep.market()` | The market job's counters (P9.5, ADR-048) |
 | `powerSummary` | `rustedscreep.power()` | Power processing's settings and the GPL, then each room's power spawn state, its last read, its hauler, and its counters since boot (P9.6, ADR-049) |
+| `operatorsSummary` | `rustedscreep.operators()` | The power creeps' settings, the GPL and the free levels, then each operator's level, powers, task, place, life, ops, and counters (P9.7, ADR-050) |
+| `pixelsSummary` | `rustedscreep.pixels()` | The pixel settings, the bucket, the account's pixels, the calls since boot, and the Standard tier's waiver (P9.8, ADR-051) |
 | `offenseSummary` | `rustedscreep.offense()` | The offense budgets: the switch, the CPU share and launch cap, and each home's yield, share, charges, and first refusal (P10.1, ADR-053) |
+| `targetsSummary` | `rustedscreep.targets()` | The last target ranking, the ally list's state, the homes, why rooms were left out, and the first targets (P10.2, ADR-054) |
+| `allies` | `rustedscreep.allies(op, name)` | The ally list; `"add"` or `"remove"` a player's name, or `"clear"` (ADR-054) |
+| `boostsSummary` | `rustedscreep.boosts()` | The best target, its home, the boost plan for it or why none holds, the stock check, and the combat simulation's verdict (P10.4, ADR-056; P10.5, ADR-057) |
+| `sortiesSummary` | `rustedscreep.sorties()` | The settings and the last launch attempt, then each squad's home, target, shape, phase, members, strike, verdict, and record (P10.6, ADR-058) |
+| `nukesSummary` | `rustedscreep.nukes()` | The settings and the last launch attempt, each room's nuker, and each nuke in flight (P10.7, ADR-059) |
 | `persistSummary`, `persistTest` | `rustedscreep.persist()`, `rustedscreep.persistTest(bytes)` | The segments in use; a write and read-back test |
 | `configSummary`, `configSet`, `configUnset`, `configReset` | `rustedscreep.config()` and the same names | The config in force; set, remove, or clear overrides |
 | `constsSummary` | `rustedscreep.consts()` | The constants self-check: this build's constants against the server's |

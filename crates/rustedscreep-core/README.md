@@ -21,18 +21,20 @@ such as `RoomName` and `Position`, come in through
 
 ## Status
 
-Version 0.1. This is the bot's own logic, published so that each release's source is on crates.io. It is not a
+Version 0.2. This is the bot's own logic, published so that each release's source is on crates.io. It is not a
 stable library, and its API changes from one version to the next.
 
 The bot is built in phases (the
 [roadmap](https://github.com/jabbott-iii/rustedscreep/blob/main/docs/ROADMAP.md) has P0 to P12). What is built, from
-P1 to P7:
+P1 to P10:
 
 - **The scheduler:** three CPU tiers chosen by the bucket (the CPU that earlier ticks left unused, which the game banks
   for later), a per-tick budget, and heavy jobs time-sliced (spread over several ticks).
-  - Critical work (spawning, defense, and harvesting) always runs.
-  - Standard work (hauling, upgrading, and building) runs unless the bucket is critically low.
-  - Optional work (planning, scouting, and the controller signer) runs only above bucket thresholds.
+  - Critical work (spawning, defense, and harvesting) always runs, and so does a squad fighting in or next to its
+    target's room, since a squad that stops healing mid-fight loses members.
+  - Standard work (hauling, upgrading, building, and moving the squads) runs unless the bucket is critically low.
+  - Optional work (planning, scouting, the market, pixels, the controller signer, and choosing attack targets) runs
+    only above bucket thresholds.
 - **The act layer's pure half:** the engine's table of which intents block which others, de-duplication, and skipping
   intents that would change nothing. Every intent that changes the game's state costs a fixed amount of CPU.
 - **Movement:** cost grids for each room, flow fields (every tile's cost to a goal, shared by all the creeps going
@@ -46,19 +48,28 @@ P1 to P7:
 - **Remote mining:** a profit model per room, the choice of neighboring rooms to mine without owning them, reservers,
   remote miners and haulers, roads, and evacuating creeps from armed hostiles.
 - **Defense:** an assessment of hostile creeps from their bodies and boosts, tower fire and healing chosen by a combat
-  simulation, and upkeep of the rampart line.
+  simulation, upkeep of the rampart line, safe-mode triggers, and defenders spawned when the towers alone cannot win,
+  at home and in remote rooms.
+- **Expansion:** an atlas of the rooms near the bot's homes, kept by an explorer creep and observers; claim scoring
+  that checks each top candidate with the base planner; and claimers and pioneers (workers from the nearest home that
+  build a claimed room's first spawn), within the global control level (GCL) and the CPU limit.
+- **The late game:** mineral mining, lab reactions toward boost compounds, the factory, sharing minerals between the
+  rooms' terminals, market trades within price, stock, and credit limits, power processing, power creeps, and pixels
+  made from a full bucket.
+- **Offense:** energy and CPU budgets, targets ranked with an ally list, squad formations, boost plans sized from the
+  target's towers, a combat simulation that judges each attack before it launches, a state machine that runs each
+  squad from staging to leaving, and a nuker timed with the squads.
 - **The rest:** the controller signer, the binary formats the bot keeps in RawMemory segments (strings the game stores
   between ticks), the runtime config and its server profiles, the constants self-check, and the profiler's math.
 
-Not yet: claiming more rooms (P8), the late-game structures and the market (P9), offense (P10 and P11), and visuals
-(P12).
+Not yet: the siege breaker (P11), a creep built to dismantle structures under tower fire, and visuals (P12).
 
 ## Usage
 
 ```toml
 [dependencies]
-rustedscreep-core = "0.1"
-rustedscreep-consts = "0.1"
+rustedscreep-core = "0.2"
+rustedscreep-consts = "0.2"
 ```
 
 The functions take the game's constants and types from rustedscreep-consts, so add it too.

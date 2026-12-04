@@ -11,10 +11,12 @@ the game rations each player's CPU time per tick, so CPU spent on wasted work is
 
 ## Status
 
-Version 0.1. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
+Version 0.2. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
 shard3 of the official MMO server, with 20 CPU per tick (the limit of an account without a subscription). Phases P0
-to P9 have passed, and P10, offense, is under way. The build live on shard3 has everything through P9, but most of
-P9's late-game features wait for higher room levels, or more rooms, than the test room has.
+to P9 have passed. P10, offense, is built and live on shard3. Its exit gate (the evidence that closes a phase) waits
+for a live attack that fights: the first squads aborted because their target room was in safe mode (a period in which
+other players' creeps cannot harm anything in the room). Most of P9's late-game features, and the nuker, wait for
+higher room levels, or more rooms, than the test room has.
 [`docs/STATUS.md`](docs/STATUS.md) has the details.
 
 What it does today:
@@ -33,7 +35,9 @@ What it does today:
   plans a squad and its boosts, and launches only when a combat simulation says the attack pays. The squad stages,
   boosts, approaches, breaches (breaks through the ramparts), clears, then leaves. It launches at the best-ranked
   target with no further approval, so an attack hits a real player: turn it off with
-  `rustedscreep.configSet("offense.enabled", false)`.
+  `rustedscreep.configSet("offense.enabled", false)`. At RCL8 it also builds a nuker (a structure that fires a nuke
+  at a room in range) and fires it only at a ranked target that a squad cannot take without one, with a squad timed
+  to arrive after the nuke lands.
 - **Defends:** it assesses each hostile creep from its body and boosts, and its towers fire, focused by a combat
   simulation, and heal. When the towers cannot win, it spawns ranged defenders. It activates safe mode (a period in
   which other players' creeps cannot harm anything in the room) when a core structure would fall or an enemy claimer
@@ -50,8 +54,10 @@ What it does today:
   cannot use into pixels (an account resource the market trades).
 - **Signs controllers** in reach with a link to this repository.
 - **Spends CPU by tiers.** Critical work (spawning, defense, and harvesting) always runs. Standard work (hauling,
-  upgrading, and building) stops when the bucket (the CPU the game banks from earlier ticks) is critically low.
-  Optional work (planning, scouting, the market, pixels, and the signer) runs only when the bucket has CPU to spare.
+  upgrading, building, and moving the squads) stops when the bucket (the CPU the game banks from earlier ticks) is
+  critically low; a squad fighting in or next to its target's room runs as Critical work, since a squad that stops
+  healing mid-fight loses members. Optional work (planning, scouting, the market, pixels, the signer, and choosing
+  targets) runs only when the bucket has CPU to spare.
 
 Built but off by default (see [Settings](#settings)):
 
@@ -61,7 +67,8 @@ Built but off by default (see [Settings](#settings)):
 
 Not built yet:
 
-- the nuker and power-creep launch policy (an optional part of P10);
+- power creeps in attacks: P10's optional part was scoped to the nuker alone, so power creeps keep the late-game
+  work P9 gave them;
 - the siege breaker (P11), a creep built to dismantle structures under tower fire;
 - room visuals and the final debug tools (P12).
 

@@ -1,6 +1,6 @@
 [package]
 name = "rustedscreep-core"
-description = "Decision logic for rustedscreep, a Screeps: World bot: scheduler, movement, spawning, economy, base planner, remote mining, and defense, in pure Rust that tests natively."
+description = "Decision logic for rustedscreep, a Screeps: World bot: scheduler, movement, spawning, economy, base planner, remote mining, defense, expansion, and offense, in pure Rust that tests natively."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

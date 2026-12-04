@@ -7,7 +7,9 @@ It grows its colony as fast as the game allows, at the lowest CPU per tick (one 
 [*]Version {{VERSION}}, build {{BUILD}}. Release notes and file checksums: [url={{REPO}}/releases/tag/{{TAG}}]{{TAG}} on GitHub[/url].
 [*]Source code, roadmap, and status: [url={{REPO}}]{{REPO}}[/url]. MIT license.
 [*]Roadmap phases P0 to P9 have passed: the economy, the base planner, remote mining, defense, expansion, and the late game.
-Offense (P10 and P11) and room visuals (P12) are not built yet.
+Offense (P10) is built and live; its last check waits for a live attack that fights. The siege breaker (P11) and room visuals (P12) are not built yet.
+[*]Offense is on by default: the bot attacks rooms that other players hold near its own, except the players on its ally list.
+Add one with rustedscreep.allies('add', 'name'), or turn attacks off with rustedscreep.configSet('offense.enabled', false).
 [*]Built and tested on the official MMO, shard3. It has not run on a private server yet:
 a server's Node.js may reject the wasm features this build uses (reference types, multi-value, and bulk memory), so try it on yours first.
 [/list]
@@ -66,6 +68,14 @@ Whether a private server loads this item as a Workshop bot has not been tested y
 [*]Mineral mining, lab reactions for boost compounds, the factory, and terminal balancing between rooms.
 [*]Market trades with price, stock, and credit limits (off until you turn it on).
 [*]Power processing, a power creep operator, and pixels made from a full bucket.
+[/list]
+[h3]Offense[/h3]
+[list]
+[*]Energy and CPU budgets, so an attack spends only what the economy can spare.
+[*]Targets ranked from the atlas by value against defense and distance, never a player on the ally list, a room in safe mode, or a respawn area, and a novice area only from a home in one.
+[*]Duo and quad squads that move in formation, with boosts planned from the target's towers, and a combat simulation that must approve each attack before it launches.
+[*]Each squad stages, boosts, approaches, breaks through the ramparts, and clears, then walks home to be recycled, and aborts when the fight stops paying.
+[*]A nuker at room level 8, fired only at a target a squad cannot take without it, with a squad timed to arrive after it lands.
 [/list]
 [h3]Also[/h3]
 [list]
