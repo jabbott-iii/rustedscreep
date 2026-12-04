@@ -13,7 +13,7 @@ come from [rustedscreep-consts](https://crates.io/crates/rustedscreep-consts). T
 
 ## Status
 
-Version 0.2. The crate builds a `cdylib` (a library compiled into a standalone wasm module) for
+Version 0.3. The crate builds a `cdylib` (a library compiled into a standalone wasm module) for
 `wasm32-unknown-unknown`, so no Rust crate depends on it. It is published so that each release's source is on
 crates.io. To run the bot, use the files of a
 [GitHub release](https://github.com/jabbott-iii/rustedscreep/releases), or build them from the repository.

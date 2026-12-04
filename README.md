@@ -11,7 +11,7 @@ the game rations each player's CPU time per tick, so CPU spent on wasted work is
 
 ## Status
 
-Version 0.2. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
+Version 0.3. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
 shard3 of the official MMO server, with 20 CPU per tick (the limit of an account without a subscription). Phases P0
 to P9 have passed. P10, offense, is built and live on shard3. Its exit gate (the evidence that closes a phase) waits
 for a live attack that fights: the first squads aborted because their target room was in safe mode (a period in which

@@ -13,7 +13,7 @@ what the logic may use.
 
 ## Status
 
-Version 0.2, built on screeps-game-api `=0.23.5` (an exact pin: a new version of the bindings is a deliberate change,
+Version 0.3, built on screeps-game-api `=0.23.5` (an exact pin: a new version of the bindings is a deliberate change,
 checked again before it lands). The API will change before 1.0.
 
 What it holds:
@@ -37,7 +37,7 @@ natively:
 
 ```toml
 [dependencies]
-rustedscreep-consts = "0.2"
+rustedscreep-consts = "0.3"
 ```
 
 ```rust

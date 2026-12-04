@@ -40,7 +40,7 @@ empty image), so it has no shell and no program, and runs nothing. It is a way t
 container tool: a private server's own image, for example, can copy them in from another Dockerfile:
 
 ```dockerfile
-COPY --from=ghcr.io/jabbott-iii/rustedscreep:0.2.0 /rustedscreep/ /bots/rustedscreep/
+COPY --from=ghcr.io/jabbott-iii/rustedscreep:0.3.0 /rustedscreep/ /bots/rustedscreep/
 ```
 
 - **Where it comes from:** `.github/image/`. Its `Dockerfile` copies the files in, and `build.sh` builds it for

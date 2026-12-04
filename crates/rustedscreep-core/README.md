@@ -21,7 +21,7 @@ such as `RoomName` and `Position`, come in through
 
 ## Status
 
-Version 0.2. This is the bot's own logic, published so that each release's source is on crates.io. It is not a
+Version 0.3. This is the bot's own logic, published so that each release's source is on crates.io. It is not a
 stable library, and its API changes from one version to the next.
 
 The bot is built in phases (the
@@ -68,8 +68,8 @@ Not yet: the siege breaker (P11), a creep built to dismantle structures under to
 
 ```toml
 [dependencies]
-rustedscreep-core = "0.2"
-rustedscreep-consts = "0.2"
+rustedscreep-core = "0.3"
+rustedscreep-consts = "0.3"
 ```
 
 The functions take the game's constants and types from rustedscreep-consts, so add it too.
