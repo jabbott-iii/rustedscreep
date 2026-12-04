@@ -287,6 +287,8 @@ pub struct Sorties {
     reads: Vec<(RoomName, bool)>,
     next_launch: u32,
     pub last_refusal: Option<NoLaunch>,
+    /// The last attempt's refusal of each ranked target it tried, best first ([`Self::refusals`]).
+    refusals: Vec<NoLaunch>,
     /// Scratch.
     buildings: Vec<Building>,
     order: Vec<usize>,
@@ -827,6 +829,7 @@ impl Sorties {
             return;
         }
         self.next_launch = now.saturating_add(cfg.launch_ticks.max(1));
+        self.refusals.clear();
         if !cfg.enabled {
             self.last_refusal = Some(NoLaunch::Off);
             return;
@@ -949,13 +952,30 @@ impl Sorties {
                 // One route search an attempt (a PathFinder search each): the next target waits
                 // for the next attempt (the hot-path review).
                 Err(r @ NoLaunch::NoWay(_)) => {
+                    self.refusals.push(r);
                     refusal = r;
                     break;
                 }
-                Err(r) => refusal = r,
+                Err(r) => {
+                    self.refusals.push(r);
+                    refusal = r;
+                }
             }
         }
         self.last_refusal = Some(refusal);
+    }
+
+    /// The last launch attempt's refusal of each ranked target it tried, in the ranking's order;
+    /// the last is [`Self::last_refusal`]. Empty when the attempt launched, tried no ranked
+    /// target, or stopped before the ranking (offense off, as many out as allowed, a nuke's
+    /// booking). The console shows them, since the last alone hides why the best target is refused
+    /// (the live run of 2026-12-03, ADR-058).
+    pub fn refusals(&self) -> &[NoLaunch] {
+        if self.last_refusal.is_some() {
+            &self.refusals
+        } else {
+            &[]
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2637,5 +2657,125 @@ mod tests {
             !has_objective(&left, room("E6N5")),
             "another room's objects"
         );
+    }
+
+    /// The live run of 2026-12-03 (ADR-058): with no compounds and no balance, the best target, with
+    /// no tower, is refused over the energy cap, and the next, with one, short of compounds (no
+    /// unboosted squad holds a tower, ADR-056). An attempt keeps each ranked target's refusal in
+    /// the ranking's order, the last also as `last_refusal`; the stock is named before the energy
+    /// (ADR-056 amendment 2), so the towered room reads short of compounds whatever the balance.
+    #[test]
+    fn an_attempt_keeps_each_ranked_targets_refusal() {
+        use super::super::targets::TargetHome;
+        use crate::config::{MOVEMENT_MMO, NUKES_MMO, OFFENSE_MMO, SCOUT_MMO};
+        use crate::signing::RecordLoad;
+        use crate::snapshot::RoomEnergy;
+        use rustedscreep_consts::{SPAWN_ENERGY_CAPACITY, extension_energy_capacity};
+
+        let home = room("E7N57");
+        let open = room("E8N57");
+        let towered = room("E6N57");
+        let level = 6;
+        let now = 3_000_000;
+        let cfg = OffenseConfig {
+            enabled: true,
+            ..OFFENSE_MMO
+        };
+        let mut atlas = Atlas::default();
+        for (name, towers) in [(open, 0), (towered, 1)] {
+            let mut e = RoomIntel::new(name, now);
+            e.known = true;
+            e.controller = IntelController::Foreign { level: 5 };
+            e.controller_tile = Tile::new(25, 25);
+            e.sources = [Tile::new(10, 10), None, None, None];
+            e.user = atlas.intern("bob");
+            e.towers = towers;
+            atlas.put(e);
+        }
+        let mut allies = Allies::default();
+        allies.loaded(RecordLoad::Empty).expect("empty");
+        let homes = [TargetHome {
+            room: home,
+            level,
+            status: RoomStatus::Normal,
+        }];
+        let mut targets = Targets::default();
+        targets.rank(&atlas, 1, &homes, &allies, now, &cfg);
+        let ranked: Vec<RoomName> = targets.list().iter().map(|t| t.room).collect();
+        assert_eq!(ranked, [open, towered], "the room with no tower first");
+
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::from_raw(now, 20, 500.0, 10_000));
+        let row = snap.rooms.push(home, IntelController::Mine { level });
+        let capacity = StructureType::Spawn.controller_structures(u32::from(level))
+            * SPAWN_ENERGY_CAPACITY
+            + StructureType::Extension.controller_structures(u32::from(level))
+                * extension_energy_capacity(u32::from(level));
+        snap.rooms.set_energy(
+            row,
+            RoomEnergy {
+                available: capacity,
+                capacity,
+            },
+        );
+        snap.finish();
+        // A home with no income has no balance; no labs and no terminal, so no compounds.
+        let mut budget = OffenseBudget::default();
+        budget.begin(&snap, None, &cfg);
+        assert_eq!(budget.home(home).map_or(0, |h| h.balance(now)), 0);
+        let mut sorties = Sorties::default();
+        sorties.begin(&snap, &cfg);
+        let mut movement = Movement::default();
+        let mut commit = Commit::default();
+        sorties.launch(
+            &snap,
+            &mut budget,
+            &targets,
+            &atlas,
+            &Labs::default(),
+            &mut movement,
+            &cfg,
+            &NUKES_MMO,
+            &SCOUT_MMO,
+            &MOVEMENT_MMO,
+            &mut commit,
+        );
+        let expected = [
+            NoLaunch::Plan(open, super::super::boosts::NoPlan::Energy),
+            NoLaunch::Plan(towered, super::super::boosts::NoPlan::Stock),
+        ];
+        assert_eq!(sorties.refusals(), expected);
+        assert_eq!(sorties.last_refusal, expected.last().copied());
+        assert!(sorties.list().is_empty());
+
+        // The next attempt with offense off clears them: it tries no target.
+        let off = OffenseConfig {
+            enabled: false,
+            ..cfg
+        };
+        let mut later = Snapshot::default();
+        later.begin(TickContext::from_raw(
+            now + cfg.launch_ticks,
+            20,
+            500.0,
+            10_000,
+        ));
+        later.finish();
+        sorties.begin(&later, &off);
+        sorties.launch(
+            &later,
+            &mut budget,
+            &targets,
+            &atlas,
+            &Labs::default(),
+            &mut movement,
+            &off,
+            &NUKES_MMO,
+            &SCOUT_MMO,
+            &MOVEMENT_MMO,
+            &mut commit,
+        );
+        assert_eq!(sorties.last_refusal, Some(NoLaunch::Off));
+        assert!(sorties.refusals().is_empty());
     }
 }

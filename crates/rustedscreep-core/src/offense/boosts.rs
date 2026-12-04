@@ -565,10 +565,11 @@ pub enum NoPlan {
     /// None breaks the target's rampart within its ticks at the post (condition 5), even with every
     /// compound in stock, every lab it needs, and no energy cap.
     Breach,
-    /// Only plans above [`PlanInput::max_energy`] hold.
-    Energy,
-    /// Only plans with compounds the stock lacks hold.
+    /// Only plans with compounds the stock lacks hold, even with no energy cap. Named before
+    /// [`Self::Energy`], since a larger balance never brings a compound (ADR-056 amendment 2).
     Stock,
+    /// Plans from the stock hold, but only above [`PlanInput::max_energy`].
+    Energy,
     /// Only plans with more compounds than the home has labs hold.
     Labs,
 }
@@ -650,19 +651,19 @@ pub fn plan(input: &PlanInput<'_>, cfg: &OffenseConfig) -> Result<SquadPlan, NoP
     if search(input, cfg, breach_only).is_none() {
         return Err(NoPlan::Breach);
     }
-    let energy_only = Limits {
-        energy: true,
-        ..breach_only
-    };
-    if search(input, cfg, energy_only).is_none() {
-        return Err(NoPlan::Energy);
-    }
     let with_stock = Limits {
         stock: true,
-        ..energy_only
+        ..breach_only
     };
     if search(input, cfg, with_stock).is_none() {
         return Err(NoPlan::Stock);
+    }
+    let with_energy = Limits {
+        energy: true,
+        ..with_stock
+    };
+    if search(input, cfg, with_energy).is_none() {
+        return Err(NoPlan::Energy);
     }
     Err(NoPlan::Labs)
 }

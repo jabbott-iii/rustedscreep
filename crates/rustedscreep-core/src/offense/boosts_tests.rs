@@ -634,8 +634,15 @@ fn a_refused_plan_names_the_limit_that_stops_it() {
         ..input(1, small, &stock)
     };
     assert_eq!(plan(&poor, &OFFENSE_MMO), Err(NoPlan::Energy));
+    // Short of compounds and over the energy cap: the stock is named first, since a larger
+    // balance never brings a compound (ADR-056 amendment 2).
+    let poor_and_short = PlanInput {
+        max_energy: 100,
+        ..input(1, small, &empty)
+    };
+    assert_eq!(plan(&poor_and_short, &OFFENSE_MMO), Err(NoPlan::Stock));
     // Breach: RCL8's fullest rampart, which no plan breaks in a creep life, though plans hold
-    // without it; it is named before the energy, the stock, and the labs.
+    // without it; it is named before the stock, the energy, and the labs.
     let fortress = PlanInput {
         breach: Some(Breach {
             hits: rampart_hits_max(8),

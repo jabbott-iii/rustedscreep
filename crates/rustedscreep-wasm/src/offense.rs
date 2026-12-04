@@ -834,7 +834,9 @@ impl OffenseGlue {
     }
 
     /// `rustedscreep.sorties()` (P10.6, ADR-058): the settings, the last launch attempt's
-    /// refusal, then each sortie: home, target, shape, phase and since, members, the strike, the
+    /// refusals while offense is on (each ranked target's it tried, best first: the first
+    /// [`SHOWN`], then how many more and the last; or its one refusal when it tried none), then
+    /// each sortie: home, target, shape, phase and since, members, the strike, the
     /// last verdict, and its record.
     pub fn sorties_summary(&self, cfg: &OffenseConfig) -> String {
         let mut out = format!(
@@ -843,9 +845,29 @@ impl OffenseGlue {
             cfg.max_sorties,
             self.sorties.list().len()
         );
-        if let Some(r) = self.sorties.last_refusal {
+        // No launch is tried while offense is off (`sortie_optional`), so an earlier attempt's
+        // refusals are stale then.
+        if let Some(r) = self.sorties.last_refusal.filter(|_| cfg.enabled) {
             out.push_str(" | last launch: ");
-            write_no_launch(&mut out, r);
+            let tried = self.sorties.refusals();
+            if tried.is_empty() {
+                write_no_launch(&mut out, r);
+            }
+            for (i, &each) in tried.iter().take(SHOWN).enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                write_no_launch(&mut out, each);
+            }
+            // The last refusal, which ended the attempt, is always shown.
+            if tried.len() > SHOWN {
+                let _ = write!(
+                    out,
+                    "; and {} more, the last ",
+                    tried.len().saturating_sub(SHOWN)
+                );
+                write_no_launch(&mut out, r);
+            }
         }
         let now = self.core.time();
         for s in self.sorties.list() {
