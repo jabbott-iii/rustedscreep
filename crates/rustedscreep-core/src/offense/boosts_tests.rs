@@ -1248,7 +1248,8 @@ fn breach_ticks_is_the_latest_fall_of_any_order() {
         if latest(repair_first) < latest(ours) {
             later += 1;
         }
-        // One more hit, one more repair, one less attack: never an earlier fall.
+        // One more hit (at the same maximum too, which the breaker's latest fall relies on, ADR-061
+        // amendment 1), one more repair, one less attack: never an earlier fall.
         let more = Breach {
             hits: hits + 1,
             hits_max: hits_max + 1,
@@ -1257,6 +1258,16 @@ fn breach_ticks_is_the_latest_fall_of_any_order() {
             latest(breach_ticks(attack, repair, &more)) >= latest(ours),
             "{why}"
         );
+        if hits < hits_max {
+            let fuller = Breach {
+                hits: hits + 1,
+                hits_max,
+            };
+            assert!(
+                latest(breach_ticks(attack, repair, &fuller)) >= latest(ours),
+                "{why}"
+            );
+        }
         assert!(
             latest(breach_ticks(attack, repair + 1, &b)) >= latest(ours),
             "{why}"

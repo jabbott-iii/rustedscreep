@@ -372,6 +372,289 @@ fn kill_ticks_match_a_played_strike() {
     assert!(within >= 1500, "only {within} kills within {LIMIT} ticks");
 }
 
+/// A full structure whose repair before the strike would be capped falls sooner than its hits to
+/// strike allow (ADR-061 amendment 1). With a dismantle of 4/5 of a spawn's hits a tick and 3/5 of
+/// them of repair, the strike first leaves it at 4/5 on tick 1, only the repair first saves it on
+/// tick 2 (leaving 1/5), and on tick 3 the repair first restores it to 4/5 at most, which the
+/// strike takes. By its hits alone it could stand `(hits − 1) / (dismantle − repair)` = 4 ticks.
+/// The approach's repair changes nothing on a structure at its maximum.
+#[test]
+fn a_capped_repair_ends_the_latest_fall_sooner() {
+    assert_eq!(SPAWN_HITS % 5, 0);
+    let fifth = SPAWN_HITS / 5;
+    let (dismantle, repair) = (4 * fifth, 3 * fifth);
+    let spawn = [Breach {
+        hits: SPAWN_HITS,
+        hits_max: SPAWN_HITS,
+    }];
+    assert_eq!(
+        played_kill(dismantle, repair, &spawn, CREEP_LIFE_TIME),
+        Some(3)
+    );
+    assert_eq!(latest_fall(dismantle, repair, &spawn, 0), Some(3));
+    assert_eq!(latest_fall(dismantle, repair, &spawn, 10), Some(3));
+    assert_eq!((SPAWN_HITS - 1) / (dismantle - repair) + 1, 5);
+}
+
+/// The latest fall counts the repair a structure behind another can take while that one stands
+/// (ADR-061 amendment 1): on the tick the first falls whatever the repair, every tower can repair
+/// the second instead. A rampart of one tick's dismantle, at twice a tower's repair, falls on tick
+/// 2 (only the repair first saves it on tick 1), so the half-full spawn behind it starts a tick's
+/// repair higher and falls a tick later than from its own hits.
+#[test]
+fn the_latest_fall_counts_repair_behind_a_falling_structure() {
+    let repair = TOWER_POWER_REPAIR;
+    let dismantle = 2 * repair;
+    let rampart = Breach {
+        hits: dismantle,
+        hits_max: rampart_hits_max(2),
+    };
+    let spawn = Breach {
+        hits: SPAWN_HITS / 2,
+        hits_max: SPAWN_HITS,
+    };
+    let first = played_kill(dismantle, repair, &[rampart], CREEP_LIFE_TIME).expect("falls");
+    assert_eq!(first, 2);
+    let behind = |b: Breach| played_kill(dismantle, repair, &[b], CREEP_LIFE_TIME).expect("falls");
+    let raised = Breach {
+        hits: spawn.hits + repair,
+        ..spawn
+    };
+    let played = first + behind(raised);
+    assert!(played > first + behind(spawn), "{played}");
+    let latest = latest_fall(dismantle, repair, &[rampart, spawn], 0).expect("falls");
+    assert!(played <= latest, "{played} against {latest}");
+}
+
+/// Towers whose repairs split around the strike beat the bound by the order, which needs one
+/// player's intents at a time (V179): every tower's repair in a tick on the same side of the
+/// strike (the combat-math audit of ADR-061 amendment 1). Against the spawn of
+/// [`a_capped_repair_ends_the_latest_fall_sooner`], a dismantle of 4/5 of its hits a tick and three
+/// towers that each repair 1/5, a defender that repairs with one tower more before the strike each
+/// tick (none on tick 1) and the rest after it leaves the spawn 1/5 lower each tick. It falls on
+/// tick 5, as the bound by the hits to strike allows, not by tick 3.
+#[test]
+fn towers_split_around_the_strike_beat_the_bound_by_the_order() {
+    assert_eq!(SPAWN_HITS % 5, 0);
+    let fifth = SPAWN_HITS / 5;
+    let (dismantle, towers) = (4 * fifth, 3);
+    let mut hits = SPAWN_HITS;
+    let mut tick = 0;
+    loop {
+        tick += 1;
+        let before = (tick - 1).min(towers) * fifth;
+        hits = (hits + before).min(SPAWN_HITS);
+        hits -= dismantle.min(hits);
+        if hits == 0 {
+            break;
+        }
+        hits = (hits + towers * fifth - before).min(SPAWN_HITS);
+        assert!(tick < SPAWN_HITS, "the spawn never falls");
+    }
+    let repair = towers * fifth;
+    let spawn = [Breach {
+        hits: SPAWN_HITS,
+        hits_max: SPAWN_HITS,
+    }];
+    assert_eq!(tick, (SPAWN_HITS - 1) / (dismantle - repair) + 1);
+    assert_eq!(latest_fall(dismantle, repair, &spawn, 0), Some(3));
+    assert!(tick > 3);
+}
+
+/// The latest tick at the post the last structure of `objective` falls to `dismantle` a tick, over
+/// every schedule of towers that repair `repairs` each. For `approach` ticks before the first
+/// strike each tower repairs any structure or none. Then each tick each tower repairs any standing
+/// structure or none, up to its maximum (V534), every repair of the tick before the strike or every
+/// one after it (V179), and the strike takes `min(dismantle, hits)` from the first standing
+/// structure (V537); a repair of a destroyed structure does nothing. Searched exhaustively, each
+/// state once. `dismantle` must beat every tower's repair together, so the struck structure loses
+/// hits every tick and the search ends.
+fn searched_fall(dismantle: u32, repairs: &[u32], objective: &[Breach], approach: u32) -> u32 {
+    type Memo = std::collections::HashMap<(u32, usize, Vec<u32>), u32>;
+    /// Each different way the towers' repair can fall on the structures from `current` on.
+    fn splits(repairs: &[u32], current: usize, len: usize) -> Vec<Vec<u32>> {
+        let mut all = std::collections::BTreeSet::new();
+        let choices = len - current + 1;
+        for mut code in 0..choices.pow(repairs.len() as u32) {
+            let mut on = vec![0; len];
+            for &r in repairs {
+                let pick = code % choices;
+                code /= choices;
+                if pick > 0 {
+                    on[current + pick - 1] += r;
+                }
+            }
+            all.insert(on);
+        }
+        all.into_iter().collect()
+    }
+    fn repaired(hits: &mut [u32], maxes: &[u32], on: &[u32]) {
+        for ((h, &max), &r) in hits.iter_mut().zip(maxes).zip(on) {
+            if *h > 0 && *h < max {
+                *h = (*h + r).min(max);
+            }
+        }
+    }
+    fn search(
+        d: u32,
+        repairs: &[u32],
+        maxes: &[u32],
+        state: (u32, usize, Vec<u32>),
+        memo: &mut Memo,
+    ) -> u32 {
+        if let Some(&ticks) = memo.get(&state) {
+            return ticks;
+        }
+        let (approach, current, hits) = state.clone();
+        let mut latest = 0;
+        for on in splits(repairs, current, hits.len()) {
+            if approach > 0 {
+                let mut h = hits.clone();
+                repaired(&mut h, maxes, &on);
+                let next = (approach - 1, current, h);
+                latest = latest.max(search(d, repairs, maxes, next, memo));
+                continue;
+            }
+            for early in [true, false] {
+                let mut h = hits.clone();
+                if early {
+                    repaired(&mut h, maxes, &on);
+                }
+                h[current] -= d.min(h[current]);
+                if !early {
+                    repaired(&mut h, maxes, &on);
+                }
+                let ticks = if h[current] > 0 {
+                    1 + search(d, repairs, maxes, (0, current, h), memo)
+                } else if current + 1 < h.len() {
+                    1 + search(d, repairs, maxes, (0, current + 1, h), memo)
+                } else {
+                    1
+                };
+                latest = latest.max(ticks);
+            }
+        }
+        memo.insert(state, latest);
+        latest
+    }
+    assert!(dismantle > repairs.iter().sum::<u32>());
+    let maxes: Vec<u32> = objective.iter().map(|b| b.hits_max.max(b.hits)).collect();
+    let hits: Vec<u32> = objective.iter().map(|b| b.hits).collect();
+    search(
+        dismantle,
+        repairs,
+        &maxes,
+        (approach, 0, hits),
+        &mut Memo::default(),
+    )
+}
+
+/// No schedule of the towers' repairs has the objective fall later than [`latest_fall`], and
+/// when every structure after the first is at its maximum one reaches it (ADR-061 amendment 1;
+/// the combat-math audit's test). The falls do not change with the unit of the hits, so the cases
+/// are small enough to search every schedule ([`searched_fall`]): one to three structures, one to
+/// three towers with their own repair, and up to three approach ticks.
+#[test]
+fn no_defender_beats_the_latest_fall_on_small_cases() {
+    let mut rng = Rng(0x5eed_b4ea_000b);
+    let mut reached = 0;
+    for case in 0..2000 {
+        let len = rng.range(1, 3) as usize;
+        let towers = if len == 3 {
+            rng.range(1, 2)
+        } else {
+            rng.range(1, 3)
+        };
+        let repairs: Vec<u32> = (0..towers).map(|_| rng.range(1, 4)).collect();
+        let repair: u32 = repairs.iter().sum();
+        let dismantle = repair + rng.range(1, 8);
+        let objective: Vec<Breach> = (0..len)
+            .map(|i| {
+                let hits_max = rng.range(1, 30);
+                let full = i > 0 && rng.below(2) == 0;
+                Breach {
+                    hits: if full {
+                        hits_max
+                    } else {
+                        rng.range(1, hits_max)
+                    },
+                    hits_max,
+                }
+            })
+            .collect();
+        let approach = rng.range(0, 3);
+        let searched = searched_fall(dismantle, &repairs, &objective, approach);
+        let bound = latest_fall(dismantle, repair, &objective, approach).expect("falls");
+        let why = format!("case {case}: {dismantle} against {repairs:?} on {objective:?}");
+        assert!(
+            searched <= bound,
+            "{why}: searched {searched}, bound {bound}"
+        );
+        if objective[1..].iter().all(|b| b.hits >= b.hits_max) {
+            assert_eq!(searched, bound, "{why}");
+            reached += 1;
+        }
+    }
+    assert!(
+        reached >= 1000,
+        "only {reached} cases with the later structures full"
+    );
+}
+
+/// [`latest_fall`] is monotone (ADR-061 amendment 1): more repair, more approach ticks, more hits on
+/// a structure at the same maximum, or a higher maximum never bring the fall earlier, and more
+/// dismantle never makes it later. A fall that never comes counts as the latest.
+#[test]
+fn latest_fall_is_monotone() {
+    let mut rng = Rng(0x5eed_b4ea_000c);
+    let late = |t: Option<u32>| t.unwrap_or(u32::MAX);
+    for case in 0..2000 {
+        let dismantle = rng.range(1, 6000);
+        let repair = rng.range(0, 5000);
+        let approach = rng.range(0, 20);
+        let objective: Vec<Breach> = (0..rng.range(1, 3))
+            .map(|_| {
+                let hits_max = rng.range(1, 20_000);
+                Breach {
+                    hits: rng.range(1, hits_max),
+                    hits_max,
+                }
+            })
+            .collect();
+        let ours = late(latest_fall(dismantle, repair, &objective, approach));
+        let why = format!("case {case}: {dismantle} against {repair} on {objective:?}, {approach}");
+        let fall = |d: u32, r: u32, o: &[Breach], a: u32| late(latest_fall(d, r, o, a));
+        assert!(
+            fall(dismantle, repair + 1, &objective, approach) >= ours,
+            "{why}"
+        );
+        assert!(
+            fall(dismantle, repair, &objective, approach + 1) >= ours,
+            "{why}"
+        );
+        assert!(
+            fall(dismantle + 1, repair, &objective, approach) <= ours,
+            "{why}"
+        );
+        for i in 0..objective.len() {
+            let mut higher = objective.clone();
+            higher[i].hits_max += 1;
+            assert!(
+                fall(dismantle, repair, &higher, approach) >= ours,
+                "{why}: {i}"
+            );
+            if objective[i].hits < objective[i].hits_max {
+                let mut fuller = objective.clone();
+                fuller[i].hits += 1;
+                assert!(
+                    fall(dismantle, repair, &fuller, approach) >= ours,
+                    "{why}: {i}"
+                );
+            }
+        }
+    }
+}
+
 /// A random input with storage for its slices.
 struct Case {
     towers: Vec<TowerFire>,
@@ -663,6 +946,7 @@ fn check_limits(p: &BreakerPlan, case: &Case) {
 fn every_plan_holds_when_played() {
     let mut rng = Rng(0x5eed_b4ea_0004);
     let mut planned = 0;
+    let mut by_order_earlier = 0;
     for _ in 0..300 {
         let case = Case::random(&mut rng);
         if let Ok(p) = plan(&case.input(), &OFFENSE_MMO, &BREAKER_MMO) {
@@ -672,6 +956,12 @@ fn every_plan_holds_when_played() {
             assert_eq!(p.etk, etk);
             let (_, latest) = standing(&Fighter::of(&p), &case).expect("a latest fall");
             assert_eq!(u64::from(p.etk_latest), latest + 1);
+            // The bound by the order is the earlier one while a tower repairs (ADR-061 amendment
+            // 1): a repair before the strike would be capped at a structure's maximum.
+            let (_, by_repair) = by_hits(&Fighter::of(&p), &case);
+            if !case.towers.is_empty() && by_repair.is_some_and(|n| n > latest) {
+                by_order_earlier += 1;
+            }
             assert!(
                 late <= p.etk_latest && p.etk_latest <= p.ticks,
                 "{p:?}: played {late}"
@@ -684,6 +974,10 @@ fn every_plan_holds_when_played() {
         }
     }
     assert!(planned >= 40, "only {planned} of 300 cases planned");
+    assert!(
+        by_order_earlier >= 5,
+        "the bound by the order is the earlier in only {by_order_earlier} plans with towers"
+    );
 }
 
 /// Every plan `holding` finds holds when played, and the plan chosen is the preferred one: the
@@ -777,12 +1071,12 @@ fn scaled_towers(case: &Case) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// The objective's hits to strike and the most ticks it can stand at the post against `f`
-/// (module docs), recomputed: its hits, what every tower restores over `f`'s approach up to the
-/// structures' maximums, and a tick's dismantle for each structure before the last; then `(hits −
-/// 1) / (dismantle − every tower's repair)` ticks, or one fewer than the structures when each
-/// falls to one strike. `None` when neither bounds it.
-fn standing(f: &Fighter, case: &Case) -> Option<(u64, u64)> {
+/// The objective's hits to strike and the most ticks they let it stand at the post against `f`
+/// (module docs, condition 1's bound by the hits to strike), recomputed: its hits, what every
+/// tower restores over `f`'s approach up to the structures' maximums, and a tick's dismantle for
+/// each structure before the last; then `(hits − 1) / (dismantle − every tower's repair)` ticks,
+/// `None` when the dismantle does not beat every tower's repair.
+fn by_hits(f: &Fighter, case: &Case) -> (u64, Option<u64>) {
     let d = u64::from(f.dismantle());
     let (_, all_repair) = split(case, 0);
     let all_repair = u64::from(all_repair);
@@ -800,13 +1094,42 @@ fn standing(f: &Fighter, case: &Case) -> Option<(u64, u64)> {
         .sum::<u64>()
         + restored.min(room)
         + (structures - 1) * d;
-    let by_repair = (d > all_repair).then(|| (hits - 1) / (d - all_repair));
-    let one_tick = case
-        .objective
-        .iter()
-        .all(|b| u64::from(b.hits.max(b.hits_max)) <= d)
-        .then_some(structures - 1);
-    let latest = match (by_repair, one_tick) {
+    (
+        hits,
+        (d > all_repair).then(|| (hits - 1) / (d - all_repair)),
+    )
+}
+
+/// The latest tick at the post the objective falls against `f` (module docs, condition 1's bound
+/// by the order; ADR-061 amendment 1), played: each structure in turn under every tower's repair
+/// in the slower order ([`played_kill`]), from its hits plus every tower's repair over `f`'s
+/// approach and over the ticks the structures before it stand, up to its maximum. `None` when a
+/// structure stands past `CREEP_LIFE_TIME` ticks, longer than any creep's ticks at its post.
+fn fall_by_order(f: &Fighter, case: &Case) -> Option<u64> {
+    let (_, all_repair) = split(case, 0);
+    let mut before = u64::from(approach_ticks(f, case));
+    let mut fall = 0u64;
+    for b in &case.objective {
+        let hits_max = b.hits_max.max(b.hits);
+        let hits = (u64::from(b.hits) + u64::from(all_repair) * before).min(u64::from(hits_max));
+        let start = Breach {
+            hits: hits as u32,
+            hits_max,
+        };
+        let ticks = played_kill(f.dismantle(), all_repair, &[start], CREEP_LIFE_TIME)?;
+        fall += u64::from(ticks);
+        before += u64::from(ticks);
+    }
+    Some(fall)
+}
+
+/// The objective's hits to strike ([`by_hits`]) and the most ticks it can stand at the post
+/// against `f` (module docs, condition 1): the lesser of [`by_hits`]' bound and one tick before
+/// [`fall_by_order`]'s. `None` when neither bounds it within `CREEP_LIFE_TIME` ticks.
+fn standing(f: &Fighter, case: &Case) -> Option<(u64, u64)> {
+    let (hits, by_repair) = by_hits(f, case);
+    let by_order = fall_by_order(f, case).map(|t| t - 1);
+    let latest = match (by_repair, by_order) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }?;
@@ -1301,10 +1624,22 @@ fn towers_that_repair_on_the_approach_slow_the_kill() {
     let restored = repair * approach_ticks(&f, &case);
     let rampart = raised(&case.objective, restored)[0].hits;
     assert!(rampart > case.objective[0].hits && rampart < hits_max);
-    // The objective stands at most `(hits to strike − 1) / (dismantle − repair)` ticks, the hits
-    // to strike counting the raised rampart, the spawn, and a dismantle for the rampart's kill.
+    // By the hits to strike, the objective stands at most `(hits to strike − 1) / (dismantle −
+    // repair)` ticks, the hits to strike counting the raised rampart, the spawn, and a dismantle
+    // for the rampart's kill. By the order, it falls at the latest when the raised rampart and then
+    // the full spawn fall under the repair in the slower order (ADR-061 amendment 1). The plan
+    // takes the earlier.
     let strike = rampart + SPAWN_HITS + p.dismantle;
-    assert_eq!(p.etk_latest, (strike - 1) / (p.dismantle - repair) + 1);
+    let by_hits = (strike - 1) / (p.dismantle - repair) + 1;
+    let raised_first = [
+        Breach {
+            hits: rampart,
+            hits_max,
+        },
+        case.objective[1],
+    ];
+    let by_order = played_kill(p.dismantle, repair, &raised_first, p.ticks).expect("falls");
+    assert_eq!(p.etk_latest, by_hits.min(by_order));
     let without = kill_ticks(p.dismantle, p.repair, &case.objective).expect("falls");
     let with =
         kill_ticks(p.dismantle, p.repair, &raised(&case.objective, restored)).expect("falls");
@@ -1316,24 +1651,25 @@ fn towers_that_repair_on_the_approach_slow_the_kill() {
 #[derive(Clone, Copy, Debug)]
 enum Act {
     Fire,
-    /// Repair the objective's structure at this index, before the breaker's `dismantle` or after it.
+    /// Repair the objective's structure at this index.
     Repair {
         at: usize,
-        early: bool,
     },
 }
 
 /// Plays `f` against a defender that picks every tower's action each tick with `pick` (the tick
 /// from 1, the objective as it stands, the index of the structure the breaker strikes, and the
 /// actions to fill): fire at the breaker, or repair any structure of the objective up to its
-/// maximum, before or after the breaker's `dismantle` (the server runs the players' intents in no
-/// fixed order). A repair of a destroyed structure does nothing, and the fire lands after every
-/// intent (V278). Returns the tick at the post the objective falls, or what failed.
+/// maximum. `pick` returns whether the tick's repairs land before the breaker's `dismantle` or
+/// after it: the server runs the players' intents in no fixed order, but one player's at a time
+/// (V179), so every tower's repair lands on the same side. A repair of a destroyed structure does
+/// nothing, and the fire lands after every intent (V278). Returns the tick at the post the
+/// objective falls, or what failed.
 fn switching(
     f: &Fighter,
     case: &Case,
     ticks: u32,
-    mut pick: impl FnMut(u32, &[Breach], usize, &mut [Act]),
+    mut pick: impl FnMut(u32, &[Breach], usize, &mut [Act]) -> bool,
 ) -> Result<u32, String> {
     let parts = f.parts();
     let dismantle = f.dismantle();
@@ -1351,12 +1687,13 @@ fn switching(
     for step in &case.approach {
         for _ in 0..played_step(f.tough + f.work, step.ground.cost(), f.moves, f.fatigue()) {
             tick += 1;
+            // No strike on the approach, so the order changes nothing.
             pick(tick, &objective, 0, &mut acts);
             let mut raw = 0;
             for (i, act) in acts.iter().enumerate() {
                 match *act {
                     Act::Fire => raw += case.towers[i].fire,
-                    Act::Repair { at, .. } => repair(&mut objective[at], towers[i].1),
+                    Act::Repair { at } => repair(&mut objective[at], towers[i].1),
                 }
             }
             // The approach's fire with the margin on the sum, as the solver takes it.
@@ -1374,20 +1711,22 @@ fn switching(
                 "the dismantle of post tick {at} has a WORK part damaged"
             ));
         }
-        pick(tick, &objective, current, &mut acts);
+        let early = pick(tick, &objective, current, &mut acts);
         let mut fire = 0;
         for (i, act) in acts.iter().enumerate() {
             match *act {
                 Act::Fire => fire += towers[i].0,
-                Act::Repair { at, early: true } => repair(&mut objective[at], towers[i].1),
-                Act::Repair { early: false, .. } => {}
+                Act::Repair { at } if early => repair(&mut objective[at], towers[i].1),
+                Act::Repair { .. } => {}
             }
         }
         let b = &mut objective[current];
         b.hits -= dismantle.min(b.hits);
-        for (i, act) in acts.iter().enumerate() {
-            if let Act::Repair { at, early: false } = *act {
-                repair(&mut objective[at], towers[i].1);
+        if !early {
+            for (i, act) in acts.iter().enumerate() {
+                if let Act::Repair { at } = *act {
+                    repair(&mut objective[at], towers[i].1);
+                }
             }
         }
         if objective[current].hits == 0 {
@@ -1410,12 +1749,18 @@ fn switching(
 /// random choices; every tower firing on the first tick at the post (when a repair of a structure
 /// at its maximum is wasted), then each split, with the repairs first or last; firing for the
 /// first ticks at the post, then repairing; repairing the last structure first, on the approach
-/// and at the post; and one that each tick repairs just enough, with the towers that give up the
-/// least fire for it, to keep the struck structure standing, and fires the rest.
+/// and at the post; one that each tick repairs just enough, with the towers that give up the
+/// least fire for it, to keep the struck structure standing, and fires the rest; and one that
+/// repairs the struck structure with every tower that can, in the slower order each tick
+/// (ADR-061 amendment 1), which reaches the bound by the order ([`fall_by_order`]) whenever every
+/// structure after the first is at its maximum, and once more with no repair wasted: on the
+/// approach on the first structure with room, and on a tick the struck structure falls whatever
+/// the repair, on the next one.
 #[test]
 fn a_switching_defender_never_beats_a_plan() {
     let mut rng = Rng(0x5eed_b4ea_0008);
     let mut planned = 0;
+    let mut reached = 0;
     for _ in 0..300 {
         let mut case = Case::random(&mut rng);
         for t in &mut case.towers {
@@ -1461,7 +1806,7 @@ fn a_switching_defender_never_beats_a_plan() {
             );
         };
         // Random choices: each tower fires at its own rate, else repairs a structure with room
-        // (the struck one when none has), its repair first or last at random.
+        // (the struck one when none has), the repairs first or last at random.
         for _ in 0..20 {
             let chance: Vec<u64> = (0..n).map(|_| rng.below(101)).collect();
             let mut picks = Rng(rng.next() | 1);
@@ -1478,12 +1823,10 @@ fn a_switching_defender_never_beats_a_plan() {
                         } else {
                             room[picks.below(room.len() as u64) as usize]
                         };
-                        Act::Repair {
-                            at,
-                            early: picks.below(2) == 0,
-                        }
+                        Act::Repair { at }
                     };
                 }
+                picks.below(2) == 0
             });
             check("random", fall);
         }
@@ -1496,9 +1839,10 @@ fn a_switching_defender_never_beats_a_plan() {
                         *act = if tick == post || mask & (1 << i) != 0 {
                             Act::Fire
                         } else {
-                            Act::Repair { at: current, early }
+                            Act::Repair { at: current }
                         };
                     }
+                    early
                 });
                 check(&format!("split {mask:b}, early {early}"), fall);
             }
@@ -1511,12 +1855,10 @@ fn a_switching_defender_never_beats_a_plan() {
                     *act = if tick < until {
                         Act::Fire
                     } else {
-                        Act::Repair {
-                            at: current,
-                            early: true,
-                        }
+                        Act::Repair { at: current }
                     };
                 }
+                true
             });
             check(&format!("fire until {until}"), fall);
         }
@@ -1534,12 +1876,10 @@ fn a_switching_defender_never_beats_a_plan() {
                     *act = if tick >= post && picks.below(100) < chance {
                         Act::Fire
                     } else {
-                        Act::Repair {
-                            at,
-                            early: picks.below(2) == 0,
-                        }
+                        Act::Repair { at }
                     };
                 }
+                picks.below(2) == 0
             });
             check("the last first", fall);
         }
@@ -1560,34 +1900,83 @@ fn a_switching_defender_never_beats_a_plan() {
                         .unwrap_or(0);
                     for act in acts.iter_mut() {
                         *act = if approach_repairs {
-                            Act::Repair {
-                                at: first,
-                                early: true,
-                            }
+                            Act::Repair { at: first }
                         } else {
                             Act::Fire
                         };
                     }
-                    return;
+                    return true;
                 }
                 let b = objective[current];
                 let mut hits = b.hits;
                 for &i in &order {
                     acts[i] = if hits <= f.dismantle() && hits < b.hits_max && towers[i].1 > 0 {
                         hits = (hits + towers[i].1).min(b.hits_max);
-                        Act::Repair {
-                            at: current,
-                            early: true,
-                        }
+                        Act::Repair { at: current }
                     } else {
                         Act::Fire
                     };
                 }
+                true
             });
             check(&format!("stall, approach repairs {approach_repairs}"), fall);
         }
+        // Repair the struck structure with every tower that can, on the approach too, in the
+        // slower order: after the strike while the strike alone leaves it standing, before it
+        // otherwise. The towers with no repair fire.
+        let fall = switching(&f, &case, p.ticks, |_, objective, current, acts| {
+            for (i, act) in acts.iter_mut().enumerate() {
+                *act = if towers[i].1 > 0 {
+                    Act::Repair { at: current }
+                } else {
+                    Act::Fire
+                };
+            }
+            f.dismantle() >= objective[current].hits
+        });
+        check("the slower order", fall.clone());
+        if case.objective[1..].iter().all(|b| b.hits >= b.hits_max) {
+            let by_order = fall_by_order(&f, &case).expect("falls by the order");
+            assert_eq!(
+                fall.map(u64::from),
+                Ok(by_order),
+                "{p:?} against {towers:?}: the slower order reaches the bound by the order"
+            );
+            reached += 1;
+        }
+        // The same, wasting no repair: on the approach every tower that can repairs the first
+        // structure with room, and on a tick the struck structure falls whatever the repair, the
+        // next one. The bound by the order counts the repair of a structure while those before it
+        // stand (ADR-061 amendment 1).
+        let all_repair: u32 = towers.iter().map(|t| t.1).sum();
+        let fall = switching(&f, &case, p.ticks, |tick, objective, current, acts| {
+            let b = objective[current];
+            let certain = f.dismantle() >= (b.hits + all_repair).min(b.hits_max.max(b.hits));
+            let at = if tick < post {
+                (0..objective.len())
+                    .find(|&k| objective[k].hits < objective[k].hits_max)
+                    .unwrap_or(0)
+            } else if certain && current + 1 < objective.len() {
+                current + 1
+            } else {
+                current
+            };
+            for (i, act) in acts.iter_mut().enumerate() {
+                *act = if towers[i].1 > 0 {
+                    Act::Repair { at }
+                } else {
+                    Act::Fire
+                };
+            }
+            f.dismantle() >= b.hits
+        });
+        check("the slower order, no repair wasted", fall);
     }
     assert!(planned >= 40, "only {planned} of 300 cases planned");
+    assert!(
+        reached >= 60,
+        "the slower order played against the bound in only {reached} plans"
+    );
 }
 
 /// A tower that neither fires nor repairs (one out of energy, say) changes no plan, wherever it is

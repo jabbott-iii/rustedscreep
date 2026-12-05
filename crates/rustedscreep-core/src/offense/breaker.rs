@@ -28,18 +28,33 @@
 //! repair can land before or after the breaker's `dismantle`.
 //!
 //! A defender chooses each tower's action every tick, so the solver bounds the worst it can do
-//! rather than trying strategies. Both bounds start from the objective's **hits to strike**
-//! (`standing_hits`): its hits, plus what the towers could restore while the breaker walks in (up
-//! to each structure's maximum), plus one tick's `dismantle` for each structure before the last
-//! (the most a kill can waste of the tick it lands on). If the objective still stands after `n`
-//! ticks at the post, the towers must have restored more than `n × dismantle − hits to strike` over
-//! those ticks, whatever the order of the intents and whichever structures they repaired. A plan
-//! **holds** when:
+//! rather than trying strategies. Most of what follows starts from the objective's **hits to
+//! strike** (`standing_hits`): its hits, plus what the towers could restore while the breaker
+//! walks in (up to each structure's maximum), plus one tick's `dismantle` for each structure before
+//! the last (the most a kill can waste of the tick it lands on). If the objective still stands
+//! after `n` ticks at the post, the towers must have restored more than `n × dismantle − hits to
+//! strike` over those ticks, whatever the order of the intents and whichever structures they
+//! repaired. A plan **holds** when:
 //! 1. the objective falls within the breaker's ticks at its post (`CREEP_LIFE_TIME` less its walk)
-//!    whatever the towers do. They restore at most every tower's repair a tick, so the objective
-//!    stands at most `(hits to strike − 1) / (dismantle − every tower's repair)` ticks
-//!    (`latest_standing`). With `dismantle` no more than every tower's repair nothing bounds it,
-//!    unless each structure falls on the first tick it is struck; and
+//!    whatever the towers do. The latest it can fall is the earlier of two bounds
+//!    (`latest_standing`, ADR-061 amendment 1):
+//!    - **By the hits to strike.** The towers restore at most every tower's repair a tick, so the
+//!      objective stands at most `(hits to strike − 1) / (dismantle − every tower's repair)` ticks.
+//!    - **By the order** ([`latest_fall`]). The server runs one player's intents at a time (V179),
+//!      so in a tick every tower's repair lands on the same side of the breaker's `dismantle`:
+//!      before it or after it. Each structure in turn takes every tower's repair, in the slower of
+//!      the two orders each tick, as the squads' combat simulation plays it ([`breach_ticks`],
+//!      ADR-057 amendment 1). It starts from the most hits it can have when first struck: its hits,
+//!      plus every tower's repair over the approach and over the ticks the structures before it
+//!      stand, up to its maximum. Less repair, fewer hits, or the other order on any tick never has
+//!      a structure fall later, since each tick's remainder and the test for a kill are monotone in
+//!      both (the combat simulation's module docs, step 4), so no defender keeps it standing
+//!      longer. This bound is the earlier when a repair before the strike would be capped at a
+//!      structure's maximum and partly wasted, and when a kill wastes less than the whole tick's
+//!      `dismantle` the hits to strike count for it.
+//!
+//!    With `dismantle` no more than every tower's repair nothing bounds it, unless each structure
+//!    falls on the first tick it is struck; and
 //! 2. the TOUGH parts, after the approach, take the most fire any defender can land before the
 //!    tick the objective falls, with the WORK parts whole. That tick's `dismantle` runs before its
 //!    fire lands on the creep (V278: every intent runs before a creep's damage is applied), so only
@@ -61,7 +76,7 @@
 //! while the breaker is still out of the towers' reach costs them no fire, so a plan from an
 //! earlier read holds only if the caller counts it. A played test checks the bound
 //! against defenders that switch at random from tick to tick between fire and repair, the
-//! structure repaired, and the order of the intents.
+//! structure repaired, and the order of the intents (one order a tick for all of the towers, V179).
 //!
 //! # Damage through TOUGH
 //!
@@ -468,6 +483,37 @@ pub fn kill_ticks(dismantle: u32, repair: u32, objective: &[Breach]) -> Option<u
     })
 }
 
+/// The latest tick at the post the objective can fall to `dismantle` a tick while towers restore
+/// at most `repair` a tick, after `approach` ticks of that repair before the first strike (module
+/// docs, condition 1's bound by the order; ADR-061 amendment 1). Each structure in turn falls by
+/// [`breach_ticks`] (every tower's repair on it, in the slower order each tick) from the most hits
+/// it can have when first struck: its hits plus `repair` over the approach and over the ticks the
+/// structures before it stand, up to its maximum. `None` when a structure never falls. Unit:
+/// ticks.
+pub fn latest_fall(
+    dismantle: u32,
+    repair: u32,
+    objective: &[Breach],
+    approach: u32,
+) -> Option<u32> {
+    let mut before = approach;
+    let mut fall = 0u32;
+    for b in objective {
+        let hits_max = b.hits_max.max(b.hits);
+        let start = Breach {
+            hits: b
+                .hits
+                .saturating_add(repair.saturating_mul(before))
+                .min(hits_max),
+            hits_max,
+        };
+        let ticks = breach_ticks(dismantle, repair, &start)?;
+        fall = fall.checked_add(ticks)?;
+        before = before.saturating_add(ticks);
+    }
+    Some(fall)
+}
+
 /// `value × pct / 100`, rounded up. Unit: that of `value`.
 fn scaled(value: u32, pct: u32) -> u32 {
     let v = u64::from(value)
@@ -569,28 +615,31 @@ fn standing_hits(objective: &[Breach], restored: u32, dismantle: u32) -> u64 {
         )
 }
 
-/// The most ticks the objective can stand at the post against `dismantle` a tick (module docs),
-/// whatever the towers repair, which structure, and in which order the server runs the breaker's
-/// and the towers' intents. It stands after `n` ticks only if the towers restored more than
-/// `n × dismantle − hits` ([`standing_hits`]), and they restore at most `n × all_repair`, so
-/// `n ≤ (hits − 1) / (dismantle − all_repair)`. A structure whose maximum (and hits) a tick's
-/// `dismantle` reaches falls on its first tick struck, whatever the repair. `None` when neither
-/// bounds it. Unit: ticks.
+/// The most ticks the objective can stand at the post against `dismantle` a tick (module docs,
+/// condition 1), whatever the towers repair, which structure, and in which order the server runs
+/// the breaker's and the towers' intents: the lesser of two bounds.
+/// - By the hits to strike: it stands after `n` ticks only if the towers restored more than
+///   `n × dismantle − hits` ([`standing_hits`]), and they restore at most `n × all_repair`, so
+///   `n ≤ (hits − 1) / (dismantle − all_repair)`.
+/// - By the order: one tick before [`latest_fall`] after `approach` ticks of repair. It covers a
+///   structure whose maximum (and hits) a tick's `dismantle` reaches, which falls on its first
+///   tick struck whatever the repair.
+///
+/// `None` when neither bounds it. Unit: ticks.
 fn latest_standing(
     dismantle: u32,
     all_repair: u32,
     objective: &[Breach],
     hits: u64,
+    approach: u32,
 ) -> Option<u64> {
+    let by_order = latest_fall(dismantle, all_repair, objective, approach)
+        .map(|fall| u64::from(fall.saturating_sub(1)));
     let by_repair = dismantle
         .checked_sub(all_repair)
         .filter(|&net| net > 0)
         .map(|net| hits.saturating_sub(1) / u64::from(net));
-    let one_tick = objective
-        .iter()
-        .all(|b| b.hits.max(b.hits_max) <= dismantle)
-        .then(|| u64::try_from(objective.len().saturating_sub(1)).unwrap_or(u64::MAX));
-    match (by_repair, one_tick) {
+    match (by_repair, by_order) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
@@ -669,7 +718,8 @@ struct Held {
 /// figures if so.
 ///
 /// Uses: rustedscreep_consts::{CREEP_LIFE_TIME, DISMANTLE_POWER}, BODYPART_HITS; [`step_ticks`],
-/// [`tough_loss`], [`survival_ticks`], [`standing_hits`], [`latest_standing`], [`worst_loss`].
+/// [`tough_loss`], [`survival_ticks`], [`standing_hits`], [`latest_standing`] (with
+/// [`latest_fall`]), [`worst_loss`].
 fn holds(s: &Shape, towers: &Towers, input: &BreakerInput<'_>, margin: u32) -> Option<Held> {
     let weight = s.tough.saturating_add(s.work);
     let walk = input.route.ticks(weight, s.moves, s.fatigue);
@@ -694,7 +744,13 @@ fn holds(s: &Shape, towers: &Towers, input: &BreakerInput<'_>, margin: u32) -> O
     // What every tower could have restored to the objective while the breaker walked in.
     let restored = towers.all_repair.saturating_mul(approach_ticks);
     let hits = standing_hits(input.objective, restored, dismantle);
-    let latest = latest_standing(dismantle, towers.all_repair, input.objective, hits)?;
+    let latest = latest_standing(
+        dismantle,
+        towers.all_repair,
+        input.objective,
+        hits,
+        approach_ticks,
+    )?;
     let etk_latest = u32::try_from(latest.saturating_add(1)).ok()?;
     if etk_latest > ticks {
         return None;

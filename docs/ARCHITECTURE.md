@@ -757,10 +757,12 @@ offense item spends only through them. Off by default (`offense.enabled`).
   at a time while a slow step under fire keeps a body from holding). If the objective stands after `n` ticks at the post,
   the towers restored more than `n × dismantle − hits` (the hits with the approach's repair and a tick's dismantle for
   each kill before the last), in whatever order the server runs the intents (V179). A plan holds when that caps `n`
-  within the creep's ticks at its post under every tower's repair (the latest fall), and the TOUGH parts, after the
-  approach under every tower's fire, keep the WORK parts whole against the most fire any defender can land before the
-  kill tick: the fire that the repair gives up is at least a fractional knapsack's (the most repair for its fire first),
-  a bound concave in `n`, so the solver checks it next to the ends of each linear piece. Of the sets that hold it keeps the fewest base minerals, then the earliest worst-case fall, then
+  within the creep's ticks at its post under every tower's repair (the latest fall; since ADR-061 amendment 1, the
+  earlier of that cap and each structure in turn falling under every tower's repair in the slower of the two orders
+  each tick, as `boosts::breach_ticks` plays it, since V179 keeps every tower's repair on one side of the strike), and
+  the TOUGH parts, after the approach under every tower's fire, keep the WORK parts whole against the most fire any
+  defender can land before the kill tick: the fire that the repair gives up is at least a fractional knapsack's (the
+  most repair for its fire first), a bound concave in `n`, so the solver checks it next to the ends of each linear piece. Of the sets that hold it keeps the fewest base minerals, then the earliest worst-case fall, then
   the least energy. `breaker::Intel` builds the input from the atlas's counts, the towers at their worst;
   `rustedscreep.breaker()` shows the plan for the best target (0.05 to 1.0 ms natively a plan). P11.5's launch controller
   will call it.
