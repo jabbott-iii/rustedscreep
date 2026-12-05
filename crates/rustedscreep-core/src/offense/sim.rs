@@ -31,10 +31,20 @@
 //! 4. **Strike.** The strikers alive at the tick's start hit the first standing objective with
 //!    their live ATTACK parts (`ATTACK_POWER` a part, boosted, V286, V288): the intents of a tick
 //!    are decided before its damage lands (V278). The towers that repair this tick restore that
-//!    structure first, up to its maximum (V534), and the squad's damage lands after. The engine
-//!    applies both to a structure at once (V278) in an order between players the simulation does
-//!    not rely on: repairing first is the slower kill. A structure at 0 hits or fewer is
-//!    destroyed, and the next is struck from the following tick.
+//!    structure, up to its maximum (V534: a tower repairs only a structure below its maximum). The
+//!    engine applies both to a structure at once (V278), one player's intents at a time in an order
+//!    the bot does not set (V179), so this plays the slower of the two orders each tick (ADR-057
+//!    amendment 1, the user's "Accept and apply"). The strike destroys the structure when it is at
+//!    least `min(hits + repair, maximum)`, its hits with the repair first: then it falls in either
+//!    order. Otherwise, when the strike alone leaves it standing, the strike first is the slower
+//!    order, since a repair before the strike can be capped at the maximum and wasted, and the
+//!    structure keeps `min(hits + repair − strike, maximum)`. When the strike alone would destroy
+//!    it, only the repair first saves it, and it keeps `min(hits + repair, maximum) − strike`. Both
+//!    remainders and the test for a kill are monotone in the hits, so no order of the repair and
+//!    the strike, tick by tick, has a structure fall later than this plays, and a defender that
+//!    picks the order each tick has it fall exactly then. A structure at its maximum can stand up
+//!    to `ceil(repair / (strike − repair))` ticks longer than with the repair always first. A
+//!    structure at 0 hits or fewer is destroyed, and the next is struck from the following tick.
 //!
 //! A tower's attack and repair fall off with range (`tower_amount`, V239, V533), and both are
 //! taken times `offense.fire_margin_pct` (ADR-056), for what neither a count nor a read shows: a
@@ -753,7 +763,7 @@ pub(crate) fn play_with(b: &Battle<'_>, d: Defense, cfg: &OffenseConfig, replay:
         }
         out.ticks = tick.saturating_add(1);
 
-        // The strike, after the repair (module docs).
+        // The strike and the repair, in the slower order (module docs).
         let Some(obj) = target.and_then(|i| b.objectives.get(i)) else {
             break;
         };
@@ -784,7 +794,16 @@ pub(crate) fn play_with(b: &Battle<'_>, d: Defense, cfg: &OffenseConfig, replay:
                     break;
                 }
             }
+        } else if attack < obj_hits {
+            // The strike alone leaves it standing, so the strike first is the slower order: a
+            // repair before it can be capped at the maximum and wasted (module docs, ADR-057
+            // amendment 1, V179). `attack < obj_hits`, so the subtraction never saturates.
+            obj_hits = obj_hits
+                .saturating_add(repair)
+                .saturating_sub(attack)
+                .min(obj.hits_max.max(obj_hits));
         } else {
+            // The strike alone would destroy it: only the repair first saves it.
             obj_hits = restored - attack;
         }
     }

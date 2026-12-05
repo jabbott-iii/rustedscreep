@@ -741,7 +741,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
 - Combat simulation (P10.5, ADR-057, `offense::sim`): a pure, allocation-free play of a squad at one post against a target
   room, tick by tick in the engine's order: the squads' heals (`plan_heals`, the most damaged member first since ADR-055
   amendment 1), the towers and hostile creeps aiming after seeing them, the damage through TOUGH, then the strikers' live
-  ATTACK parts on the first standing structure after the repairing towers restore it. `judge` plays every split of the towers
+  ATTACK parts on the first standing structure under the repairing towers' repair, in the slower of the two orders the
+  server can run them in (ADR-057 amendment 1; `boosts::breach_ticks` follows it). `judge` plays every split of the towers
   between fire and repair with three aims and keeps the worst; it aborts a sortie that destroys nothing in its ticks or whose
   loss (its members' energy) exceeds `offense.abort_loss_pct` of the value (build cost) it destroys. A play stops replaying
   heals once the members' hits repeat and only replays the strikes. Before a launch the battle is built from the atlas's

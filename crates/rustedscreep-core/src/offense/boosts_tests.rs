@@ -106,16 +106,53 @@ fn mult_of(part: Part, compound: Option<ResourceType>) -> u32 {
 }
 
 /// The tick (from 1) a structure of `hits` (at most `max`) falls to `attack` a tick while `repair`
-/// a tick is restored to it first, up to `max`, within `limit` ticks: the combat simulation's
-/// order (ADR-057), played tick by tick.
+/// a tick is restored to it, up to `max`, within `limit` ticks, in the combat simulation's order
+/// (ADR-057 amendment 1), played tick by tick: it falls when the strike is at least what the
+/// repair first leaves it; otherwise it keeps what the strike first leaves it while the strike
+/// alone leaves it standing, and what the repair first leaves it when the strike alone would not.
 fn fall_loop(attack: u32, repair: u32, hits: u32, max: u32, limit: u32) -> Option<u32> {
+    let cap = max.max(hits);
     let mut h = hits;
     for t in 1..=limit {
-        let r = (h + repair).min(max.max(h));
-        if attack >= r {
+        let restored = (h + repair).min(cap);
+        if attack >= restored {
             return Some(t);
         }
-        h = r - attack;
+        h = if attack < h {
+            (h - attack + repair).min(cap)
+        } else {
+            restored - attack
+        };
+    }
+    None
+}
+
+/// The tick (from 1) the same structure falls when each tick's repair lands before the strike
+/// where `first(tick)` says so and after it otherwise, the two orders the server can run one
+/// player's intents in (V179); `None` within `limit` ticks.
+fn fall_in_order(
+    attack: u32,
+    repair: u32,
+    hits: u32,
+    max: u32,
+    limit: u32,
+    mut first: impl FnMut(u32) -> bool,
+) -> Option<u32> {
+    let cap = max.max(hits);
+    let mut h = hits;
+    for t in 1..=limit {
+        if first(t) {
+            h = (h + repair).min(cap);
+            if attack >= h {
+                return Some(t);
+            }
+            h -= attack;
+        } else {
+            if attack >= h {
+                return Some(t);
+            }
+            h = (h - attack + repair).min(cap);
+        }
     }
     None
 }
@@ -1142,11 +1179,11 @@ fn a_split_or_focused_fire_never_reaches_a_working_part() {
     assert!(runs >= 8 * 12, "{runs} runs");
 }
 
-/// Uses: nothing but the order itself (ADR-057). `breach_ticks`' closed form equals the loop that
-/// plays the repair first, up to the maximum, then the strike, over 2000 seeded cases, `None`
-/// exactly when the loop never ends it.
+/// Uses: nothing but the order itself (ADR-057 amendment 1). `breach_ticks`' closed form equals
+/// the loop that plays the combat simulation's order, over 2000 seeded cases, `None` exactly when
+/// the loop never ends it.
 #[test]
-fn breach_ticks_follow_the_repair_then_the_strike() {
+fn breach_ticks_follow_the_simulations_order() {
     let mut rng = Rng(0x00b4_eac4);
     for case in 0..2000 {
         let attack = 1 + rng.below(5_000) as u32;
@@ -1162,6 +1199,108 @@ fn breach_ticks_follow_the_repair_then_the_strike() {
             "case {case}: {attack} against {repair} on {b:?}"
         );
     }
+}
+
+/// Uses: nothing but the order itself (ADR-057 amendment 1, V179). Whatever order the server runs
+/// the repair and the strike in, tick by tick, the structure falls no later than `breach_ticks`
+/// says, and the slowest order (the strike first whenever it alone leaves the structure standing,
+/// the repair first otherwise) falls exactly then. The fall never comes earlier for more hits or
+/// more repair, nor later for more attack. 2000 seeded cases, half at the maximum, each also in a
+/// random order a tick.
+#[test]
+fn breach_ticks_is_the_latest_fall_of_any_order() {
+    let mut rng = Rng(0x00b4_eac5);
+    // `None` (it never falls) as the latest of all.
+    let latest = |t: Option<u32>| t.unwrap_or(u32::MAX);
+    let mut later = 0;
+    for case in 0..2000 {
+        let attack = 1 + rng.below(5_000) as u32;
+        let repair = rng.below(5_000) as u32;
+        let hits_max = 2 + rng.below(60_000) as u32;
+        let hits = if rng.below(2) == 0 {
+            hits_max
+        } else {
+            1 + rng.below(u64::from(hits_max - 1)) as u32
+        };
+        let b = Breach { hits, hits_max };
+        let limit = 2 * (hits_max + repair + 2);
+        let ours = breach_ticks(attack, repair, &b);
+        let mut order = Rng(rng.next() | 1);
+        let random = fall_in_order(attack, repair, hits, hits_max, limit, |_| {
+            order.below(2) == 0
+        });
+        let repair_first = fall_in_order(attack, repair, hits, hits_max, limit, |_| true);
+        let mut h = hits;
+        let slowest = fall_in_order(attack, repair, hits, hits_max, limit, |_| {
+            let first = attack >= h;
+            h = if first {
+                (h + repair).min(hits_max).saturating_sub(attack)
+            } else {
+                (h - attack + repair).min(hits_max)
+            };
+            first
+        });
+        let why = format!("case {case}: {attack} against {repair} on {b:?}");
+        assert_eq!(slowest, ours, "{why}");
+        for (name, fall) in [("random", random), ("repair first", repair_first)] {
+            assert!(latest(fall) <= latest(ours), "{why}: {name} {fall:?}");
+        }
+        if latest(repair_first) < latest(ours) {
+            later += 1;
+        }
+        // One more hit, one more repair, one less attack: never an earlier fall.
+        let more = Breach {
+            hits: hits + 1,
+            hits_max: hits_max + 1,
+        };
+        assert!(
+            latest(breach_ticks(attack, repair, &more)) >= latest(ours),
+            "{why}"
+        );
+        assert!(
+            latest(breach_ticks(attack, repair + 1, &b)) >= latest(ours),
+            "{why}"
+        );
+        assert!(
+            latest(breach_ticks(attack - 1, repair, &b)) >= latest(ours),
+            "{why}"
+        );
+    }
+    assert!(later > 0, "no case where repairing first falls earlier");
+}
+
+/// Uses: ATTACK_POWER, TOWER_POWER_REPAIR. Where a structure's maximum is below the strike plus
+/// the repair, the slower order is the strike first only until the strike alone would destroy
+/// the structure; then the repair first, capped at the maximum, keeps it. Strikers of `n` ATTACK
+/// parts beat one tower's repair by `net` a tick; a rampart of their strike plus `3 × net` hits,
+/// at its maximum, takes three strikes first, one capped repair first that leaves `3 × net`, and
+/// three more: it falls on tick 7, against tick 4 with the repair always first. The amendment's
+/// first formula (the strike-first remainder on every tick) played it falling on tick
+/// `ceil(hits / net)`, 84, which no order of the repair and the strike reaches.
+#[test]
+fn a_capped_repair_first_ends_the_slower_order() {
+    let n = TOWER_POWER_REPAIR / ATTACK_POWER + 1;
+    let attack = n * ATTACK_POWER;
+    let net = attack - TOWER_POWER_REPAIR;
+    let hits = attack + 3 * net;
+    assert!(
+        3 * net < TOWER_POWER_REPAIR,
+        "the maximum is below strike plus repair"
+    );
+    let b = Breach {
+        hits,
+        hits_max: hits,
+    };
+    assert_eq!(
+        breach_ticks(attack, TOWER_POWER_REPAIR, &b),
+        Some(3 + 1 + 3)
+    );
+    let first = |_: u32| true;
+    assert_eq!(
+        fall_in_order(attack, TOWER_POWER_REPAIR, hits, hits, 1000, first),
+        Some(4)
+    );
+    assert!(hits.div_ceil(net) > 7, "{} ticks", hits.div_ceil(net));
 }
 
 /// Uses: `RAMPART_HITS_MAX`, `offense.rampart_hits`. An owned room the atlas counts a rampart in

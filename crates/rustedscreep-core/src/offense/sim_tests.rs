@@ -1,7 +1,8 @@
 //! Tests for the combat simulation (P10.5, ADR-057). Expectations come from the constants and from
 //! independent models: the towers' `kill_ticks` (P7.2) for a member's death, a loop written here for
-//! a structure's fall under repair, and the engine's damage model (`damage_taken`, V287) recomputed
-//! here, never from the simulation's own figures.
+//! a structure's fall under repair, the engine's damage model (`damage_taken`, V287) recomputed
+//! here, and a second engine (`contest`) that plays defenders who switch from tick to tick (ADR-057
+//! amendment 1), never from the simulation's own figures.
 
 use rustedscreep_consts::extra::BODYPART_HITS;
 use rustedscreep_consts::{
@@ -13,10 +14,11 @@ use rustedscreep_consts::{
 
 use super::boosts::{PlanInput, Stock, breach_for, plan};
 use super::formation::{MAX_MEMBERS, Member};
+use super::heal::plan_heals;
 use super::sim::*;
 use super::targets::{ECONOMY, TargetKind, reserved_value};
 use crate::config::{OFFENSE_MMO, OffenseConfig};
-use crate::defense::{Shot, kill_ticks, tower_amount};
+use crate::defense::{Shot, damage_taken, kill_ticks, tower_amount};
 use crate::snapshot::{BodyPartRead, LAB_RESOURCES};
 
 use ResourceType as R;
@@ -289,16 +291,23 @@ fn a_lone_member_dies_when_kill_ticks_says() {
     }
 }
 
-/// The objective's fall under repair, from a loop written here: each tick the repair first, up to
-/// the maximum, then the strike (module docs).
+/// The objective's fall under repair, from a loop written here in the module docs' order (ADR-057
+/// amendment 1): each tick it falls when the strike is at least what the repair first leaves it,
+/// up to the maximum; otherwise it keeps what the strike first leaves it while the strike alone
+/// leaves it standing, and what the repair first leaves it when the strike alone would not.
 fn fall_ticks(attack: u32, repair: u32, hits: u32, max: u32, limit: u32) -> Option<u32> {
+    let cap = max.max(hits);
     let mut h = hits;
     for t in 1..=limit {
-        let r = (h + repair).min(max.max(h));
-        if attack >= r {
+        let restored = (h + repair).min(cap);
+        if attack >= restored {
             return Some(t);
         }
-        h = r - attack;
+        h = if attack < h {
+            (h - attack + repair).min(cap)
+        } else {
+            restored - attack
+        };
     }
     None
 }
@@ -1455,7 +1464,9 @@ fn judging_in_steps_matches_judge() {
 
 /// ADR-058 (ADR-057's audit, M5): the hostile creeps' repair adds to the repairing towers' on the
 /// struck structure. A striker of `n` ATTACK parts that out-damages one repairing tower at hand
-/// by `net` a tick breaks a rampart of its strike plus `3 × net` hits in 4 ticks; with `net`
+/// by `net` a tick breaks a rampart of its strike plus `3 × net` hits, at its maximum, on tick 7
+/// in the module docs' order (ADR-057 amendment 1): three strikes first, each taking `net`, then
+/// a repair first capped at the maximum, which leaves `3 × net`, then three more. With `net`
 /// repaired by the creeps as well, it breaks nothing.
 ///
 /// Uses: ATTACK_POWER, TOWER_POWER_REPAIR (with the margin).
@@ -1477,6 +1488,21 @@ fn the_foes_repair_adds_to_the_towers() {
         count: 1,
         value: 1,
     }];
+    assert!(
+        3 * net < TOWER_POWER_REPAIR,
+        "the maximum is below strike plus repair"
+    );
+    let falls = 3 + 1 + 3;
+    assert_eq!(
+        fall_ticks(
+            n as u32 * ATTACK_POWER,
+            TOWER_POWER_REPAIR,
+            hits,
+            hits,
+            1000
+        ),
+        Some(falls)
+    );
     let played = |foe_repair: u32| {
         let b = Battle {
             squad: &squad,
@@ -1484,13 +1510,608 @@ fn the_foes_repair_adds_to_the_towers() {
             foe_fire: 0,
             foe_repair,
             objectives: &wall,
-            ticks: 50,
+            ticks: 2 * falls,
         };
         play(&b, Defense::default(), &cfg)
     };
-    // The repair restores it to its maximum first (capped), so the first strike leaves `3 × net`
-    // and each later one takes `net` more.
     let o = played(0);
-    assert_eq!((o.destroyed, o.cleared), (1, Some(4)));
+    assert_eq!((o.destroyed, o.cleared), (1, Some(falls)));
     assert_eq!(played(net).destroyed, 0);
+}
+
+/// What a tower does on one tick of a [`contest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    /// Fire at the member of this index in the squad.
+    Fire(usize),
+    /// Repair the struck structure, before the squad's strike or after it.
+    Repair { early: bool },
+}
+
+/// What a defender in a [`contest`] sees on a tick before it acts: the squad's hits at the tick's
+/// start and its heals, more than a real defender, which decides from the tick's start (V278), as
+/// the simulation's aims see.
+struct Seen<'a> {
+    tick: u32,
+    squad: &'a [Fighter<'a>],
+    /// Each member's hits at the tick's start, 0 when dead.
+    hits: [u32; MAX_MEMBERS],
+    /// Each member's heals this tick.
+    heal: [u32; MAX_MEMBERS],
+    /// The struck structure's hits and maximum.
+    obj: (u32, u32),
+    /// The squad's strike this tick.
+    strike: u32,
+}
+
+impl Seen<'_> {
+    fn living(&self) -> Vec<usize> {
+        (0..self.squad.len())
+            .filter(|&i| self.hits[i] > 0)
+            .collect()
+    }
+
+    /// Member `i`'s hits after `damage` and its heals, capped; 0 or below is a death (V287).
+    fn after(&self, i: usize, damage: u32) -> i64 {
+        let f = &self.squad[i];
+        let h = self.hits[i];
+        (i64::from(h) - i64::from(damage_taken(f.member.parts, h, damage))
+            + i64::from(self.heal[i]))
+        .min(i64::from(f.member.hits_max()))
+    }
+}
+
+/// What one contest found.
+#[derive(Clone, Copy, Debug, Default)]
+struct Contest {
+    ticks: u32,
+    destroyed: u32,
+    value: u64,
+    lost: u32,
+    loss: u64,
+    first_loss: Option<u32>,
+    /// It stopped once the squad's hits repeated, so its value is short.
+    settled: bool,
+}
+
+impl Contest {
+    /// As the simulation's outcome, for [`why`].
+    fn outcome(&self) -> Outcome {
+        Outcome {
+            defense: Defense::default(),
+            ticks: self.ticks,
+            destroyed: self.destroyed,
+            value: self.value,
+            cleared: None,
+            lost: self.lost,
+            loss: self.loss,
+            first_loss: self.first_loss,
+            settled: None,
+        }
+    }
+}
+
+/// The verdict's order of how bad an outcome is (module docs of `sim`), recomputed: an abort
+/// before a go, nothing destroyed before a loss, then the loss over the value in millionths, then
+/// the less value, then the more loss.
+fn badness_of(o: &Outcome, cfg: &OffenseConfig) -> (u8, u128, std::cmp::Reverse<u64>, u64) {
+    let rank = match why(o, cfg) {
+        Some(Why::Nothing) => 2,
+        Some(Why::Loss) => 1,
+        None => 0,
+    };
+    let ratio = if o.value == 0 {
+        u128::MAX
+    } else {
+        u128::from(o.loss) * 1_000_000 / u128::from(o.value)
+    };
+    (rank, ratio, std::cmp::Reverse(o.value), o.loss)
+}
+
+/// Plays `b` with the squad's own heals ([`plan_heals`] against every tower's shot, as the
+/// simulation and the squads plan them) and strikes against a defender that picks every tower's
+/// action each tick with `pick`, after seeing the heals: fire at any member, or repair the struck
+/// structure before or after the strike (the server runs one player's intents at a time, in an
+/// order the bot does not set, V179). The engine's order otherwise, as the module docs give it:
+/// the strike from the strikers alive at the tick's start, the damage through TOUGH then the
+/// heals, capped, a death at 0. With `settle`, the play stops once the squad's hits at a tick's
+/// start repeat those of one of the last [`CYCLE`] ticks (for a defender whose choice depends on
+/// them alone: no member dies after it).
+fn contest(
+    b: &Battle<'_>,
+    cfg: &OffenseConfig,
+    settle: bool,
+    mut pick: impl FnMut(&Seen<'_>, &mut [Act]),
+) -> Contest {
+    assert_eq!(b.foe_fire, 0, "the contest plays towers only");
+    let squad = b.squad;
+    let n = squad.len();
+    let fire = |r: u32| with_margin(tower_amount(TOWER_POWER_ATTACK, r), cfg);
+    let repair = |r: u32| with_margin(tower_amount(TOWER_POWER_REPAIR, r), cfg);
+    let mut exposed = [0u32; MAX_MEMBERS];
+    for t in b.towers {
+        for (i, e) in exposed.iter_mut().enumerate().take(n) {
+            *e += fire(t.to_members[i]);
+        }
+    }
+    let mut hits = [0u32; MAX_MEMBERS];
+    for (h, f) in hits.iter_mut().zip(squad) {
+        *h = f.member.hits.min(f.member.hits_max());
+    }
+    let list: Vec<Objective> = b
+        .objectives
+        .iter()
+        .flat_map(|o| std::iter::repeat_n(*o, o.count as usize))
+        .collect();
+    let mut out = Contest::default();
+    let Some(first) = list.first() else {
+        return out;
+    };
+    let mut k = 0;
+    let mut obj_hits = first.hits;
+    let mut acts = vec![Act::Repair { early: true }; b.towers.len()];
+    let mut history: Vec<[u32; MAX_MEMBERS]> = Vec::new();
+    for tick in 0..b.ticks.min(CREEP_LIFE_TIME) {
+        if !squad.iter().zip(&hits).any(|(f, &h)| f.strikes && h > 0) {
+            break;
+        }
+        if settle {
+            if history.iter().rev().take(CYCLE).any(|h| *h == hits) {
+                out.settled = true;
+                break;
+            }
+            history.push(hits);
+        }
+        let attack: u32 = squad
+            .iter()
+            .zip(&hits)
+            .filter(|(f, h)| f.strikes && **h > 0)
+            .map(|(f, &h)| {
+                Member {
+                    hits: h,
+                    ..f.member
+                }
+                .power()
+                .melee_damage()
+            })
+            .sum();
+        let live: Vec<usize> = (0..n).filter(|&i| hits[i] > 0).collect();
+        let members: Vec<Member<'_>> = live
+            .iter()
+            .map(|&i| Member {
+                hits: hits[i],
+                ..squad[i].member
+            })
+            .collect();
+        let healers: Vec<bool> = live.iter().map(|&i| !squad[i].strikes).collect();
+        let incoming: Vec<u32> = live.iter().map(|&i| exposed[i]).collect();
+        let plan = plan_heals(&members, &healers, &incoming);
+        let mut heal = [0u32; MAX_MEMBERS];
+        for o in plan.orders.iter().flatten() {
+            heal[live[usize::from(o.target)]] += o.amount;
+        }
+        let obj = list[k];
+        let seen = Seen {
+            tick,
+            squad,
+            hits,
+            heal,
+            obj: (obj_hits, obj.hits_max),
+            strike: attack,
+        };
+        pick(&seen, &mut acts);
+        let mut damage = [0u32; MAX_MEMBERS];
+        let (mut early, mut late) = (b.foe_repair, 0);
+        for (t, act) in b.towers.iter().zip(&acts) {
+            match *act {
+                Act::Fire(i) => damage[i] += fire(t.to_members[i]),
+                Act::Repair { early: true } => early += repair(t.to_target),
+                Act::Repair { early: false } => late += repair(t.to_target),
+            }
+        }
+        for i in 0..n {
+            if hits[i] == 0 {
+                continue;
+            }
+            let after = seen.after(i, damage[i]);
+            if after <= 0 {
+                hits[i] = 0;
+                out.lost += 1;
+                out.loss += squad[i].cost;
+                out.first_loss.get_or_insert(tick + 1);
+            } else {
+                hits[i] = after as u32;
+            }
+        }
+        out.ticks = tick + 1;
+        let cap = obj.hits_max.max(obj_hits);
+        let restored = (obj_hits + early).min(cap);
+        if attack >= restored {
+            out.destroyed += 1;
+            out.value += obj.value;
+            k += 1;
+            match list.get(k) {
+                Some(next) => obj_hits = next.hits,
+                None => break,
+            }
+        } else {
+            obj_hits = (restored - attack + late).min(cap);
+        }
+    }
+    out
+}
+
+/// How bad a tick's end is for the squad under a goal, the larger the worse.
+fn score(seen: &Seen<'_>, living: &[usize], damage: &[u32; MAX_MEMBERS], goal: u8) -> i64 {
+    let after: Vec<i64> = living.iter().map(|&i| seen.after(i, damage[i])).collect();
+    let loss: Vec<i64> = living
+        .iter()
+        .zip(&after)
+        .map(|(&i, &a)| i64::from(seen.squad[i].member.hits_max()) - a)
+        .collect();
+    match goal {
+        // The fewest hits on any member.
+        0 => -after.iter().copied().min().unwrap_or(0),
+        // The largest loss any member carries.
+        1 => loss.iter().copied().max().unwrap_or(0),
+        // The loss of all.
+        2 => loss.iter().sum(),
+        // The lowest share of its maximum on any member, in millionths.
+        _ => -living
+            .iter()
+            .zip(&after)
+            .map(|(&i, &a)| a * 1_000_000 / i64::from(seen.squad[i].member.hits_max()))
+            .min()
+            .unwrap_or(0),
+    }
+}
+
+/// What a battle's defenders in a switching test found worse than the verdict: a play that loses
+/// more members than the verdict's heaviest loss, or one worse by the verdict's own order (a
+/// play cut short once its squad settled is weighed on its loss alone).
+struct Beaten<'v> {
+    verdict: &'v Verdict,
+    cfg: OffenseConfig,
+    found: Vec<String>,
+}
+
+impl Beaten<'_> {
+    fn note(&mut self, what: &str, c: Contest) {
+        let worse = !c.settled
+            && badness_of(&c.outcome(), &self.cfg) > badness_of(&self.verdict.worst, &self.cfg);
+        if c.lost > self.verdict.heaviest.lost || worse {
+            self.found.push(format!("{what}: {c:?}"));
+        }
+    }
+}
+
+/// A defender that keeps every tower firing, each tick at the members that make `goal`'s score
+/// worst for the squad after the heals it sees (four goals, [`score`]): every tower's target
+/// tried, so it covers the simulation's three aims and every other spread of the fire.
+fn greedy<'t>(
+    towers: &'t [SimTower],
+    cfg: &OffenseConfig,
+    goal: u8,
+) -> impl FnMut(&Seen<'_>, &mut [Act]) + 't {
+    let cfg = *cfg;
+    move |seen, acts| {
+        let living = seen.living();
+        let m = living.len();
+        if m == 0 {
+            return;
+        }
+        let t = towers.len();
+        let mut best: Option<(i64, usize)> = None;
+        for code in 0..m.pow(t as u32) {
+            let mut damage = [0u32; MAX_MEMBERS];
+            let mut c = code;
+            for tower in towers {
+                let i = living[c % m];
+                c /= m;
+                damage[i] +=
+                    with_margin(tower_amount(TOWER_POWER_ATTACK, tower.to_members[i]), &cfg);
+            }
+            let sc = score(seen, &living, &damage, goal);
+            if best.is_none_or(|(b, _)| sc > b) {
+                best = Some((sc, code));
+            }
+        }
+        if let Some((_, mut c)) = best {
+            for act in acts.iter_mut() {
+                *act = Act::Fire(living[c % m]);
+                c /= m;
+            }
+        }
+    }
+}
+
+/// A defender that picks each tower's action at random each tick: fire at a random living member
+/// at the tower's own rate, else repair, before or after the strike at random.
+fn random(rng: &mut Rng, towers: usize) -> impl FnMut(&Seen<'_>, &mut [Act]) {
+    let chance: Vec<u64> = (0..towers).map(|_| rng.below(101)).collect();
+    let mut picks = Rng(rng.next() | 1);
+    move |seen, acts| {
+        let living = seen.living();
+        for (k, act) in acts.iter_mut().enumerate() {
+            *act = if picks.below(100) < chance[k] && !living.is_empty() {
+                Act::Fire(living[picks.below(living.len() as u64) as usize])
+            } else {
+                Act::Repair {
+                    early: picks.below(2) == 0,
+                }
+            };
+        }
+    }
+}
+
+/// The repair in the order that slows the kill most (module docs): after the strike while the
+/// strike alone leaves the structure standing (a repair before it can be capped at the maximum
+/// and wasted), before it otherwise.
+fn slowest(seen: &Seen<'_>) -> Act {
+    Act::Repair {
+        early: seen.strike >= seen.obj.0,
+    }
+}
+
+/// The boost plans of `every_boost_plan_loses_nothing_to_its_towers` at the default margin,
+/// against the atlas's battle, meet defenders that switch from tick to tick, which ADR-057's
+/// verdict does not play: greedy fire at whichever members hurt the squad most after its heals,
+/// under each of four goals; random choices of fire, target, repair and its order; every tower
+/// repairing in the order that slows the kill most; and fire for 20 ticks, then that repair. None
+/// loses a member or does worse for the squad, by the verdict's own order, than the verdict's
+/// worst defense.
+#[test]
+fn a_switching_defender_never_beats_an_atlas_plan() {
+    let cfg = OFFENSE_MMO;
+    let stock = stock();
+    let mut objectives = Vec::new();
+    let mut rng = Rng(0x5eed_51a1);
+    let mut battles = 0;
+    let mut found = Vec::new();
+    for level in 6..=8u32 {
+        for (towers, breach) in (0u8..=4).flat_map(|t| {
+            [None, breach_for(TargetKind::Owned { level: 7 }, 5, &cfg)].map(|b| (t, b))
+        }) {
+            let input = PlanInput {
+                towers,
+                capacity: capacity(level),
+                labs: 10,
+                stock: &stock,
+                max_energy: u64::MAX,
+                breach,
+                distance: 2,
+            };
+            let Ok(p) = plan(&input, &cfg) else {
+                continue;
+            };
+            let s = PlanSquad::new(&p);
+            let mut fighters = Vec::new();
+            s.fighters(room(), &mut fighters);
+            let (target, ramparts) = match breach {
+                Some(_) => (TargetKind::Owned { level: 7 }, 5),
+                None => (TargetKind::Owned { level: 8 }, 0),
+            };
+            intel_objectives(target, ramparts, 0, &cfg, &mut objectives);
+            let ts = vec![AT_HAND; usize::from(towers)];
+            let b = Battle {
+                squad: &fighters,
+                towers: &ts,
+                foe_fire: 0,
+                foe_repair: 0,
+                objectives: &objectives,
+                ticks: intel_ticks(&p, 1),
+            };
+            let v = judge(&b, &cfg);
+            battles += 1;
+            let mut beaten = Beaten {
+                verdict: &v,
+                cfg,
+                found: Vec::new(),
+            };
+            for goal in 0..4u8 {
+                let c = contest(&b, &cfg, true, greedy(&ts, &cfg, goal));
+                beaten.note(&format!("greedy, goal {goal}"), c);
+            }
+            for _ in 0..2 {
+                let c = contest(&b, &cfg, false, random(&mut rng, ts.len()));
+                beaten.note("random", c);
+            }
+            let c = contest(&b, &cfg, false, |seen, acts| acts.fill(slowest(seen)));
+            beaten.note("every tower repairing, the slowest order", c);
+            let c = contest(&b, &cfg, false, |seen, acts| {
+                let living = seen.living();
+                for (t, act) in acts.iter_mut().enumerate() {
+                    *act = match living.get(t % living.len().max(1)) {
+                        Some(&i) if seen.tick < 20 => Act::Fire(i),
+                        _ => slowest(seen),
+                    };
+                }
+            });
+            beaten.note("fire for 20 ticks, then repair", c);
+            found.extend(beaten.found.into_iter().map(|f| {
+                format!(
+                    "RCL{level}, {towers} towers, breach {}: {f}",
+                    breach.is_some()
+                )
+            }));
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    assert!(battles >= 20, "{battles} battles");
+}
+
+/// Seeded random battles of strikers and healers on a 2×2 block (so each member's range to a
+/// tower is within one of the others'), with towers at their own ranges and structures at or
+/// below their maximum, judged go with their ticks cut to the worst defense's clear, meet the
+/// switching defenders of `a_switching_defender_never_beats_an_atlas_plan` and every split with
+/// its repairers in the slowest order and its firing towers on the member with the fewest hits.
+/// None loses more members than the verdict's heaviest play, or does worse for the squad by the
+/// verdict's own order.
+#[test]
+fn a_switching_defender_never_beats_a_judged_squad() {
+    let mut rng = Rng(0x5eed_d1cf);
+    let cfg = OFFENSE_MMO;
+    let striker = body(&[(Part::Tough, 4), (Part::Attack, 20), (Part::Move, 12)]);
+    let healer = body(&[(Part::Tough, 4), (Part::Heal, 10), (Part::Move, 7)]);
+    let mut go = 0;
+    let mut found = Vec::new();
+    for case in 0..60 {
+        let n = 1 + rng.below(MAX_MEMBERS as u64) as usize;
+        let squad: Vec<Fighter<'_>> = (0..n)
+            .map(|i| {
+                if i % 2 == 0 {
+                    fighter(&striker, true, i, 2_000)
+                } else {
+                    fighter(&healer, false, i, 1_000)
+                }
+            })
+            .collect();
+        let towers: Vec<SimTower> = (0..rng.below(5))
+            .map(|_| {
+                let r = rng.below(24) as u32;
+                SimTower {
+                    to_members: [
+                        r + rng.below(2) as u32,
+                        r + rng.below(2) as u32,
+                        r + rng.below(2) as u32,
+                        r + rng.below(2) as u32,
+                    ],
+                    to_target: (r + rng.below(3) as u32).saturating_sub(1),
+                }
+            })
+            .collect();
+        let objectives: Vec<Objective> = (0..1 + rng.below(4))
+            .map(|_| {
+                let hits_max = 1 + rng.below(30_000) as u32;
+                let hits = if rng.below(2) == 0 {
+                    hits_max
+                } else {
+                    1 + rng.below(u64::from(hits_max)) as u32
+                };
+                Objective {
+                    kind: StructureType::Spawn,
+                    hits,
+                    hits_max,
+                    count: 1 + rng.below(4) as u32,
+                    value: 1 + rng.below(10_000),
+                }
+            })
+            .collect();
+        let mut b = Battle {
+            squad: &squad,
+            towers: &towers,
+            foe_fire: 0,
+            foe_repair: 0,
+            objectives: &objectives,
+            ticks: 1 + rng.below(200) as u32,
+        };
+        let mut v = judge(&b, &cfg);
+        if let Some(t) = v.worst.cleared {
+            b.ticks = t;
+            v = judge(&b, &cfg);
+        }
+        if !v.go() {
+            continue;
+        }
+        go += 1;
+        let mut beaten = Beaten {
+            verdict: &v,
+            cfg,
+            found: Vec::new(),
+        };
+        for goal in 0..4u8 {
+            let c = contest(&b, &cfg, true, greedy(&towers, &cfg, goal));
+            beaten.note(&format!("greedy, goal {goal}"), c);
+        }
+        for _ in 0..3 {
+            let c = contest(&b, &cfg, false, random(&mut rng, towers.len()));
+            beaten.note("random", c);
+        }
+        for mask in 0..(1usize << towers.len()) {
+            let c = contest(&b, &cfg, false, |seen, acts| {
+                let low = seen.living().into_iter().min_by_key(|&i| seen.hits[i]);
+                for (k, act) in acts.iter_mut().enumerate() {
+                    *act = match (mask & (1 << k) != 0, low) {
+                        (true, Some(i)) => Act::Fire(i),
+                        _ => slowest(seen),
+                    };
+                }
+            });
+            beaten.note(&format!("split {mask:b}, the slowest repair"), c);
+        }
+        found.extend(
+            beaten
+                .found
+                .into_iter()
+                .map(|f| format!("case {case}: {f}")),
+        );
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    assert!(go >= 10, "{go} battles judged go");
+}
+
+/// Uses: ATTACK_POWER, the `BOOSTS` attack multiplier, TOWER_POWER_REPAIR with the margin,
+/// SPAWN_HITS. The one way a switching defender was found to beat the verdict before ADR-057
+/// amendment 1: the order of the repair. A repair before the strike is wasted on a structure at
+/// its maximum, so a defender whose repair lands after the strike while the strike alone leaves
+/// the spawn standing, and before it on the tick it would not, keeps it standing a tick longer
+/// than repairing first every tick would (the server runs one player's intents at a time, in an
+/// order the bot does not set, V179). A striker
+/// of `A` hits a tick against a spawn of `SPAWN_HITS` under `R` of repair: the repair always first
+/// has it fall on the first tick `t` with `SPAWN_HITS − t × (A − R) ≤ R`, the slower order on the
+/// first with `SPAWN_HITS − t × (A − R) ≤ 0`, a tick later. The simulation plays the slower one:
+/// with the battle's ticks at the first, the verdict aborts with nothing destroyed, as that
+/// defender's play does; at the second it goes, and that defender cannot stop it.
+#[test]
+fn a_full_structure_falls_on_the_slower_orders_tick() {
+    use rustedscreep_consts::SPAWN_HITS;
+    let cfg = OFFENSE_MMO;
+    // The MOVE parts in front take the tower's fire, so every ATTACK part strikes throughout.
+    let mut parts = body(&[(Part::Move, 30)]);
+    parts.extend((0..20).map(|_| boosted(Part::Attack, R::CatalyzedUtriumAcid)));
+    let Some(Boost::Attack(m)) = R::CatalyzedUtriumAcid.boost() else {
+        panic!("XUH2O boosts attack")
+    };
+    let attack = 20 * ATTACK_POWER * m;
+    let repair = with_margin(TOWER_POWER_REPAIR, &cfg);
+    let falls = |slack: u32| {
+        (1..)
+            .find(|&t| SPAWN_HITS <= t * (attack - repair) + slack)
+            .unwrap_or(0)
+    };
+    // With the maximum at least the strike plus the repair, the slower order's repair is never
+    // capped, so the spawn loses `A − R` a tick from its maximum.
+    assert!(SPAWN_HITS >= attack + repair);
+    let (repair_first, slower) = (falls(repair), falls(0));
+    assert_eq!(slower, repair_first + 1, "attack {attack}, repair {repair}");
+    let squad = [fighter(&parts, true, 0, 1)];
+    let objectives = [Objective {
+        kind: StructureType::Spawn,
+        hits: SPAWN_HITS,
+        hits_max: SPAWN_HITS,
+        count: 1,
+        value: 15_000,
+    }];
+    let towers = [AT_HAND];
+    let b = Battle {
+        squad: &squad,
+        towers: &towers,
+        foe_fire: 0,
+        foe_repair: 0,
+        objectives: &objectives,
+        ticks: slower,
+    };
+    let v = judge(&b, &cfg);
+    assert!(v.go(), "{v:?}");
+    assert_eq!(v.worst.cleared, Some(slower));
+    let c = contest(&b, &cfg, false, |seen, acts| acts.fill(slowest(seen)));
+    assert_eq!((c.destroyed, c.ticks), (1, slower), "{c:?}");
+    let shorter = Battle {
+        ticks: repair_first,
+        ..b
+    };
+    let v = judge(&shorter, &cfg);
+    assert_eq!(v.abort, Some(Why::Nothing), "{v:?}");
+    let c = contest(&shorter, &cfg, false, |seen, acts| acts.fill(slowest(seen)));
+    assert_eq!((c.destroyed, c.value), (0, 0), "{c:?}");
 }

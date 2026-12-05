@@ -58,9 +58,9 @@
 //!    ([`moves_for`], V54, V55), so the formation shares one pace (ADR-055's fatigue sync). On
 //!    swamp (`MOVE_COST_SWAMP`) a step then takes up to 5 ticks, the slowest member's.
 //! 5. When the target has a rampart to break ([`Breach`]), the attackers break it under the full
-//!    repair within the squad's ticks at its post ([`breach_ticks`], [`super::sim::intel_ticks`]):
-//!    the repair first, up to the rampart's maximum, then the strike, as the combat simulation
-//!    plays it (ADR-056 amendment 1, the user's "Size the plan's attack"). Without it a plan
+//!    repair within the squad's ticks at its post ([`breach_ticks`], [`super::sim::intel_ticks`]),
+//!    in the order the combat simulation plays the repair and the strike (ADR-056 amendment 1, the
+//!    user's "Size the plan's attack"; the order is ADR-057 amendment 1's). Without it a plan
 //!    could beat the repair by a few hits a tick and break nothing in its life, and the
 //!    simulation's verdict would abort every owned target with a rampart (ADR-057).
 //!
@@ -540,19 +540,39 @@ pub fn breach_for(kind: TargetKind, ramparts: u8, cfg: &OffenseConfig) -> Option
     (ramparts > 0 && hits > 0).then_some(Breach { hits, hits_max })
 }
 
-/// The tick (from 1) an `attack` a tick breaks `b` while towers restore `repair` a tick to it
-/// first, up to its maximum (module docs, condition 5; the combat simulation's order, ADR-057);
-/// `None` when it never falls. On the first tick it holds `min(max, hits + repair)`; if the strike
-/// leaves it standing, it is below `max − attack`, below `max − repair` while the attack beats the
-/// repair, so the cap never binds again and it loses `attack − repair` a tick: it falls on tick
-/// `1 + ceil((min(max, hits + repair) − attack) / (attack − repair))`. Unit: ticks.
+/// The tick (from 1) an `attack` a tick breaks `b` while towers restore `repair` a tick to it, up
+/// to its maximum, in the combat simulation's order (module docs, condition 5; ADR-057 amendment
+/// 1: each tick, the slower of the repair's two places around the strike); `None` when it never
+/// falls. [`breach_for`] gives `hits` at most `hits_max`; above it, `hits` is taken as the
+/// maximum, which can only make the fall later.
+///
+/// - A strike of at least `min(max, hits + repair)` breaks it on tick 1, in either order.
+///   Otherwise the attack is below `max`, and while it does not beat the repair it never breaks.
+/// - While it does, by `net = attack − repair`, and the strike alone leaves the rampart standing
+///   (its hits above `attack`), the strike first is the slower order: the repair after it is never
+///   capped, since `hits − net < max`, so it loses `net` a tick. That lasts
+///   `k = ceil((hits − attack) / net)` ticks and leaves `h = hits − k × net`, at most `attack`.
+/// - On tick `k + 1` the strike alone would break it and only the repair first saves it, leaving
+///   `min(h + repair, max) − attack` when that is positive. That is at most `h − net` and at most
+///   `max − attack`, so on every later tick the strike alone would break it too and the repair
+///   first is not capped: it loses `net` a tick and breaks on the first tick it starts with at
+///   most `net`.
+///
+/// So it breaks on tick `k + 1 + ceil(max(0, min(h + repair, max) − attack) / net)`. Unit: ticks.
 pub fn breach_ticks(attack: u32, repair: u32, b: &Breach) -> Option<u32> {
-    let restored = b.hits.saturating_add(repair).min(b.hits_max.max(b.hits));
-    if attack >= restored {
+    let max = b.hits_max.max(b.hits);
+    if attack >= b.hits.saturating_add(repair).min(max) {
         return Some(1);
     }
     let net = attack.checked_sub(repair).filter(|&n| n > 0)?;
-    (restored - attack).div_ceil(net).checked_add(1)
+    let k = b.hits.saturating_sub(attack).div_ceil(net);
+    let h = b.hits.saturating_sub(k.saturating_mul(net));
+    let rest = h
+        .saturating_add(repair)
+        .min(max)
+        .saturating_sub(attack)
+        .div_ceil(net);
+    k.checked_add(1)?.checked_add(rest)
 }
 
 /// Why no plan holds (in the order [`plan`] finds it).

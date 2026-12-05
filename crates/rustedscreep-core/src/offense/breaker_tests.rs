@@ -81,22 +81,30 @@ fn played_step(weight: u32, cost: u32, moves: u32, mult: u32) -> u32 {
 }
 
 /// The tick a structure list falls to `dismantle` a tick under `repair` a tick, played in the
-/// combat simulation's order (ADR-057): the repair first, up to the structure's maximum, then the
-/// strike of `min(dismantle, hits)` (V537); `None` past `limit` ticks.
+/// combat simulation's order (ADR-057 amendment 1): a structure falls when the strike of
+/// `min(dismantle, hits)` (V537) takes all the repair first leaves it, up to its maximum;
+/// otherwise it keeps what the strike first leaves it while the strike alone leaves it standing,
+/// and what the repair first leaves it when the strike alone would not; `None` past `limit`
+/// ticks.
 fn played_kill(dismantle: u32, repair: u32, objective: &[Breach], limit: u32) -> Option<u32> {
     let mut tick = 0;
     for b in objective {
+        let cap = b.hits_max.max(b.hits);
         let mut hits = b.hits;
         loop {
             tick += 1;
             if tick > limit {
                 return None;
             }
-            hits = (hits + repair).min(b.hits_max.max(b.hits));
-            hits -= dismantle.min(hits);
-            if hits == 0 {
+            let restored = (hits + repair).min(cap);
+            if dismantle.min(restored) >= restored {
                 break;
             }
+            hits = if dismantle < hits {
+                (hits - dismantle + repair).min(cap)
+            } else {
+                restored - dismantle
+            };
         }
     }
     Some(tick)
