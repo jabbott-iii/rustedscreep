@@ -256,8 +256,9 @@ Modules:
 - [ ] A native siege scenario against simulated towers reports predicted ETK and survival, and the survival rules retreat when they should.
 - [ ] Telemetry records are present.
 - [ ] Live evidence: one breaker sortie on the MMO against a target the user approves, with predicted ETK and survival logged next to what
-  happened. If the user decides not to run it, that decision is recorded in STATUS instead. A dummy base with towers is a private-track
-  scenario (PS3).
+  happened, and the event-log check of V179 (one player's intents at a time on the MMO, which the breaker's latest fall relies on;
+  TEST_PLAN §8, ADR-061 amendment 1). If the user decides not to run it, that decision is recorded in STATUS instead. A dummy base with
+  towers is a private-track scenario (PS3).
 - [ ] P10's carried sortie (ADR-060): a live sortie that fights is logged with every phase (TEST_PLAN §8, "Sorties"), or `rustedscreep.targets()` and
   `rustedscreep.sorties()` during P11's live run show that no sortie could reach a fight (every ranked target refused, or the sorties aborted on safe mode).
 
