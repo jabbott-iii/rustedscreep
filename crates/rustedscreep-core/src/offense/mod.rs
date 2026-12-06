@@ -122,12 +122,21 @@
 //! ("Route mix with slack"), or more where a slow step under fire costs too much. It reports the
 //! expected time to kill (ETK) and the ticks the TOUGH parts last ("Kill, then the rules").
 //! `rustedscreep.breaker()` shows the plan for the best target.
+//!
+//! [`breaker_target`] (P11.2, ADR-062) picks its target: the nearest economy structure by the cost
+//! of the way from the breaker in the room grid's step costs (the user's "PathFinder cost model"),
+//! each rampart or wall on the way costing its ticks to dismantle as plain steps and the target's
+//! own hits left out ("The way only"); it keeps the target it has unless another's way costs
+//! `breaker.retarget_pct` less ("Switch when much cheaper"), and lists what must fall on the way.
 
 pub mod allies;
 pub mod boosts;
 #[cfg(test)]
 mod boosts_tests;
 pub mod breaker;
+pub mod breaker_target;
+#[cfg(test)]
+mod breaker_target_tests;
 #[cfg(test)]
 mod breaker_tests;
 mod budget;

@@ -766,6 +766,16 @@ offense item spends only through them. Off by default (`offense.enabled`).
   the least energy. `breaker::Intel` builds the input from the atlas's counts, the towers at their worst;
   `rustedscreep.breaker()` shows the plan for the best target (0.05 to 1.0 ms natively a plan). P11.5's launch controller
   will call it.
+- Siege breaker targeting (P11.2, ADR-062, `offense::breaker_target`): the nearest economy structure (spawn, extension,
+  link, storage, terminal, container, lab, factory, power spawn, with hits) by the cost of the way from the breaker, the
+  user's "The way only" and "PathFinder cost model": the room grid's step costs, plus each rampart or wall the way breaks
+  (each structure's hits over the breaker's `dismantle` a tick, rounded up on its own, each tick a plain step, then a
+  step onto the tile) and the ramparts on the
+  target's own tile; the target's own hits do not count. One Dijkstra search outward from the breaker over `u64` costs
+  with a binary heap gives every structure's cost (a post within range 1, off the edge), about 111 µs natively over a
+  walled base, into reused scratch arrays. It keeps the current target unless another's way costs at least
+  `breaker.retarget_pct` less ("Switch when much cheaper"), and lists what must fall on the way, ramparts first. Nothing
+  calls it on a tick before P11.5 launches a breaker.
 - Sorties (P10.6, ADR-058, `offense::sortie` and `offense::sorties`): the state machine stage → boost → approach → breach →
   clear → leave (`sortie::next`, pure, each phase with its exit and explicit aborts; every abort and the clear leave). One
   sortie at a time (`offense.max_sorties`). The Optional `launch` job (every `offense.launch_ticks`, in the offense CPU share)

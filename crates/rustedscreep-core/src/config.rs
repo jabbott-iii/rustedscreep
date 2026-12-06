@@ -1719,12 +1719,20 @@ pub struct BreakerConfig {
     /// breaker walks under every tower's full fire before it reaches its post. Default 10. Unit:
     /// steps. Safe range 0 to 50 (`ROOM_SIZE`).
     pub intel_approach_steps: u32,
+    /// How much cheaper another economy structure's way must be before the breaker leaves the
+    /// target it has for it (P11.2, ADR-062, the user's "Switch when much cheaper"): it switches
+    /// only to one whose way costs at most (100 - this) percent of the current one's, and less. At
+    /// its post the current one's way costs only the rampart on it, so an unshielded target is
+    /// never left there. Default 25. Unit: percent. Safe range 0 to 100 (0: any cheaper way; 100: only a structure
+    /// it can strike from where it stands).
+    pub retarget_pct: u32,
 }
 
 /// Breaker values for the official MMO.
 pub const BREAKER_MMO: BreakerConfig = BreakerConfig {
     route_slack_pct: 25,
     intel_approach_steps: 10,
+    retarget_pct: 25,
 };
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
@@ -1984,7 +1992,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 268;
+pub const FIELD_COUNT: usize = 269;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2800,6 +2808,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         ROOM_SIZE as u32,
         true
     ),
+    number!(breaker, "BreakerConfig", retarget_pct, 0, 100, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3392,6 +3401,7 @@ mod tests {
         let BreakerConfig {
             route_slack_pct: _,
             intel_approach_steps: _,
+            retarget_pct: _,
         } = BREAKER_MMO;
         let expected: [(&str, &[&str]); 32] = [
             (
@@ -3775,7 +3785,10 @@ mod tests {
                     "lead_ticks",
                 ],
             ),
-            ("breaker", &["route_slack_pct", "intel_approach_steps"]),
+            (
+                "breaker",
+                &["route_slack_pct", "intel_approach_steps", "retarget_pct"],
+            ),
         ];
         let mut total = 0;
         for (group, names) in expected {

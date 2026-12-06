@@ -2,8 +2,10 @@
 //! six towers (`kill_ticks`, with and without a boosted TOUGH front), its effective hit points
 //! (`effective_hits`), and a whole room's plan with six towers and ten hostiles (assessment and
 //! tower choice); and the offense combat simulation's verdict (P10.5, `offense::judge`) on the
-//! boost plan of a home against a target the atlas counts, every defense played. Run with
-//! `cargo bench -p rustedscreep-core --bench combat`.
+//! boost plan of a home against a target the atlas counts, every defense played; and the siege
+//! breaker's targeting (P11.2, `offense::breaker_target`): one search over a walled base and the
+//! choice of its nearest economy structure. Run with `cargo bench -p rustedscreep-core --bench
+//! combat`.
 
 use std::hint::black_box;
 
@@ -178,5 +180,127 @@ fn combat(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, combat);
+/// An RCL8-like base around (25, 25): economy structures and towers inside a ring of ramparts at
+/// range 7 (1 000 000 hits), a ring of walls at range 9 (3 000 000 hits, every eighth one 300 000),
+/// swamp bands, two source containers outside, and the breaker on the north edge.
+fn breaker_target(c: &mut Criterion) {
+    use rustedscreep_consts::{DISMANTLE_POWER, MOVE_COST_PLAIN, MOVE_COST_ROAD, MOVE_COST_SWAMP};
+    use rustedscreep_core::movement::{
+        CostGrid, CostProfile, TerrainGrid, Tile, structure_footprint,
+    };
+    use rustedscreep_core::offense::breaker_target::{TargetScratch, choose, search};
+    use rustedscreep_core::offense::sortie::Building;
+    use rustedscreep_core::snapshot::{ObjectKind, ObjectRow, ObjectStatic};
+
+    let mut snap = Snapshot::default();
+    snap.begin(TickContext::from_raw(1000, 20, 500.0, 10_000));
+    let mut key = 5000u128;
+    let mut buildings = Vec::new();
+    let mut add = |kind: StructureType, x: u8, y: u8, hits: u32| {
+        key += 1;
+        let handle = snap
+            .objects
+            .push(
+                ObjectKey(key),
+                || {
+                    Ok(ObjectStatic {
+                        kind: ObjectKind::Hostile(kind),
+                        pos: at(x, y),
+                    })
+                },
+                ObjectRow::default(),
+            )
+            .expect("object");
+        buildings.push(Building {
+            handle,
+            kind,
+            tile: Tile::new(x, y).expect("tile"),
+            hits,
+            hits_max: hits,
+            energy: 0,
+        });
+    };
+    let core = |x: u8, y: u8| -> u8 { x.abs_diff(25).max(y.abs_diff(25)) };
+    let mut n = 0u32;
+    for x in 19..=31u8 {
+        for y in 19..=31u8 {
+            let r = core(x, y);
+            if r == 0 || r > 5 || (x + y) % 2 == 1 {
+                continue; // roads between them
+            }
+            n += 1;
+            let kind = match n {
+                1..=3 => StructureType::Spawn,
+                4..=9 => StructureType::Tower,
+                10 => StructureType::Storage,
+                11 => StructureType::Terminal,
+                12 => StructureType::Factory,
+                13 => StructureType::PowerSpawn,
+                14..=23 => StructureType::Lab,
+                24..=27 => StructureType::Link,
+                _ => StructureType::Extension,
+            };
+            add(kind, x, y, 5_000);
+        }
+    }
+    for x in 16..=34u8 {
+        for y in 16..=34u8 {
+            match core(x, y) {
+                7 => add(StructureType::Rampart, x, y, 1_000_000),
+                9 => {
+                    let hits = if (x + y) % 8 == 0 { 300_000 } else { 3_000_000 };
+                    add(StructureType::Wall, x, y, hits);
+                }
+                _ => {}
+            }
+        }
+    }
+    add(StructureType::Container, 6, 8, 250_000);
+    add(StructureType::Container, 44, 40, 250_000);
+    let mut raw = vec![0u8; rustedscreep_consts::ROOM_AREA];
+    for (i, cell) in raw.iter_mut().enumerate() {
+        let (x, y) = (i % 50, i / 50);
+        if (x / 5 + y / 7) % 4 == 0 {
+            *cell = 2; // swamp
+        }
+    }
+    let terrain = TerrainGrid::from_row_major(&raw).expect("terrain");
+    let objects: Vec<_> = buildings
+        .iter()
+        .filter_map(|b| structure_footprint(b.kind, false, false).map(|f| (b.tile, f)))
+        .collect();
+    let c8 = |v: u32| u8::try_from(v).expect("small");
+    let mut room = CostGrid::default();
+    room.build(
+        &terrain,
+        objects.iter().copied(),
+        CostProfile {
+            road: c8(MOVE_COST_ROAD),
+            plain: c8(MOVE_COST_PLAIN),
+            swamp: c8(MOVE_COST_SWAMP),
+        },
+    );
+    let plain = c8(MOVE_COST_PLAIN);
+    // 20 WORK parts boosted with XZH2O (dismantle ×4).
+    let dismantle = 20 * DISMANTLE_POWER * 4;
+    let from = Tile::new(25, 0).expect("tile");
+    let mut scratch = TargetScratch::default();
+    let mut g = c.benchmark_group("breaker-target");
+    g.bench_function("search-and-choose-walled-base", |b| {
+        b.iter(|| {
+            search(
+                black_box(&buildings),
+                &room,
+                from,
+                dismantle,
+                plain,
+                &mut scratch,
+            );
+            black_box(choose(&buildings, None, &room, 25, &scratch))
+        })
+    });
+    g.finish();
+}
+
+criterion_group!(benches, combat, breaker_target);
 criterion_main!(benches);
