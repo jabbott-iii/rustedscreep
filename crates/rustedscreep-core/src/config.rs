@@ -1705,8 +1705,9 @@ pub const NUKES_MMO: NukesConfig = NukesConfig {
 
 /// The siege breaker (ROADMAP P11, SPEC §4b, ADR-061, `offense::breaker`): one creep of TOUGH, WORK
 /// and MOVE parts that dismantles the nearest enemy economy structure. P11.1 to P11.4 add the body
-/// solver's, the targeting's, the breach's and the survival rules' values; the launch's cooldown,
-/// caps and gates come with P11.5. `docs/TUNING.md` gives each one's rationale and safe range.
+/// solver's, the targeting's, the breach's and the survival rules' values, and P11.5 (ADR-065) the
+/// launch's cap and cooldown; its energy and bucket gates are the offense budget's (ADR-053,
+/// `offense.bucket_min`). `docs/TUNING.md` gives each one's rationale and safe range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BreakerConfig {
     /// The most the breaker's walk of its route may take beyond one step a tick, in percent of its
@@ -1768,6 +1769,18 @@ pub struct BreakerConfig {
     /// Unit: ticks of strikes. Safe range 1 to 1500 (`CREEP_LIFE_TIME`; 1: the first strike with
     /// no new low).
     pub payoff_ticks: u32,
+    /// The most breakers out at once, the bot over (P11.5, ADR-065, SPEC §4b's "global cap"). It
+    /// is counted apart from `offense.max_sorties`, which caps the squads. Breakers launch whenever
+    /// `offense.enabled` is on (the user's "On with offense"); 0 launches none, the breakers' own
+    /// off switch. Default 1 (SPEC §4b: "one creep at a time"). Unit: breakers. Safe range 0 to 4.
+    pub max_active: u32,
+    /// The ticks from one breaker's launch to the next one's (P11.5, ADR-065, SPEC §4b's
+    /// "configurable cooldown"). The cooldown is heap state: after a global reset it counts from
+    /// the reset, as the offense budget treats a reset as its whole share spent (ADR-053). Default
+    /// 5000, about three creep lives (`CREEP_LIFE_TIME` 1500), the user's choice; P11.6's
+    /// telemetry tunes it. Unit: ticks. Safe range 0 to 100000 (0: a launch whenever the cap and
+    /// the gates allow).
+    pub cooldown_ticks: u32,
 }
 
 /// Breaker values for the official MMO.
@@ -1779,6 +1792,8 @@ pub const BREAKER_MMO: BreakerConfig = BreakerConfig {
     detour_steps: 20,
     no_regrets_pct: 25,
     payoff_ticks: 10,
+    max_active: 1,
+    cooldown_ticks: 5_000,
 };
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
@@ -2038,7 +2053,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 273;
+pub const FIELD_COUNT: usize = 275;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2866,6 +2881,8 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         CREEP_LIFE_TIME,
         true
     ),
+    number!(breaker, "BreakerConfig", max_active, 0, 4, true),
+    number!(breaker, "BreakerConfig", cooldown_ticks, 0, 100_000, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3463,6 +3480,8 @@ mod tests {
             detour_steps: _,
             no_regrets_pct: _,
             payoff_ticks: _,
+            max_active: _,
+            cooldown_ticks: _,
         } = BREAKER_MMO;
         let expected: [(&str, &[&str]); 32] = [
             (
@@ -3856,6 +3875,8 @@ mod tests {
                     "detour_steps",
                     "no_regrets_pct",
                     "payoff_ticks",
+                    "max_active",
+                    "cooldown_ticks",
                 ],
             ),
         ];

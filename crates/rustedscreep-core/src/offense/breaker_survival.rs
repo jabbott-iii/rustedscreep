@@ -2,8 +2,8 @@
 //! room, whether the breaker stays on its plan or leaves, and why. SPEC §4b: "continuously evaluate
 //! incoming tower damage against remaining TOUGH hits. Retreat when survival time drops below
 //! time-to-objective, and when boosts are gone or the creep is not paying off. Add a 'no regrets'
-//! retreat threshold to configuration." Pure Rust: nothing calls it on a tick until P11.5's launch
-//! controller spawns a breaker.
+//! retreat threshold to configuration." Pure Rust: the sorties call it each tick a breaker spends in
+//! its target room (P11.5, ADR-065, [`super::sorties`]).
 //!
 //! # One tick
 //!
@@ -140,12 +140,15 @@
 //! the reserve is weighed.
 
 use rustedscreep_consts::extra::BODYPART_HITS;
-use rustedscreep_consts::{MOVE_POWER, StructureType, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR};
+use rustedscreep_consts::{
+    DISMANTLE_POWER, MOVE_POWER, Part, StructureType, TOWER_POWER_ATTACK, TOWER_POWER_REPAIR,
+};
 
 use super::boosts::Breach as Hits;
+use super::boosts::{multiplier, tough_ratio};
 use super::breaker::{
-    Exposed, Fighter, Fought, Ground, TowerFire, Towers, Unheld, fight, scaled, step_ticks,
-    survival_ticks, tough_loss,
+    Exposed, Fighter, Fought, Ground, TowerFire, Towers, Unheld, dismantle_multiplier, fight,
+    scaled, step_ticks, survival_ticks, tough_loss,
 };
 use super::breaker_breach::{Breach, Known, Orders, View};
 use super::sim::MAX_TOWERS;
@@ -153,6 +156,10 @@ use super::sortie::Building;
 use crate::config::Config;
 use crate::defense::tower_amount;
 use crate::movement::{BLOCKED, TerrainKind, Tile};
+use crate::snapshot::BodyPartRead;
+
+/// An unboosted TOUGH part's damage ratio, in hundredths.
+const UNBOOSTED: u32 = 100;
 
 /// The breaker as this tick's read gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +184,66 @@ pub struct Breaker {
 }
 
 impl Breaker {
+    /// The breaker as the snapshot reads it (P11.5, ADR-065), and its dismantle a tick: `parts` in
+    /// body order, with its `hits` and `ticks_to_live`. Damage takes the front parts first (V283),
+    /// so the parts with hits are the last `ceil(hits / BODYPART_HITS)`. A part acts only with hits
+    /// (V286), and every part but MOVE weighs, dead ones too (V284; a breaker carries no CARRY
+    /// part). A partly boosted body (a lab ran short) counts at its worst, as ADR-064's contract
+    /// asks: the damage ratio of its least boosted TOUGH part with hits, and the `fatigue`
+    /// multiplier of its least boosted MOVE part with hits. The dismantle is each WORK part with
+    /// hits at its own boost: `DISMANTLE_POWER` times the boost's multiplier (V316, V537).
+    ///
+    /// Uses: rustedscreep_consts::{DISMANTLE_POWER, extra::BODYPART_HITS};
+    /// [`super::boosts::tough_ratio`], [`super::boosts::multiplier`],
+    /// [`super::breaker::dismantle_multiplier`].
+    pub fn of_body(parts: &[BodyPartRead], hits: u32, ticks_to_live: u32) -> (Self, u32) {
+        let count = u32::try_from(parts.len()).unwrap_or(u32::MAX);
+        let live = hits.div_ceil(BODYPART_HITS).min(count);
+        let dead = usize::try_from(count.saturating_sub(live)).unwrap_or(usize::MAX);
+        let mut b = Self {
+            hits,
+            parts: count,
+            tough: 0,
+            ratio: UNBOOSTED,
+            weight: 0,
+            moves: 0,
+            fatigue_mult: 1,
+            ticks_to_live,
+        };
+        let mut worst_ratio: Option<u32> = None;
+        let mut worst_mult: Option<u32> = None;
+        let mut dismantle = 0u32;
+        for (i, p) in parts.iter().enumerate() {
+            let alive = i >= dead;
+            match p.part {
+                Part::Move => {
+                    if alive {
+                        b.moves = b.moves.saturating_add(1);
+                        let m = p.boost.and_then(|c| multiplier(Part::Move, c)).unwrap_or(1);
+                        worst_mult = Some(worst_mult.map_or(m, |w| w.min(m)));
+                    }
+                }
+                Part::Carry => {}
+                part => {
+                    b.weight = b.weight.saturating_add(1);
+                    if part == Part::Tough {
+                        b.tough = b.tough.saturating_add(1);
+                        if alive {
+                            let r = p.boost.and_then(tough_ratio).unwrap_or(UNBOOSTED);
+                            worst_ratio = Some(worst_ratio.map_or(r, |w| w.max(r)));
+                        }
+                    } else if part == Part::Work && alive {
+                        let m = p.boost.and_then(dismantle_multiplier).unwrap_or(1);
+                        dismantle = dismantle.saturating_add(DISMANTLE_POWER.saturating_mul(m));
+                    }
+                }
+            }
+        }
+        b.ratio = worst_ratio.unwrap_or(UNBOOSTED);
+        b.fatigue_mult = worst_mult.unwrap_or(1);
+        (b, dismantle)
+    }
+
     /// Its TOUGH parts' hits left (module docs, rule 2): its hits less what its other parts hold
     /// whole, at most the TOUGH parts' full hits. Damage takes the front parts first (V283) and
     /// nothing heals it. Unit: hit points.

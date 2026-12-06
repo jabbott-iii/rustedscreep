@@ -1,8 +1,9 @@
 //! The siege breaker's body solver (ROADMAP P11.1, SPEC §4b, ADR-061): the body and boosts of one
 //! heavily armored creep that dismantles an enemy economy structure, sized from the towers it meets
 //! and the route it walks, with its expected time to kill (ETK) the objective and its expected
-//! survival. Pure Rust: `rustedscreep.breaker()` shows the plan for the best target, and P11.5's
-//! launch controller will call it before a launch.
+//! survival. Pure Rust: `rustedscreep.breaker()` shows the plan for the best target, P11.5's
+//! launch controller plans each breaker with it, and [`holds_now`] checks a breaker's body as it is
+//! before it goes in (ADR-065, [`super::sorties`]).
 //!
 //! # What a breaker is
 //!
@@ -165,6 +166,7 @@ use super::boosts::{
     Breach, Limits, Load, NoPlan, Stock, base_minerals, breach_for, breach_ticks, build,
     compounds_for, multiplier, tough_ratio,
 };
+use super::breaker_survival::{Breaker, Why};
 use super::sim::MAX_TOWERS;
 use super::targets::TargetKind;
 use crate::config::{BreakerConfig, OffenseConfig};
@@ -846,6 +848,62 @@ pub(crate) fn fight(
         },
         survival: survival_ticks(left, tough_loss(towers.all_fire, f.ratio)),
     })
+}
+
+/// Whether a breaker as it is now holds against `input` (P11.5, ADR-065): the solver's check
+/// (`fight`, as `holds` runs it on a planned body) on the body as read, its TOUGH hits left,
+/// and its life left, from where it stands (`input`'s route). It judges a breaker before it goes
+/// in: after its boosts, whose ticks come off its life (ADR-064's contract), and after a global
+/// reset, from its body as it is (the user's "Rebuild, finish, leave"). Why not, as the survival
+/// rules name it: no WORK part with hits, its TOUGH hits spent, a walk and a fall past its life,
+/// the towers' repair matching its dismantle, or the worst fire past its TOUGH hits.
+///
+/// Uses: [`Route::ticks`], `fight`; [`Breaker::tough_left`].
+pub fn holds_now(
+    input: &BreakerInput<'_>,
+    me: &Breaker,
+    dismantle: u32,
+    offense: &OffenseConfig,
+) -> Result<(), Why> {
+    if dismantle == 0 {
+        return Err(Why::NoWork);
+    }
+    let tough_hits = me.tough_left();
+    if me.tough > 0 && tough_hits == 0 {
+        return Err(Why::ToughGone);
+    }
+    let walk = input.route.ticks(me.weight, me.moves, me.fatigue_mult);
+    let ticks = me
+        .ticks_to_live
+        .checked_sub(walk)
+        .filter(|&t| t > 0)
+        .ok_or(Why::Life)?;
+    let margin = offense.fire_margin_pct;
+    let towers = Towers::new(input.towers, margin);
+    let f = Fighter {
+        tough_hits,
+        ratio: me.ratio,
+        dismantle,
+        weight: me.weight,
+        moves: me.moves,
+        fatigue: me.fatigue_mult,
+        lead: 0,
+        lead_fire: 0,
+    };
+    let out =
+        fight(&f, &towers, input.approach, input.objective, margin, ticks).map_err(
+            |e| match e {
+                Unheld::Approach => Why::Survival,
+                Unheld::Never => Why::Outrepaired,
+            },
+        )?;
+    if out.etk_latest > ticks {
+        Err(Why::Life)
+    } else if out.worst > u64::from(out.left) {
+        Err(Why::Survival)
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether `s` holds against `towers` on `input`'s approach and objective (module docs), and its

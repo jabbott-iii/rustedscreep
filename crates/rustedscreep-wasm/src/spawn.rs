@@ -120,7 +120,8 @@ fn console_role(role: Role) -> bool {
         | Role::PowerHauler
         | Role::NukeHauler
         | Role::Attacker
-        | Role::Healer => false,
+        | Role::Healer
+        | Role::Breaker => false,
     }
 }
 
@@ -198,7 +199,8 @@ impl SpawnGlue {
                 | Role::PowerHauler
                 | Role::NukeHauler
                 | Role::Attacker
-                | Role::Healer => return None,
+                | Role::Healer
+                | Role::Breaker => return None,
             };
             self.spawner.request(SpawnRequest {
                 home: c.home,

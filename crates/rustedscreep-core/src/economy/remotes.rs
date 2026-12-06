@@ -871,13 +871,18 @@ impl Remotes {
         self.members.clear();
         let creeps = &snap.creeps;
         for (row, identity) in creeps.identities().iter().enumerate() {
-            // The remote defenders (P7.6), the claimer (P8.3) and a sortie's members (P10.6) carry
-            // their remote room too, but defense, expansion and offense drive them.
+            // The remote defenders (P7.6), the claimer (P8.3), a sortie's members (P10.6) and the
+            // siege breaker (P11.5) carry their remote room too, but defense, expansion and offense
+            // drive them.
             let Some(id) = identity.filter(|id| {
                 id.role.is_remote()
                     && !matches!(
                         id.role,
-                        Role::RemoteDefender | Role::Claimer | Role::Attacker | Role::Healer
+                        Role::RemoteDefender
+                            | Role::Claimer
+                            | Role::Attacker
+                            | Role::Healer
+                            | Role::Breaker
                     )
             }) else {
                 continue;
@@ -2083,7 +2088,8 @@ impl Remotes {
             | Role::PowerHauler
             | Role::NukeHauler
             | Role::Attacker
-            | Role::Healer => {}
+            | Role::Healer
+            | Role::Breaker => {}
         }
         Ok(())
     }

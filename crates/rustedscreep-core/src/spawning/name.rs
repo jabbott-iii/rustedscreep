@@ -7,8 +7,8 @@
 //! with lowercase digits and no leading zeros. For example `wW1N1-5vosf7k` for a worker of W1N1 ordered first on tick 50000000.
 //! A remote role ([`Role::is_remote`]: the scout, the reserver, the remote miner and the remote
 //! hauler, P6.2, ADR-029, the remote defender, P7.6, ADR-037, the claimer, P8.3, ADR-042, whose
-//! remote room is the room it claims, and a sortie's attacker and healer, P10.6, ADR-058, whose
-//! remote room is the sortie's target) puts the remote room it works, in
+//! remote room is the room it claims, a sortie's attacker and healer, P10.6, ADR-058, and the siege
+//! breaker, P11.5, ADR-065, whose remote room is the sortie's target) puts the remote room it works, in
 //! the same canonical form, right after the home: `rE7N57E8N57-9wv2p6o` for a reserver of E7N57 that holds E8N57. Each room name starts with
 //! `W` or `E`, so the two never run together; every other role has no remote room, so the names
 //! creeps alive before P6.2 carry parse as they did (an additive change).
@@ -98,11 +98,15 @@ pub enum Role {
     /// A healer (P10.6, ADR-058): TOUGH, HEAL and MOVE parts of a sortie's boost plan; it heals the
     /// squad's members. A remote role: its name carries the target room.
     Healer,
+    /// A siege breaker (P11.5, ADR-065): TOUGH, WORK and MOVE parts of the body solver's plan
+    /// (`offense::breaker`, ADR-061); it dismantles the target room's economy structures. A remote
+    /// role: its name carries the target room.
+    Breaker,
 }
 
 impl Role {
     /// Every role, in a fixed order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Worker,
         Self::Miner,
         Self::Hauler,
@@ -124,6 +128,7 @@ impl Role {
         Self::Attacker,
         Self::Healer,
         Self::NukeHauler,
+        Self::Breaker,
     ];
 
     /// The first byte of the role's creep names. Never change or reuse one (see the module docs).
@@ -150,6 +155,7 @@ impl Role {
             Self::NukeHauler => b'q',
             Self::Attacker => b'a',
             Self::Healer => b'b',
+            Self::Breaker => b'z',
         }
     }
 
@@ -165,6 +171,7 @@ impl Role {
                 | Self::Claimer
                 | Self::Attacker
                 | Self::Healer
+                | Self::Breaker
         )
     }
 
@@ -195,6 +202,7 @@ impl Role {
             Self::NukeHauler => "nuke hauler",
             Self::Attacker => "attacker",
             Self::Healer => "healer",
+            Self::Breaker => "breaker",
         }
     }
 
@@ -538,11 +546,17 @@ mod tests {
                         | Role::Claimer
                         | Role::Attacker
                         | Role::Healer
+                        | Role::Breaker
                 )
             );
         }
-        // A sortie's members carry their target (P10.6, ADR-058) and round-trip.
-        for (role, code) in [(Role::Attacker, 'a'), (Role::Healer, 'b')] {
+        // A sortie's members carry their target (P10.6, ADR-058; the breaker, P11.5, ADR-065) and
+        // round-trip.
+        for (role, code) in [
+            (Role::Attacker, 'a'),
+            (Role::Healer, 'b'),
+            (Role::Breaker, 'z'),
+        ] {
             let id = Identity {
                 role,
                 home: room("E7N57"),
@@ -601,7 +615,7 @@ mod tests {
             Role::ALL.map(Role::code),
             [
                 b'w', b'm', b'h', b'u', b's', b'r', b'n', b'c', b'g', b'd', b'p', b'x', b'k', b'e',
-                b't', b'l', b'f', b'o', b'a', b'b', b'q'
+                b't', b'l', b'f', b'o', b'a', b'b', b'q', b'z'
             ],
             "never change or reuse a code"
         );

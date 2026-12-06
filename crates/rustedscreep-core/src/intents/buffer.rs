@@ -166,6 +166,13 @@ pub enum CreepIntent {
     Attack {
         target: ObjectHandle,
     },
+    /// `dismantle(structure)` by a siege breaker (P11.5, ADR-065) on a structure of its target
+    /// room: another player's structure whose type has a `CONSTRUCTION_COST` entry, a wall or a
+    /// container (V593, V594). A rampart on the target's tile takes the hit (V520). Range 1 (V593,
+    /// V595).
+    Dismantle {
+        target: ObjectHandle,
+    },
     /// `rangedAttack(creep)` on another player's creep (P7.5, ADR-036). The game accepts an own
     /// creep as its target and the processor damages it (V339, V340), so [`IntentBuffer::push`]
     /// refuses one ([`Rejected::WrongTarget`]).
@@ -265,6 +272,7 @@ impl CreepIntent {
             Self::RangedHeal { .. } => CreepAction::RangedHeal,
             Self::RangedAttack { .. } => CreepAction::RangedAttack,
             Self::Attack { .. } => CreepAction::Attack,
+            Self::Dismantle { .. } => CreepAction::Dismantle,
             Self::Move { .. } | Self::MoveToward { .. } => CreepAction::Move,
             Self::Repair { .. } | Self::RepairObject { .. } => CreepAction::Repair,
             Self::Say { .. } => CreepAction::Say,
@@ -307,6 +315,7 @@ impl CreepIntent {
             | Self::MoveToward { target } => Some(Target::Creep(target)),
             Self::WithdrawObject { target, .. }
             | Self::Attack { target }
+            | Self::Dismantle { target }
             | Self::Harvest { target }
             | Self::Build { target }
             | Self::Pickup { target }
@@ -329,6 +338,7 @@ impl CreepIntent {
             | Self::Pickup { .. }
             | Self::Heal { .. }
             | Self::Attack { .. }
+            | Self::Dismantle { .. }
             | Self::Pull { .. }
             | Self::MoveToward { .. }
             | Self::ReserveController { .. }
@@ -839,6 +849,13 @@ const fn accepts_object(intent: &CreepIntent, kind: ObjectKind) -> bool {
             kind,
             ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
         ),
+        // A type with no `CONSTRUCTION_COST` entry (a power bank, an invader core, a keeper lair,
+        // a portal) is ERR_INVALID_TARGET (V593, V594).
+        CreepIntent::Dismantle { .. } => match kind {
+            ObjectKind::Hostile(k) => k.construction_cost().is_some(),
+            ObjectKind::Wall | ObjectKind::Container => true,
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -1155,6 +1172,61 @@ mod tests {
                 (1, CreepIntent::MoveToward { target: w.a })
             ],
             "a move by direction and a move toward a creep share the move slot"
+        );
+    }
+
+    /// P11.5 (ADR-065): `dismantle` takes another player's structure whose type has a
+    /// `CONSTRUCTION_COST` entry, a wall or a container, within range 1 (V593 to V595), and refuses
+    /// a power bank (no `CONSTRUCTION_COST`) and a source; it shares no slot with `attack`.
+    #[test]
+    fn a_dismantle_takes_what_the_game_takes() {
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::from_raw(100, 20, 500.0, 10_000));
+        let a = snap
+            .creeps
+            .push(ObjectKey(1), creep(pos(10, 10), true, false))
+            .expect("a");
+        let mut put = |key, kind, at| {
+            snap.objects
+                .push(
+                    ObjectKey(key),
+                    move || Ok(ObjectStatic { kind, pos: at }),
+                    ObjectRow {
+                        amount: 0,
+                        total: 1_000,
+                        hits: 1_000,
+                    },
+                )
+                .expect("object")
+        };
+        let spawn = put(10, ObjectKind::Hostile(StructureType::Spawn), pos(11, 11));
+        let bank = put(11, ObjectKind::Hostile(StructureType::PowerBank), pos(9, 9));
+        let wall = put(12, ObjectKind::Wall, pos(10, 11));
+        let container = put(13, ObjectKind::Container, pos(9, 10));
+        let far = put(
+            14,
+            ObjectKind::Hostile(StructureType::Extension),
+            pos(12, 10),
+        );
+        let source = put(15, ObjectKind::Source, pos(11, 10));
+        snap.finish();
+        assert!(StructureType::PowerBank.construction_cost().is_none());
+        let mut buf = IntentBuffer::default();
+        let mut commit = Commit::default();
+        buf.begin(&snap);
+        let dismantle = |target| CreepIntent::Dismantle { target };
+        let mut push = |intent| buf.push(&snap, a, intent, &mut commit);
+        assert_eq!(push(dismantle(bank)), Err(Rejected::WrongTarget));
+        assert_eq!(push(dismantle(source)), Err(Rejected::WrongTarget));
+        assert_eq!(push(dismantle(far)), Err(Rejected::NotInRange));
+        assert_eq!(push(dismantle(wall)), Ok(Queued::New));
+        assert_eq!(push(dismantle(container)), Ok(Queued::Replaced));
+        assert_eq!(push(dismantle(spawn)), Ok(Queued::Replaced));
+        assert_eq!(push(CreepIntent::Attack { target: wall }), Ok(Queued::New));
+        let calls = issue_ok(&mut buf);
+        assert!(
+            calls.iter().any(|c| c.2 == dismantle(spawn)),
+            "the last dismantle push is issued: {calls:?}"
         );
     }
 
@@ -1732,6 +1804,7 @@ mod tests {
             | CreepIntent::Pickup { target }
             | CreepIntent::RepairObject { target }
             | CreepIntent::Attack { target }
+            | CreepIntent::Dismantle { target }
             | CreepIntent::ReserveController { target }
             | CreepIntent::ClaimController { target }
             | CreepIntent::SignController { target } => {
@@ -1761,6 +1834,12 @@ mod tests {
                         kind,
                         ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
                     ),
+                    // P11.5: likewise, but only a type with a `CONSTRUCTION_COST` (V594).
+                    CreepIntent::Dismantle { .. } => match kind {
+                        ObjectKind::Hostile(k) => k.construction_cost().is_some(),
+                        ObjectKind::Wall | ObjectKind::Container => true,
+                        _ => false,
+                    },
                     _ => matches!(kind, ObjectKind::Energy | ObjectKind::OtherResource),
                 };
                 if !ok {
@@ -1858,7 +1937,8 @@ mod tests {
             let o = things[rng.next(things.len())];
             let amount = [None, Some(0), Some(7)][rng.next(3)];
             let d = [Direction::Top, Direction::Left, Direction::BottomRight][rng.next(3)];
-            match rng.next(20) {
+            match rng.next(21) {
+                20 => CreepIntent::Dismantle { target: o },
                 19 => CreepIntent::Attack { target: o },
                 18 => CreepIntent::RangedAttack { target: c },
                 17 => CreepIntent::RepairObject { target: o },

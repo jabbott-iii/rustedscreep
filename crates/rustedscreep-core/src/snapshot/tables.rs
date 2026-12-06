@@ -198,6 +198,10 @@ pub struct SortieRead {
     /// room no player owns. Scouting keeps its end in the atlas ([`crate::expansion::Scouting`]'s
     /// sortie reads), so the ranking leaves the room out until it ends.
     pub safe_mode: u32,
+    /// A whole read found a hostile power creep in the room (`FIND_HOSTILE_POWER_CREEPS`, V249,
+    /// V600), which a siege breaker's plan does not count (P11.5, ADR-065); `false` on a read that
+    /// is not whole.
+    pub power_creeps: bool,
 }
 
 /// What the snapshot reads in a room an own signer stands in (ADR-030): its controller's sign and

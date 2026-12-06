@@ -765,7 +765,7 @@ offense item spends only through them. Off by default (`offense.enabled`).
   most repair for its fire first), a bound concave in `n`, so the solver checks it next to the ends of each linear piece. Of the sets that hold it keeps the fewest base minerals, then the earliest worst-case fall, then
   the least energy. `breaker::Intel` builds the input from the atlas's counts, the towers at their worst;
   `rustedscreep.breaker()` shows the plan for the best target (0.05 to 1.0 ms natively a plan). P11.5's launch controller
-  will call it.
+  plans each breaker with it, and `holds_now` checks a breaker's body as it is before it goes in (ADR-065).
 - Siege breaker targeting (P11.2, ADR-062, `offense::breaker_target`): the nearest economy structure (spawn, extension,
   link, storage, terminal, container, lab, factory, power spawn, with hits) by the cost of the way from the breaker, the
   user's "The way only" and "PathFinder cost model": the room grid's step costs, plus each rampart or wall the way breaks
@@ -774,8 +774,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
   target's own tile; the target's own hits do not count. One Dijkstra search outward from the breaker over `u64` costs
   with a binary heap gives every structure's cost (a post within range 1, off the edge), about 111 µs natively over a
   walled base, into reused scratch arrays. It keeps the current target unless another's way costs at least
-  `breaker.retarget_pct` less ("Switch when much cheaper"), and lists what must fall on the way, ramparts first. Nothing
-  calls it on a tick before P11.5 launches a breaker.
+  `breaker.retarget_pct` less ("Switch when much cheaper"), and lists what must fall on the way, ramparts first. The
+  breach calls it on each whole read of a breaker's target room (P11.5).
 - Siege breaker breach (P11.3, ADR-063, `offense::breaker_breach`): each tick in the target room, `Breach::tick` orders
   at most one `dismantle` and one step from a plan made with P11.2's targeting. It strikes the first structure in the
   plan's order that must fall within range 1 (a rampart before what it covers, the target last), and otherwise, in
@@ -791,8 +791,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
   of the open way's cost (the user's "Wait, then go around" and "Cap in steps"). A way around once taken holds until the
   target falls, checked against the cap on every plan; a refused one leaves the breaker stepping into the tile each tick,
   with no further whole read asked for. Natively about 108 µs for a tick that plans over a walled base, 259 µs for one
-  that weighs a way around, and 20 ns for one that does not plan. Nothing calls it on a tick before P11.5 launches a
-  breaker.
+  that weighs a way around, and 20 ns for one that does not plan. The sorties call it each tick a breaker spends in its
+  target room (P11.5).
 - Siege breaker survival (P11.4, ADR-064, `offense::breaker_survival`): after each breach tick, on the same read,
   `Survival::judge` decides whether the breaker stays or leaves for good, to be recycled at home (the user's "Leave and
   recycle"). In order, it leaves with no WORK part left; with its TOUGH parts' hits spent; after `breaker.payoff_ticks`
@@ -804,8 +804,8 @@ offense item spends only through them. Off by default (`offense.enabled`).
   there first) back along its trail to the edge tile it entered by, plus `breaker.no_regrets_pct` ("Reserve after the
   kill"). Every tower the last whole read held counts, dry or not, since its owner can refill it. Each tick's read holds
   every structure that must still fall (`to_read`), so the bound uses their hits now. Natively, a judgment on a walled
-  base with six towers takes about 1.5 µs, and 3.0 µs on a tick that also prices a new target's reserve. Nothing calls it
-  on a tick before P11.5 launches a breaker.
+  base with six towers takes about 1.5 µs, and 3.0 µs on a tick that also prices a new target's reserve. The sorties call
+  it after each breach tick (P11.5).
 - Sorties (P10.6, ADR-058, `offense::sortie` and `offense::sorties`): the state machine stage → boost → approach → breach →
   clear → leave (`sortie::next`, pure, each phase with its exit and explicit aborts; every abort and the clear leave). One
   sortie at a time (`offense.max_sorties`). The Optional `launch` job (every `offense.launch_ticks`, in the offense CPU share)
@@ -823,3 +823,24 @@ offense item spends only through them. Off by default (`offense.enabled`).
   (whole every `offense.read_ticks`, else the towers and the struck structure). Heap only: after a reset the members' names
   rebuild the sortie (the user's "Rebuild from names"), judged again from the atlas before it moves. `rustedscreep.sorties()`
   on the console.
+- Siege breaker sorties (P11.5, ADR-065, `offense::sorties`): a breaker is a sortie of one creep (`z`, a remote role with
+  its target in its name) in the same machinery, under its own cap `breaker.max_active` (0 is the off switch), outside
+  `offense.max_sorties` (the user's "Sortie shape, own cap"), and one sortie of either kind a target room. A launch attempt
+  that launches no squad tries a breaker (Optional, inside the offense share) once `breaker.cooldown_ticks` have passed
+  since the last breaker's launch or since the global began: down the ranking, the budget's gates that need no plan
+  (`offense.bucket_min`, the CPU load, the income), ADR-061's plan from the atlas within the home's balance and the
+  terminals' stock, no other sortie of the home staging or boosting when the plan has boosts (one home's labs serve one
+  sortie at a time; the squads check this too), the budget's energy reserve, and one route search (none for a room the
+  squads just found unreachable). Before it goes in, `breaker::holds_now` checks its body as it is against the atlas's
+  towers (on entering Approach, after a rebuild or a death, and every `offense.judge_ticks`), and it leaves its rally
+  only once that holds. It is formed on its first tick in the room with a whole read, where an armed hostile creep or a
+  hostile power creep turns it back. In the room each tick, in Critical: the
+  breach's tick, its `dismantle` (only while the ally list is trusted), the survival rules, and its step as a raw `move`
+  with the creep pinned, since the breach steps onto tiles the room's grid still blocks; on a Leave verdict it steps out
+  on the same tick and walks back along its trail (`Survival::way_out`), giving the trail up to the movement after
+  `breaker.stuck_ticks` steps that left it in place, then home to be recycled. The snapshot reads its room from the tick
+  it walks on from the rally while next to it: whole on entry, when the breach asks, and every `offense.read_ticks`,
+  otherwise without the towers and with only what the breach and the rules name, by id (the passing candidates' ids kept
+  from the whole read that planned them). After a
+  reset its name rebuilds it: in the room with fresh rules (it leaves after its next kill), outside judged again for its
+  body as it is (the user's "Rebuild, finish, leave"); no saved format.

@@ -530,7 +530,7 @@ assert.deepEqual(recycles.map(([, n]) => n), [ATTACKER, HEALER], `run F: recycle
 assert.equal(recycles[1][0], recycles[0][0] + 1, `run F: one recycle a tick ${JSON.stringify(recycles)}`);
 // 6. The console line in the fight.
 const fSummaries = commandResults(f, 'rustedscreep.sorties()');
-const fightRe = new RegExp(`^rustedscreep sorties: offense on \\| at most 1 \\| 1 out( \\| last launch: [^|]+)? \\| ${ROOM} at ${TARGET}: duo in breach for \\d+ ticks, 2 of 2 members, striking a barrier, charged 0, 0 lost, 0 recycled, 0 destroyed$`);
+const fightRe = new RegExp(`^rustedscreep sorties: offense on \\| at most 1 \\| 1 out( \\| last launch: [^|]+)? \\| ${ROOM} at ${TARGET}: duo in breach for \\d+ ticks, 2 of 2 members, striking a barrier, charged 0, 0 lost, 0 recycled, 0 destroyed \\| breakers: at most 1, 5000 ticks apart(, last launch: [^|]+)?$`);
 assert(fSummaries.some((l) => fightRe.test(l)), `run F: the fight's summary ${JSON.stringify(fSummaries.slice(0, 6))}`);
 assert.match(fSummaries.at(-1) ?? '', /^rustedscreep sorties: offense on \| at most 1 \| 0 out/, 'run F: the last summary');
 checkClean(f, 'run F');

@@ -354,7 +354,7 @@ pub fn game_loop() {
                     &mut movement.core,
                     &mut act.buffer,
                     labs.core(),
-                    &cfg.offense,
+                    &cfg,
                     &cfg.movement,
                 );
                 // Critical: the remote defenders' heals, shots and moves (P7.6).
@@ -686,6 +686,7 @@ pub fn game_loop() {
                     &mut movement.core,
                     &cfg.offense,
                     &cfg.nukes,
+                    &cfg.breaker,
                     &cfg.scout,
                     &cfg.movement,
                 );
@@ -1246,7 +1247,12 @@ pub fn breaker_summary() -> String {
 pub fn sorties_summary() -> String {
     STATE
         .try_with(|cell| match cell.try_borrow() {
-            Ok(state) => state.offense.sorties_summary(&state.config.get().offense),
+            Ok(state) => {
+                let config = state.config.get();
+                state
+                    .offense
+                    .sorties_summary(&config.offense, &config.breaker)
+            }
             Err(_) => String::from("rustedscreep sorties: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep sorties: state unavailable"))

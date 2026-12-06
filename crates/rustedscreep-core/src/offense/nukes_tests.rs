@@ -1122,6 +1122,7 @@ fn a_safe_mode_target_gets_a_nuke_and_a_cover() {
                     whole: true,
                     holder,
                     safe_mode: 0,
+                    ..SortieRead::default()
                 },
             );
             snap.nukes.push_room(target);
@@ -1396,6 +1397,7 @@ fn a_booked_sortie_waits_for_its_lead_and_holds_the_slot() {
             &mut movement,
             &ocfg,
             &ncfg(),
+            &crate::config::BREAKER_MMO,
             &SCOUT_MMO,
             &MOVEMENT_MMO,
             &mut commit,
@@ -1659,6 +1661,7 @@ fn a_booked_squads_approach_is_judged_after_the_landing() {
                 &targets,
                 &mut movement,
                 &ocfg,
+                &crate::config::BREAKER_MMO,
                 &SCOUT_MMO,
                 &MOVEMENT_MMO,
                 &mut commit,

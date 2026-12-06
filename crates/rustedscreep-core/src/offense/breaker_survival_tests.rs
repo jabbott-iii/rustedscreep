@@ -1360,3 +1360,87 @@ fn strikes_in_passing_never_stall() {
         assert_eq!(stalled, expected, "in passing: {passing}");
     }
 }
+
+/// P11.5 (ADR-065): the breaker as the snapshot reads it ([`Breaker::of_body`]). Damage takes the
+/// front parts first (V283), so with 50 hits gone the first part has 50 left; a part acts only
+/// with hits (V286), but every part except MOVE still weighs (V284). The damage ratio is that of the
+/// least boosted TOUGH part with hits, the MOVE boost that of the least boosted MOVE part with
+/// hits, and the dismantle each WORK part with hits at its own boost (V316, V537).
+#[test]
+fn a_body_read_counts_its_live_parts_at_their_worst() {
+    let part = |part, boost| BodyPartRead { part, boost };
+    let body = [
+        part(Part::Tough, Some(R::CatalyzedGhodiumAlkalide)),
+        part(Part::Tough, Some(R::GhodiumOxide)),
+        part(Part::Work, Some(R::CatalyzedZynthiumAcid)),
+        part(Part::Work, None),
+        part(Part::Move, Some(R::CatalyzedZynthiumAlkalide)),
+        part(Part::Move, Some(R::ZynthiumOxide)),
+    ];
+    let whole = 6 * BODYPART_HITS;
+    let hits = whole - BODYPART_HITS / 2;
+    let (b, dismantle) = Breaker::of_body(&body, hits, 1_000);
+    assert_eq!(b.hits, hits);
+    assert_eq!((b.parts, b.tough, b.weight, b.moves), (6, 2, 4, 2));
+    assert_eq!(b.ticks_to_live, 1_000);
+    // Both TOUGH parts have hits (the first 50): the worse ratio, GO's, counts.
+    assert_eq!(b.ratio, tough_ratio(R::GhodiumOxide).expect("ratio"));
+    assert_eq!(
+        b.fatigue_mult,
+        multiplier(Part::Move, R::ZynthiumOxide).expect("MOVE boost")
+    );
+    assert_eq!(
+        dismantle,
+        DISMANTLE_POWER * dismantle_multiplier(R::CatalyzedZynthiumAcid).expect("WORK boost")
+            + DISMANTLE_POWER
+    );
+    assert_eq!(b.tough_left(), hits - 4 * BODYPART_HITS);
+
+    // Whole, the best TOUGH part has hits but the worst ratio counts.
+    let (b, _) = Breaker::of_body(&body, whole, 1_000);
+    assert_eq!(b.ratio, tough_ratio(R::GhodiumOxide).expect("ratio"));
+    // Only the two MOVE parts with hits: nothing to dismantle with, no TOUGH hits, the weight
+    // unchanged.
+    let (b, dismantle) = Breaker::of_body(&body, 2 * BODYPART_HITS, 1_000);
+    assert_eq!(dismantle, 0);
+    assert_eq!((b.weight, b.moves, b.tough_left()), (4, 2, 0));
+    assert_eq!(
+        b.ratio, 100,
+        "no TOUGH part with hits reduces anything (V279)"
+    );
+    // An unboosted body: every multiplier 1.
+    let plain = [part(Part::Work, None), part(Part::Move, None)];
+    let (b, dismantle) = Breaker::of_body(&plain, 2 * BODYPART_HITS, 1_000);
+    assert_eq!(
+        (b.fatigue_mult, b.ratio, dismantle),
+        (1, 100, DISMANTLE_POWER)
+    );
+}
+
+/// P11.5 (ADR-065, the combat-math audit): a dead part's boost does not count. With the first
+/// TOUGH part (GO, the worse ratio) out of hits, the live XGHO2 part's ratio counts and its whole
+/// hits are the TOUGH hits left; with both alive the worse, GO's, counts (V283, V286).
+#[test]
+fn a_body_read_leaves_out_a_dead_parts_boost() {
+    let part = |part, boost| BodyPartRead { part, boost };
+    let body = [
+        part(Part::Tough, Some(R::GhodiumOxide)),
+        part(Part::Tough, Some(R::CatalyzedGhodiumAlkalide)),
+        part(Part::Work, Some(R::CatalyzedZynthiumAcid)),
+        part(Part::Move, Some(R::CatalyzedZynthiumAlkalide)),
+    ];
+    assert!(
+        tough_ratio(R::GhodiumOxide).expect("ratio")
+            > tough_ratio(R::CatalyzedGhodiumAlkalide).expect("ratio"),
+        "GO is the worse TOUGH boost"
+    );
+    let (b, _) = Breaker::of_body(&body, 3 * BODYPART_HITS, 1_000);
+    assert_eq!(
+        b.ratio,
+        tough_ratio(R::CatalyzedGhodiumAlkalide).expect("ratio")
+    );
+    assert_eq!(b.tough_left(), BODYPART_HITS);
+    let (b, _) = Breaker::of_body(&body, 4 * BODYPART_HITS, 1_000);
+    assert_eq!(b.ratio, tough_ratio(R::GhodiumOxide).expect("ratio"));
+    assert_eq!(b.tough_left(), 2 * BODYPART_HITS);
+}

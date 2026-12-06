@@ -46,7 +46,7 @@ use std::fmt::Write as _;
 
 use rustedscreep_consts::{Part, RoomName};
 use rustedscreep_core::config::{
-    BreakerConfig, MovementConfig, NukesConfig, OffenseConfig, SchedulerConfig, ScoutConfig,
+    BreakerConfig, Config, MovementConfig, NukesConfig, OffenseConfig, SchedulerConfig, ScoutConfig,
 };
 use rustedscreep_core::economy::{BoostLoad, Hauling, Labs, Upgrading};
 use rustedscreep_core::expansion::{RoomIntel, Scouting};
@@ -56,8 +56,11 @@ use rustedscreep_core::offense::boosts::{
     Stock, breach_for, check_stock, home_stock, plan, pooled,
 };
 use rustedscreep_core::offense::breaker;
+use rustedscreep_core::offense::breaker_breach::State as BreachState;
+use rustedscreep_core::offense::breaker_survival::Verdict as Rules;
 use rustedscreep_core::offense::nukes::{NoNuke, NukeEvent, Nukes, merge_overflows};
 use rustedscreep_core::offense::sim::MAX_TOWERS;
+use rustedscreep_core::offense::sorties::BreakerRun;
 use rustedscreep_core::offense::sorties::{NoLaunch, SortieEvent, Sorties};
 use rustedscreep_core::offense::targets::SHOWN;
 use rustedscreep_core::offense::{
@@ -69,7 +72,7 @@ use rustedscreep_core::persist::{LoadError, kind};
 use rustedscreep_core::scheduler::{Clock, Job, JobState, Step, TickCpu, TickRecord, Tier};
 use rustedscreep_core::scheduler::{Fault, FaultRecord, Scheduler};
 use rustedscreep_core::signing::RecordLoad;
-use rustedscreep_core::snapshot::{ObjectKey, StructureHandle};
+use rustedscreep_core::snapshot::StructureHandle;
 use rustedscreep_core::snapshot::{RoomStatus, Snapshot};
 use rustedscreep_core::spawning::Spawner;
 use screeps::{Position, ResourceType, RoomCoordinate, RoomPosition};
@@ -526,7 +529,7 @@ impl OffenseGlue {
         movement: &mut Movement,
         buffer: &mut IntentBuffer,
         labs: &Labs,
-        cfg: &OffenseConfig,
+        config: &Config,
         mcfg: &MovementConfig,
     ) {
         let units = self.sorties.units();
@@ -548,7 +551,7 @@ impl OffenseGlue {
             core.share_mut(),
             |unit, commit| {
                 sorties.work(
-                    unit, snapshot, movement, buffer, labs, standard, trusted, cfg, mcfg, commit,
+                    unit, snapshot, movement, buffer, labs, standard, trusted, config, mcfg, commit,
                 )
             },
         );
@@ -566,6 +569,7 @@ impl OffenseGlue {
         movement: &mut Movement,
         cfg: &OffenseConfig,
         ncfg: &NukesConfig,
+        bcfg: &BreakerConfig,
         scfg: &ScoutConfig,
         mcfg: &MovementConfig,
     ) {
@@ -595,6 +599,7 @@ impl OffenseGlue {
                     movement,
                     cfg,
                     ncfg,
+                    bcfg,
                     scfg,
                     mcfg,
                     commit,
@@ -636,6 +641,7 @@ impl OffenseGlue {
                     targets,
                     movement,
                     cfg,
+                    bcfg,
                     scfg,
                     mcfg,
                     commit,
@@ -645,8 +651,9 @@ impl OffenseGlue {
         *self.core.share_mut() = share;
     }
 
-    /// The target rooms the next snapshot reads (`Sorties::reads`), with the struck structure's id
-    /// for a read that is not whole.
+    /// The target rooms the next snapshot reads (`Sorties::reads`), and for a read that is not
+    /// whole, whether it reads the towers and what it reads by id (a squad's struck structure, what
+    /// a siege breaker names, P11.5).
     pub fn set_sortie_reads(&mut self, js: &mut JsWorld, snapshot: &Snapshot, cfg: &OffenseConfig) {
         let mut reads: Vec<(RoomName, bool)> = self.sorties.reads(cfg).to_vec();
         // P10.7: a room the nuke module looks into, read whole.
@@ -657,14 +664,18 @@ impl OffenseGlue {
             }
         }
         let list = self.sorties.list();
-        js.set_sortie_reads(reads.into_iter().map(|(room, whole)| {
-            let struck: Option<ObjectKey> = list
-                .iter()
-                .find(|s| s.target == room)
-                .and_then(|s| s.strike)
-                .and_then(|(h, _)| snapshot.objects.key_of(h));
-            (room, whole, struck)
-        }));
+        let towerless = self.sorties.towerless();
+        let struck = list.iter().filter_map(|s| {
+            s.strike
+                .and_then(|(h, _)| snapshot.objects.key_of(h))
+                .map(|key| (s.target, key))
+        });
+        js.set_sortie_reads(
+            reads
+                .into_iter()
+                .map(|(room, whole)| (room, whole, !towerless.contains(&room))),
+            struck.chain(self.sorties.read_ids().iter().copied()),
+        );
     }
 
     /// The act step's sortie calls (module docs): each lab's `boostCreep`, each spawn's
@@ -839,7 +850,7 @@ impl OffenseGlue {
     /// [`SHOWN`], then how many more and the last; or its one refusal when it tried none), then
     /// each sortie: home, target, shape, phase and since, members, the strike, the
     /// last verdict, and its record.
-    pub fn sorties_summary(&self, cfg: &OffenseConfig) -> String {
+    pub fn sorties_summary(&self, cfg: &OffenseConfig, bcfg: &BreakerConfig) -> String {
         let mut out = format!(
             "rustedscreep sorties: offense {} | at most {} | {} out",
             if cfg.enabled { "on" } else { "off" },
@@ -904,12 +915,25 @@ impl OffenseGlue {
                     if v.go() { "go" } else { "abort" }
                 );
             }
+            if let Some(b) = s.breaker.as_deref() {
+                write_breaker(&mut out, b);
+            }
             let r = s.record;
             let _ = write!(
                 out,
                 ", charged {}, {} lost, {} recycled, {} destroyed",
                 r.charged, r.lost, r.recycled, r.destroyed
             );
+        }
+        // P11.5 (ADR-065): the siege breakers' cap and cooldown, and their last launch attempt.
+        let _ = write!(
+            out,
+            " | breakers: at most {}, {} ticks apart",
+            bcfg.max_active, bcfg.cooldown_ticks
+        );
+        if let Some(r) = self.sorties.last_breaker_refusal.filter(|_| cfg.enabled) {
+            out.push_str(", last launch: ");
+            write_no_launch(&mut out, r);
         }
         out
     }
@@ -1682,7 +1706,41 @@ fn write_no_launch(out: &mut String, r: NoLaunch) {
                 "{room}: too late for the safe mode the nuke landing at tick {lands} bars"
             );
         }
+        NoLaunch::BreakersOff => out.push_str("breakers off"),
+        NoLaunch::BreakersFull => out.push_str("as many breakers out as allowed"),
+        NoLaunch::Cooldown(at) => {
+            let _ = write!(out, "the breakers' cooldown ends at tick {at}");
+        }
+        NoLaunch::Boosting(home) => {
+            let _ = write!(out, "{home}: another sortie stages or boosts there");
+        }
     }
+}
+
+/// A siege breaker's state in the console (P11.5, ADR-065): its breach, its judgment before it
+/// goes in when that failed, its survival rules' last judgment, and its kills.
+fn write_breaker(out: &mut String, b: &BreakerRun) {
+    let breach = match b.breach().state() {
+        BreachState::Working => "working",
+        BreachState::Waiting => "waiting for a whole read",
+        BreachState::Done => "done",
+        BreachState::NoWay => "no way",
+    };
+    let _ = write!(out, ", breach {breach}");
+    if let Some(Err(why)) = b.ready {
+        let _ = write!(out, ", not ready: {}", why.as_str());
+    }
+    if let Some(j) = b.judgment {
+        let _ = write!(
+            out,
+            ", {} TOUGH hits left for {} ticks",
+            j.tough, j.survival
+        );
+        if let Rules::Leave(why) = j.verdict {
+            let _ = write!(out, ", leaves: {}", why.as_str());
+        }
+    }
+    let _ = write!(out, ", {} kills", b.kills());
 }
 
 /// Why no nuke went out, as the console and the log print it.

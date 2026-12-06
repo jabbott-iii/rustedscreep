@@ -144,6 +144,20 @@
 //! target falls ("Worst defender"). Fire the towers cannot account for joins that bound. After a
 //! kill it starts the next target only with a reserve held back: the walk out of the room under
 //! every tower's fire, plus `breaker.no_regrets_pct` of it ("Reserve after the kill").
+//!
+//! [`sorties`] launches and runs the breaker (P11.5, ADR-065, SPEC §4b's launch controller). A
+//! breaker is a sortie of one creep `z…` (the user's "Sortie shape, own cap"): it spawns, boosts,
+//! walks and leaves through the squads' phases, under its own cap `breaker.max_active` (0 turns
+//! breakers off) and outside `offense.max_sorties`. At most one sortie of either kind holds a
+//! target room. A launch attempt that launches no squad tries a breaker once
+//! `breaker.cooldown_ticks` have passed since the last breaker's launch, or since the global
+//! began: down the ranking, the first target whose plan from the atlas fits the home's energy
+//! balance and the terminals' stock, that the budget allows (with its energy reserve and
+//! `offense.bucket_min`, the healthy bucket), and that has a way. Before it goes in, the body
+//! solver's bound for the body it has now must still hold; in the room, an armed hostile creep or
+//! a hostile power creep at its entry turns it back, and then the breach and the survival rules
+//! run each tick until it leaves the way it came. After a reset its name rebuilds it, and it plans
+//! again from its body as it is (the user's "Rebuild, finish, leave").
 
 pub mod allies;
 pub mod boosts;
@@ -178,6 +192,8 @@ pub mod sortie;
 #[cfg(test)]
 mod sortie_tests;
 pub mod sorties;
+#[cfg(test)]
+mod sorties_breaker_tests;
 pub mod targets;
 #[cfg(test)]
 mod targets_tests;

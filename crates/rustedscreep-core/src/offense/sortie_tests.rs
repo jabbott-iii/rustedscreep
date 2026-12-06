@@ -271,6 +271,40 @@ fn the_aborts_before_the_fight() {
     );
 }
 
+/// P11.5 (ADR-065): a siege breaker's approach ends when its judgment before it goes in fails
+/// (`Facts::leave`), wherever it stands, and when it enters a room an armed defender or a power
+/// creep holds (`Facts::defended`, set only once it is in the room); formed with neither, it
+/// breaches.
+#[test]
+fn a_breaker_turns_back_when_not_ready_or_defended() {
+    use super::breaker_survival::Why as BreakerWhy;
+    let c = cfg();
+    let mut f = calm(1);
+    f.leave = Some(BreakerWhy::Life);
+    assert_eq!(
+        next(Phase::Approach, 0, 0, 1, &f, &c),
+        Next::Abort(Abort::Breaker(BreakerWhy::Life))
+    );
+    f.formed = true;
+    f.strike = Some(Strike::Barrier);
+    assert_eq!(
+        next(Phase::Approach, 0, 0, 1, &f, &c),
+        Next::Abort(Abort::Breaker(BreakerWhy::Life)),
+        "formed or not"
+    );
+    f.leave = None;
+    f.defended = true;
+    assert_eq!(
+        next(Phase::Approach, 0, 0, 1, &f, &c),
+        Next::Abort(Abort::Defended)
+    );
+    f.defended = false;
+    assert_eq!(
+        next(Phase::Approach, 0, 0, 1, &f, &c),
+        Next::Go(Phase::Breach)
+    );
+}
+
 /// The approach's exit follows the strike: a barrier to Breach, an objective to Clear, nothing
 /// to Leave; the fight phases move between Breach and Clear the same way.
 #[test]

@@ -14,6 +14,7 @@ use rustedscreep_consts::{
 
 use super::boosts::{Breach, Limits, NoPlan, Stock, base_minerals, compounds_for, tough_ratio};
 use super::breaker::*;
+use super::breaker_survival::{Breaker, Why};
 use super::sim::MAX_TOWERS;
 use super::targets::TargetKind;
 use crate::config::{BREAKER_MMO, BreakerConfig, OFFENSE_MMO, OffenseConfig};
@@ -2034,4 +2035,69 @@ fn a_looser_input_never_loses_a_plan() {
         assert!(plan(&case.input(), &OFFENSE_MMO, &BREAKER_MMO).is_ok());
     }
     assert!(kept >= 20, "only {kept} plans to loosen");
+}
+
+/// The parts a plan spawns, each with the plan's boost for its type ([`BOOSTED`]).
+fn spawned(p: &BreakerPlan) -> Vec<BodyPartRead> {
+    p.body
+        .parts()
+        .iter()
+        .map(|&part| BodyPartRead {
+            part,
+            boost: match part {
+                Part::Tough => p.boosts.tough,
+                Part::Work => p.boosts.work,
+                Part::Move => p.boosts.moves,
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+/// P11.5 (ADR-065): the judgment before a breaker goes in ([`holds_now`]) agrees with its plan.
+/// The breaker as it spawned holds on the atlas's guess it was planned on, as does the same breaker
+/// with just the life its walk and its latest fall take; a tick less, or no life past the walk,
+/// and it does not (`Life`). With its TOUGH parts' hits spent it fails as `ToughGone`, and with no
+/// dismantle as `NoWork`.
+#[test]
+fn a_planned_breaker_holds_before_it_goes_in() {
+    let intel = Intel::new(
+        1,
+        TargetKind::Owned { level: 8 },
+        0,
+        1,
+        &OFFENSE_MMO,
+        &BREAKER_MMO,
+    );
+    let stock = full(LAB_MINERAL_CAPACITY);
+    let input = intel.input(capacity(8), 3, &stock, u64::MAX);
+    let p = plan(&input, &OFFENSE_MMO, &BREAKER_MMO).expect("a plan");
+    let parts = spawned(&p);
+    let count = u32::try_from(parts.len()).expect("small");
+    let whole = count * BODYPART_HITS;
+    let (me, dismantle) = Breaker::of_body(&parts, whole, CREEP_LIFE_TIME);
+    assert_eq!(dismantle, p.dismantle);
+    assert_eq!(holds_now(&input, &me, dismantle, &OFFENSE_MMO), Ok(()));
+    let needs = p.walk + p.etk_latest;
+    for (ttl, expected) in [
+        (needs, Ok(())),
+        (needs - 1, Err(Why::Life)),
+        (p.walk, Err(Why::Life)),
+    ] {
+        let (b, _) = Breaker::of_body(&parts, whole, ttl);
+        assert_eq!(
+            holds_now(&input, &b, dismantle, &OFFENSE_MMO),
+            expected,
+            "{ttl} ticks to live"
+        );
+    }
+    let tough =
+        u32::try_from(parts.iter().filter(|b| b.part == Part::Tough).count()).expect("small");
+    assert!(tough > 0, "a tower's fire takes TOUGH parts");
+    let (spent, _) = Breaker::of_body(&parts, (count - tough) * BODYPART_HITS, CREEP_LIFE_TIME);
+    assert_eq!(
+        holds_now(&input, &spent, dismantle, &OFFENSE_MMO),
+        Err(Why::ToughGone)
+    );
+    assert_eq!(holds_now(&input, &me, 0, &OFFENSE_MMO), Err(Why::NoWork));
 }

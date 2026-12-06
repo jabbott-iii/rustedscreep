@@ -68,8 +68,9 @@
 //! - sortie room (P10.6, ADR-058, `push_sortie`: a sortie's target room a member stands in, as
 //!   `Sorties::reads` asked last tick): the controller's holder and safe mode, about 4 calls; on a
 //!   whole read every structure of another player (but the controller), wall and container with
-//!   its hits, and a tower's energy, about 6 calls a structure; otherwise the towers and the struck
-//!   structure by id;
+//!   its hits, and a tower's energy, about 6 calls a structure, and whether a hostile power creep
+//!   stands there (P11.5); otherwise the towers (not in a siege breaker's room) and the structures
+//!   named by id (a squad's struck structure, what a breaker's breach and rules name);
 //! - structure: 3 (`get`, `id`, the id copy), plus on the tick it is first seen `structureType`,
 //!   and `pos` and `__packedPos` when the type is known (again every tick while that read fails).
 //!   With `cache.structure_static` off (the naive baseline, P1.10) those three are read every tick.
@@ -398,8 +399,11 @@ pub struct JsWorld {
     /// what the module asked, or on a global's first loop the rooms its operators stand in.
     operator_enable_rooms: Vec<RoomName>,
     /// The sortie target rooms the next snapshot reads (P10.6, `Sorties::reads`): whether whole,
-    /// and the struck structure's id for a read that is not.
-    sortie_rooms: Vec<(RoomName, bool, Option<ObjectKey>)>,
+    /// and whether a read that is not whole reads the towers (P11.5: a siege breaker's does not).
+    sortie_rooms: Vec<(RoomName, bool, bool)>,
+    /// The structures a sortie room's read that is not whole reads by id: a squad's struck
+    /// structure (P10.6), what a siege breaker's breach and survival rules name (P11.5).
+    sortie_ids: Vec<(RoomName, ObjectKey)>,
     /// The owned rooms whose terminal and nuker the next snapshot reads, sorted (P10.7, ADR-059,
     /// `Nukes::reads`).
     nuker_rooms: Vec<RoomName>,
@@ -428,13 +432,17 @@ impl JsWorld {
     }
 
     /// Sets the sortie target rooms the next snapshot reads (P10.6, ADR-058, `Sorties::reads`):
-    /// each with whether the read is whole and the struck structure's id.
+    /// each with whether the read is whole and whether one that is not reads the towers, and the
+    /// structures such a read reads by id (P11.5, ADR-065).
     pub fn set_sortie_reads(
         &mut self,
-        rooms: impl IntoIterator<Item = (RoomName, bool, Option<ObjectKey>)>,
+        rooms: impl IntoIterator<Item = (RoomName, bool, bool)>,
+        ids: impl IntoIterator<Item = (RoomName, ObjectKey)>,
     ) {
         self.sortie_rooms.clear();
         self.sortie_rooms.extend(rooms);
+        self.sortie_ids.clear();
+        self.sortie_ids.extend(ids);
     }
 
     /// Sets the owned rooms whose mineral, container, extractor and terminal the next snapshot
@@ -672,7 +680,10 @@ pub fn take(
         // A sortie's members (P10.6) carry their target: its read is the sortie's, not remote
         // mining's.
         if let Some(r) = id.remote
-            && !matches!(id.role, Role::Claimer | Role::Attacker | Role::Healer)
+            && !matches!(
+                id.role,
+                Role::Claimer | Role::Attacker | Role::Healer | Role::Breaker
+            )
         {
             insert_sorted(&mut js.remote_names, r);
             if id.role != Role::Scout {
@@ -964,14 +975,15 @@ fn push_room(
         push_nukes(snapshot, room.unchecked_ref::<Findable>(), name);
     }
     // P10.6: a sortie's target room a member stands in.
-    if !owned && let Some((_, whole, struck)) = sortie {
+    if !owned && let Some((_, whole, towers)) = sortie {
         let read = push_sortie(
             snapshot,
             js,
             &room,
+            name,
             controller_object.as_ref(),
             whole,
-            struck,
+            towers,
         );
         snapshot.rooms.set_sortie(row, read);
     }
@@ -999,17 +1011,21 @@ fn push_room(
 /// but the controller `get`, `id`, the copy, `structureType` while its handle is new, `hits` and
 /// `hitsMax`, and a tower's `store` and energy (V552, V553); then the room's walls and containers
 /// through the engine's filters (V551), each with `get`, `id`, the copy, `hits` and `hitsMax` (a
-/// container's `store` and energy too): about 6 calls a structure. Otherwise only the towers
-/// through the tower filter, and the struck structure by id (`Game.getObjectById`), likewise. The
-/// structures go into the objects table ([`ObjectKind::Hostile`], walls, containers); a handle
-/// not pushed on a tick is released, so a whole read gives the room's others new handles.
+/// container's `store` and energy too): about 6 calls a structure; and (P11.5, ADR-065)
+/// `FIND_HOSTILE_POWER_CREEPS` and its `length` (V249, V600). Otherwise the towers through the
+/// tower filter (unless `towers` is off: a siege breaker's room, whose survival rules keep the
+/// towers of the last whole read), and each structure named by id (`Game.getObjectById`: a
+/// squad's struck structure, what a breaker's breach and rules name), likewise. The structures go
+/// into the objects table ([`ObjectKind::Hostile`], walls, containers); a handle not pushed on a
+/// tick is released, so a whole read gives the room's others new handles.
 fn push_sortie(
     snapshot: &mut Snapshot,
     js: &mut JsWorld,
     room: &Room,
+    name: RoomName,
     controller: Option<&StructureController>,
     whole: bool,
-    struck: Option<ObjectKey>,
+    towers: bool,
 ) -> SortieRead {
     let mut read = SortieRead {
         read: true,
@@ -1044,22 +1060,34 @@ fn push_sortie(
             };
             push_object(snapshot, js, object, |_| Ok(ObjectKind::Container), row);
         }
+        read.power_creeps = finder
+            .find_array(find::HOSTILE_POWER_CREEPS.find_code())
+            .length()
+            > 0;
     } else {
-        let towers = finder.find_filtered(find::HOSTILE_STRUCTURES.find_code(), js.tower_filter());
-        for i in 0..towers.length() {
-            push_hostile_structure(snapshot, js, towers.get(i).unchecked_into());
+        if towers {
+            let list =
+                finder.find_filtered(find::HOSTILE_STRUCTURES.find_code(), js.tower_filter());
+            for i in 0..list.length() {
+                push_hostile_structure(snapshot, js, list.get(i).unchecked_into());
+            }
         }
-        let pushed = struck.is_some_and(|key| {
-            snapshot
+        for k in 0..js.sortie_ids.len() {
+            let Some(&(r, key)) = js.sortie_ids.get(k) else {
+                break;
+            };
+            let pushed = snapshot
                 .objects
                 .handle_of(key)
                 .and_then(|h| snapshot.objects.row_of(h))
-                .is_some()
-        });
-        if !pushed
-            && let Some(key) = struck
-            && let Some(object) = game::get_object_by_id_erased(&RawObjectId::from_packed(key.0))
-        {
+                .is_some();
+            if r != name || pushed {
+                continue;
+            }
+            let Some(object) = game::get_object_by_id_erased(&RawObjectId::from_packed(key.0))
+            else {
+                continue;
+            };
             match object.unchecked_ref::<Structure>().structure_type() {
                 StructureType::Wall => push_road(snapshot, js, object),
                 StructureType::Container => {
@@ -2127,8 +2155,9 @@ fn push_creep(snapshot: &mut Snapshot, js: &mut JsWorld, creep: Creep, my: bool)
                     .map(|id| id.role);
                 let remote_defender = role == Some(Role::RemoteDefender);
                 let defender = role == Some(Role::Defender) || remote_defender;
-                // P10.6: a sortie's member: no CARRY part, its hits every tick and its body.
-                let member = matches!(role, Some(Role::Attacker | Role::Healer));
+                // P10.6: a sortie's member: no CARRY part, its hits every tick and its body
+                // (P11.5: a siege breaker's too).
+                let member = matches!(role, Some(Role::Attacker | Role::Healer | Role::Breaker));
                 // P9.1: nor the mineral miner's (no CARRY part either).
                 let no_store = defender
                     || member

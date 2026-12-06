@@ -1,8 +1,8 @@
 //! The siege breaker's target (ROADMAP P11.2, SPEC §4b, ADR-062): the nearest economy structure of
 //! the target room by the cost of the way there from the breaker, with the ramparts and walls on
 //! that way counted as obstacles to dismantle, and a margin before it leaves the target it has.
-//! Pure Rust: the breaker's own work (P11.3's breach logic, P11.5's launch controller) calls it on a
-//! read of the room; nothing calls it on a tick yet.
+//! Pure Rust: P11.3's breach logic ([`super::breaker_breach`]) calls it on a whole read of the
+//! room, on the ticks the sorties run a breaker there (P11.5, ADR-065).
 //!
 //! # Which structures are targets
 //!

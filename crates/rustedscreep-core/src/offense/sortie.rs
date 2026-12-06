@@ -18,6 +18,12 @@
 //! attack cannot touch any more ([`Bar`]): its owner is on the ally list, in safe mode, or its
 //! room closed, or no other player holds it.
 //!
+//! A siege breaker's sortie (P11.5, ADR-065) is one creep and takes the same phases. In Approach
+//! it is formed on its first tick in the target room with a whole read, and it also aborts when its body as it is no
+//! longer holds ([`Facts::leave`]) or when that room holds an armed defender or a power creep
+//! ([`Facts::defended`]). It stays in Breach until its breach is done or finds no way; its
+//! survival rules end it from the work, not from [`next`].
+//!
 //! # What is struck first
 //!
 //! The user's "Towers, spawns, value" ([`objectives`]): the towers (each ends its fire and repair
@@ -58,6 +64,7 @@ use rustedscreep_consts::{
     StructureType, TOWER_ENERGY_COST, TOWER_POWER_ATTACK,
 };
 
+use super::breaker_survival::Why as BreakerWhy;
 use super::formation::{
     Hold, MAX_MEMBERS, Member, Moves, Step, duo_step, exposure, facing, quad_anchor, quad_step,
     rearrange,
@@ -151,6 +158,14 @@ pub enum Abort {
     NoWay,
     /// `offense.enabled` was turned off.
     Off,
+    /// A siege breaker's survival rules (P11.4, ADR-064) on a tick in its target room, or before it
+    /// goes in, the same bound from the atlas with its body as it is (P11.5, ADR-065), found it
+    /// should leave.
+    Breaker(BreakerWhy),
+    /// A siege breaker entering its target room found a hostile creep with an ATTACK or
+    /// RANGED_ATTACK part there, or a hostile power creep, which its plan does not count (P11.5,
+    /// ADR-065; ADR-061's contract).
+    Defended,
 }
 
 impl Abort {
@@ -167,6 +182,8 @@ impl Abort {
             Self::Tough => "a member's TOUGH parts are gone",
             Self::NoWay => "no way to the target",
             Self::Off => "offense was turned off",
+            Self::Breaker(w) => w.as_str(),
+            Self::Defended => "armed defenders or a power creep in the room",
         }
     }
 }
@@ -213,6 +230,11 @@ pub struct Facts {
     pub tough: bool,
     /// What the squad would strike now; `None` with nothing left.
     pub strike: Option<Strike>,
+    /// A siege breaker's judgment before it goes in leaves, and why (P11.5, ADR-065).
+    pub leave: Option<BreakerWhy>,
+    /// A siege breaker's target room, read as it enters, holds an armed hostile creep or a hostile
+    /// power creep (P11.5, ADR-065).
+    pub defended: bool,
 }
 
 /// What [`next`] decides.
@@ -286,6 +308,10 @@ pub fn next(
                         Next::Abort(Abort::Tough)
                     } else if let Some(w) = f.verdict {
                         Next::Abort(Abort::Verdict(w))
+                    } else if let Some(w) = f.leave {
+                        Next::Abort(Abort::Breaker(w))
+                    } else if f.defended {
+                        Next::Abort(Abort::Defended)
                     } else if f.formed {
                         Next::Go(match f.strike {
                             Some(Strike::Barrier) => Phase::Breach,

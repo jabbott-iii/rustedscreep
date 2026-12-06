@@ -24,15 +24,45 @@
 //!
 //! Everything is heap only. A sortie's grant is lost with a reset; the budget's ledger counts the
 //! home's whole share spent after one (ADR-053), and a rebuilt sortie spawns nothing more.
+//!
+//! # The siege breaker's sortie (P11.5, ADR-065)
+//!
+//! A siege breaker is a sortie of one creep (`z…`, the user's "Sortie shape, own cap"), counted
+//! against `breaker.max_active`, not `offense.max_sorties`. The steps above run it too, with these
+//! differences:
+//! - **Launch** (`Sorties::try_breaker`): only on an attempt that launched no squad, once
+//!   `breaker.cooldown_ticks` have passed since the last breaker's launch or since this global's
+//!   first tick (the cooldown is heap state, so a reset starts it again), at the first ranked
+//!   target no sortie of either kind holds.
+//! - **Plan**: before it goes in, [`super::breaker::holds_now`] checks its body as it is against
+//!   the atlas's towers ([`Sorties::judge`]), and it leaves its rally only once that holds; it is
+//!   formed on its first tick in the room with a whole read, and an armed hostile creep or a
+//!   hostile power creep there turns it back. A plan with boosts waits while another sortie of
+//!   its home stages or boosts (one home's labs serve one sortie at a time).
+//! - **Work** (`breaker_fight`, Critical like a squad's fight): the breach's strike and step
+//!   (ADR-063), then its survival rules (ADR-064); the step is a raw `move`, with the creep pinned
+//!   against the traffic manager. Leaving, it walks out along the way its rules priced
+//!   (`breaker_leave`), unless `breaker.stuck_ticks` steps leave it in place, then home to be
+//!   recycled.
+//! - **Reads**: its room is read from the tick it walks on from the rally while next to the room,
+//!   whole on its first tick in and while the breach or the cadence asks, otherwise without the
+//!   towers and holding only what the breach and the rules name, by id ([`Sorties::read_ids`]).
+//! - **Reset**: its name rebuilds it; in the room it plans its breach and rules afresh, outside it
+//!   the next judgment plans again for its body as it is (the user's "Rebuild, finish, leave").
 
 use rustedscreep_consts::{
-    Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, StructureType,
+    Part, Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, StructureType,
 };
 
 use super::allies::Allies;
 use super::boosts::{
     LabLoad, Load, PlanInput, Shape, SquadPlan, Stock, StockCheck, assign_labs, breach_for,
-    check_stock, home_stock, plan, pooled,
+    check_loads, check_stock, home_stock, plan, pooled,
+};
+use super::breaker::{BreakerPlan, Intel, holds_now};
+use super::breaker_breach::{Breach, BreachScratch, Known, State as BreachState, View};
+use super::breaker_survival::{
+    Breaker, Judgment, Survival, Verdict as Rules, Why as BreakerWhy, to_read,
 };
 use super::budget::{Grant, OffenseBudget, Refusal};
 use super::formation::{Hold, MAX_MEMBERS, Member, quad_regroup};
@@ -47,15 +77,17 @@ use super::sortie::{
     squad_orders, tough_gone,
 };
 use super::targets::{Target, TargetKind, Targets};
-use crate::config::{MovementConfig, NukesConfig, OffenseConfig, ScoutConfig};
+use crate::config::{
+    BreakerConfig, Config, MovementConfig, NukesConfig, OffenseConfig, ScoutConfig,
+};
 use crate::economy::{BoostLoad, LabRoom, Labs};
 use crate::expansion::{Atlas, Reserved, RoomIntel};
 use crate::intents::{CreepIntent, IntentBuffer};
 use crate::movement::{MoveTo, Movement, RouteOutcome, Tile};
 use crate::scheduler::{Commit, Fault, Tier};
 use crate::snapshot::{
-    BodyPartRead, Controller as IntelController, CreepHandle, ObjectHandle, ObjectKind, RoomStatus,
-    Snapshot, StructureHandle,
+    BodyPartRead, Controller as IntelController, CreepHandle, ObjectHandle, ObjectKey, ObjectKind,
+    RoomStatus, Snapshot, StructureHandle,
 };
 use crate::spawning::{BodySpec, EnergyBudget, Role, SpawnRequest, Spawner, room_distance};
 
@@ -66,8 +98,11 @@ const MOVE_PRIORITY: u8 = 200;
 /// A formation's steps outrank every other move (`Movement::step`).
 const FORMATION_PRIORITY: u8 = u8::MAX;
 
-/// The most sorties kept, whatever the config says (`offense.max_sorties`' safe range).
+/// The most squads' sorties kept, whatever the config says (`offense.max_sorties`' safe range).
 const MAX_SORTIES: usize = 4;
+
+/// The most breakers' sorties kept, whatever the config says (`breaker.max_active`'s safe range).
+const MAX_BREAKERS: usize = 4;
 
 /// One member this tick.
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +184,45 @@ pub struct Sortie {
     short: Option<(ResourceType, u32)>,
     pub abort: Option<Abort>,
     pub record: Record,
+    /// A siege breaker's state (P11.5, ADR-065); `None` for a squad's sortie.
+    pub breaker: Option<Box<BreakerRun>>,
+}
+
+/// A siege breaker's state in its sortie (P11.5, ADR-065, module docs).
+#[derive(Debug, Default)]
+pub struct BreakerRun {
+    /// The launch's plan; `None` for a breaker rebuilt after a reset.
+    pub plan: Option<BreakerPlan>,
+    /// The judgment before it goes in: the atlas's bound with its body as it is
+    /// ([`holds_now`]); `None` until judged.
+    pub ready: Option<Result<(), BreakerWhy>>,
+    /// Its breach (ADR-063), and its survival rules (ADR-064) from its first tick in the room.
+    breach: Breach,
+    survival: Option<Survival>,
+    /// The survival rules' last judgment.
+    pub judgment: Option<Judgment>,
+    /// Each structure's id from the last read that held it (ADR-063's contract): what a read that is
+    /// not whole fetches by id.
+    ids: Vec<(Known, ObjectKey)>,
+    /// The way out of the target room still to walk (`Survival::way_out` when it leaves), the edge
+    /// tile it entered by last.
+    out: Vec<Tile>,
+    /// The tile it stood on when it last ordered a step out, and the steps out in a row that left
+    /// it there (the hot-path review: a creep or a new rampart on the way would hold it for good).
+    out_from: Option<Tile>,
+    out_stuck: u32,
+}
+
+impl BreakerRun {
+    /// Its breach, for the console.
+    pub fn breach(&self) -> &Breach {
+        &self.breach
+    }
+
+    /// The targets it destroyed in its target room.
+    pub fn kills(&self) -> u32 {
+        self.survival.as_ref().map_or(0, Survival::kills)
+    }
 }
 
 impl Sortie {
@@ -271,6 +345,15 @@ pub enum NoLaunch {
     /// A sortie booked for the nuke landing in this room at this tick would reach it after the
     /// owner's safe mode is barred no more.
     Late(RoomName, u32),
+    /// P11.5 (ADR-065): `breaker.max_active` is 0.
+    BreakersOff,
+    /// As many breakers are out as `breaker.max_active` allows.
+    BreakersFull,
+    /// The cooldown since the last breaker's launch (or since this global began) ends at this tick.
+    Cooldown(u32),
+    /// A plan with boosts from this home, where another sortie stages or boosts: its labs and
+    /// stock are that sortie's until it walks out (P11.5, ADR-065; the combat-math audit).
+    Boosting(RoomName),
 }
 
 /// The sorties of one global (module docs).
@@ -309,11 +392,33 @@ pub struct Sorties {
     /// showed no lost nuke in.
     covers: Vec<Cover>,
     cleared: Vec<RoomName>,
+    /// P11.5 (ADR-065): the tick of the last breaker's launch, or this global's first tick; the
+    /// next launches `breaker.cooldown_ticks` after it.
+    breaker_since: Option<u32>,
+    /// The last breaker launch attempt's refusal, for the console.
+    pub last_breaker_refusal: Option<NoLaunch>,
+    /// One breach scratch for every breaker (ADR-063's contract), made on first use.
+    breach_scratch: Option<Box<BreachScratch>>,
+    /// What the next snapshot reads by id in each target room, and the target rooms whose read
+    /// that is not whole leaves the towers out ([`Self::read_ids`], [`Self::towerless`]).
+    read_ids: Vec<(RoomName, ObjectKey)>,
+    towerless: Vec<RoomName>,
 }
 
 /// A creep's body from the snapshot, empty when unread.
 fn body_of(snap: &Snapshot, row: usize) -> &[BodyPartRead] {
     snap.creeps.body(row).map_or(&[], |b| b.parts())
+}
+
+/// The boosts' loads of a sortie's plan: a squad's, or a breaker's (P11.5, ADR-065); none for a
+/// sortie rebuilt after a reset.
+fn plan_loads(s: &Sortie) -> impl Iterator<Item = Load> + '_ {
+    s.plan.iter().flat_map(SquadPlan::loads).chain(
+        s.breaker
+            .iter()
+            .filter_map(|b| b.plan.as_ref())
+            .flat_map(BreakerPlan::loads),
+    )
 }
 
 /// The position of tile `t` in `room`.
@@ -399,6 +504,48 @@ fn squad_fighters<'a>(
     n
 }
 
+/// A home's capacity, labs and boost stock for a plan (ADR-056's "Any terminal"): the home's
+/// terminal and labs, every other terminal, and their pool.
+struct HomeStock {
+    capacity: u32,
+    labs: u32,
+    at_home: Stock,
+    others: Vec<(RoomName, Stock)>,
+    pool: Stock,
+}
+
+impl HomeStock {
+    fn of(snap: &Snapshot, labs: &Labs, home: RoomName) -> Self {
+        let rooms = labs.rooms();
+        let home_room = rooms.iter().find(|r| r.name == home);
+        let capacity = snap
+            .rooms
+            .row_of(home)
+            .and_then(|row| snap.rooms.energy().get(row))
+            .map_or(0, |e| e.capacity);
+        let at_home = home_room
+            .and_then(|r| r.seen.map(|s| home_stock(&s.stock, &r.labs)))
+            .unwrap_or([0; crate::snapshot::LAB_RESOURCES.len()]);
+        let others: Vec<(RoomName, Stock)> = rooms
+            .iter()
+            .filter(|r| r.name != home)
+            .filter_map(|r| {
+                r.seen
+                    .filter(|s| s.terminal.is_some())
+                    .map(|s| (r.name, s.stock))
+            })
+            .collect();
+        let pool = pooled(std::iter::once(&at_home).chain(others.iter().map(|(_, s)| s)));
+        Self {
+            capacity,
+            labs: home_room.map_or(0, |r| u32::try_from(r.labs.len()).unwrap_or(u32::MAX)),
+            at_home,
+            others,
+            pool,
+        }
+    }
+}
+
 impl Sorties {
     /// Starts the tick (module docs, step 1).
     pub fn begin(&mut self, snap: &Snapshot, cfg: &OffenseConfig) {
@@ -414,10 +561,12 @@ impl Sorties {
         }
         let creeps = &snap.creeps;
         for (row, identity) in creeps.identities().iter().enumerate() {
-            let Some(id) = identity.filter(|id| matches!(id.role, Role::Attacker | Role::Healer))
+            let Some(id) = identity
+                .filter(|id| matches!(id.role, Role::Attacker | Role::Healer | Role::Breaker))
             else {
                 continue;
             };
+            let breaker = id.role == Role::Breaker;
             let Some(target) = id.remote else { continue };
             if !creeps.my().get(row).copied().unwrap_or(false) {
                 continue;
@@ -440,13 +589,11 @@ impl Sorties {
                 hits: read.then(|| creeps.hits().get(row).copied().unwrap_or(0)),
                 ttl: creeps.ticks_to_live(row, now),
             };
-            let index = match self
-                .list
-                .iter()
-                .position(|s| s.home == id.home && s.target == target)
-            {
+            let index = match self.list.iter().position(|s| {
+                s.home == id.home && s.target == target && s.breaker.is_some() == breaker
+            }) {
                 Some(i) => i,
-                None if self.list.len() < MAX_SORTIES => {
+                None if self.list.len() < MAX_SORTIES + MAX_BREAKERS => {
                     // A rebuilt sortie (ADR-058, option c): it holds until judged.
                     self.list.push(Sortie {
                         home: id.home,
@@ -481,6 +628,7 @@ impl Sorties {
                         short: None,
                         abort: None,
                         record: Record::default(),
+                        breaker: breaker.then(Box::default),
                     });
                     self.list.len() - 1
                 }
@@ -492,11 +640,15 @@ impl Sorties {
         }
         for s in &mut self.list {
             s.seen.sort_by_key(|m| (!m.attacker, m.handle.slot()));
-            if s.plan.is_none() && s.known.is_empty() {
-                // Rebuilt this tick: the members as they are.
+            let launched = s.plan.is_some() || s.breaker.as_ref().is_some_and(|b| b.plan.is_some());
+            if !launched && s.known.is_empty() {
+                // Rebuilt this tick: the members as they are. A breaker in its target room starts
+                // fresh rules there (the user's "Rebuild, finish, leave", ADR-065).
                 s.wanted = s.members_alive();
                 let attackers = s.seen.iter().filter(|m| m.attacker).count();
-                s.shape = if s.seen.len() > 2 || attackers > 1 {
+                s.shape = if s.breaker.is_some() {
+                    Shape::Breaker
+                } else if s.seen.len() > 2 || attackers > 1 {
                     Shape::Quad
                 } else {
                     Shape::Duo
@@ -536,9 +688,17 @@ impl Sorties {
                     if let (Some(grant), Some(p)) = (s.grant.as_mut(), s.plan.as_ref()) {
                         let body = if m.attacker { &p.attacker } else { &p.healer };
                         let _ = grant.spend(u64::from(body.cost()));
+                    } else if let (Some(grant), Some(p)) = (
+                        s.grant.as_mut(),
+                        s.breaker.as_ref().and_then(|b| b.plan.as_ref()),
+                    ) {
+                        let _ = grant.spend(u64::from(p.body.cost()));
                     }
                 }
             }
+        }
+        if self.breaker_since.is_none() {
+            self.breaker_since = Some(now);
         }
         let _ = cfg;
     }
@@ -701,7 +861,8 @@ impl Sorties {
     /// Unit `unit`'s work this tick (module docs, step 3). `standard`: the Standard tier runs, so
     /// a sortie that does not fight acts too. `trusted`: the ally list has loaded (or been edited);
     /// until then no strike is ordered (combat.md: the list is checked before every attack), while
-    /// the heals and moves go on.
+    /// the heals and moves go on. `config`: the offense's and the breaker's settings (a breaker's
+    /// survival rules weigh both, ADR-064).
     #[allow(clippy::too_many_arguments)]
     pub fn work(
         &mut self,
@@ -712,13 +873,15 @@ impl Sorties {
         labs: &Labs,
         standard: bool,
         trusted: bool,
-        cfg: &OffenseConfig,
+        config: &Config,
         mcfg: &MovementConfig,
         commit: &mut Commit,
     ) -> Result<(), Fault> {
+        let cfg = &config.offense;
         let i = usize::try_from(unit).map_err(|_| Fault::new("unit out of range", unit))?;
         let Self {
             list,
+            events,
             boost_orders,
             recycle_orders,
             fetch_orders,
@@ -733,6 +896,7 @@ impl Sorties {
             covers,
             cleared,
             time,
+            breach_scratch,
             ..
         } = self;
         let s = list
@@ -768,7 +932,48 @@ impl Sorties {
                 );
             }
             Phase::Approach => {
+                // A breaker's target room, once the movement tracks it, stays wanted while the
+                // breaker is next to it; on the tick it crosses, the movement reads the room it
+                // walks into (`Movement::begin`), so its grid is there on its first tick in the
+                // room, an edge tile it must step off (V151).
+                if s.breaker.is_some()
+                    && s.seen
+                        .iter()
+                        .any(|m| room_distance(m.pos.room_name(), s.target) <= 1)
+                {
+                    movement.want(s.target);
+                }
                 approach_work(s, snap, movement, buffer, tier, hold, cfg, mcfg, commit);
+            }
+            Phase::Breach | Phase::Clear if s.breaker.is_some() => {
+                breaker_fight(
+                    s,
+                    snap,
+                    movement,
+                    buffer,
+                    events,
+                    buildings,
+                    grid,
+                    breach_scratch,
+                    trusted,
+                    *time,
+                    config,
+                    mcfg,
+                    commit,
+                );
+            }
+            Phase::Leave if s.breaker.is_some() => {
+                breaker_leave(
+                    s,
+                    snap,
+                    movement,
+                    buffer,
+                    recycle_orders,
+                    tier,
+                    &config.breaker,
+                    mcfg,
+                    commit,
+                );
             }
             Phase::Breach | Phase::Clear => {
                 fight_work(
@@ -808,7 +1013,9 @@ impl Sorties {
 
     /// A launch attempt, every `offense.launch_ticks` (module docs, step 4; ADR-058): down the
     /// ranking, the first target with a plan within its home's balance, its stock, a verdict that
-    /// goes, the budget's yes and a way. A heavy unit (a route search).
+    /// goes, the budget's yes and a way. When no squad launches, a siege breaker's attempt
+    /// (`Self::try_breaker`, P11.5, ADR-065, the user's "Sortie shape, own cap"). A heavy unit
+    /// (up to two route searches, one each).
     #[allow(clippy::too_many_arguments)]
     pub fn launch(
         &mut self,
@@ -820,6 +1027,7 @@ impl Sorties {
         movement: &mut Movement,
         cfg: &OffenseConfig,
         ncfg: &NukesConfig,
+        bcfg: &BreakerConfig,
         scout: &ScoutConfig,
         mcfg: &MovementConfig,
         commit: &mut Commit,
@@ -832,14 +1040,50 @@ impl Sorties {
         self.refusals.clear();
         if !cfg.enabled {
             self.last_refusal = Some(NoLaunch::Off);
+            self.last_breaker_refusal = Some(NoLaunch::Off);
             return;
         }
+        if self.launch_squad(
+            snap, budget, targets, atlas, labs, movement, cfg, ncfg, scout, mcfg, commit,
+        ) {
+            return;
+        }
+        // While a nuke's target is lost after a reset, any ranked room may be it: no launch.
+        if self.covers.iter().any(|c| c.searching) {
+            self.last_breaker_refusal = Some(NoLaunch::Lost);
+            return;
+        }
+        self.last_breaker_refusal = self
+            .try_breaker(
+                snap, budget, targets, atlas, labs, movement, cfg, bcfg, scout, mcfg, commit,
+            )
+            .err();
+    }
+
+    /// The squads' launch attempt (ADR-058, ADR-059); returns whether one launched.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_squad(
+        &mut self,
+        snap: &Snapshot,
+        budget: &mut OffenseBudget,
+        targets: &Targets,
+        atlas: &Atlas,
+        labs: &Labs,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        ncfg: &NukesConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> bool {
+        let now = self.time;
         let max = usize::try_from(cfg.max_sorties)
             .unwrap_or(0)
             .min(MAX_SORTIES);
-        if self.list.len() >= max {
+        // The breakers have their own cap (`breaker.max_active`).
+        if self.list.iter().filter(|s| s.breaker.is_none()).count() >= max {
             self.last_refusal = Some(NoLaunch::Full);
-            return;
+            return false;
         }
         commit.heavy();
         // P10.7 (ADR-059): a sortie booked for a nuke's landing goes first; while a nuke's
@@ -904,17 +1148,17 @@ impl Sorties {
             ) {
                 Ok(()) => {
                     self.last_refusal = None;
-                    return;
+                    return true;
                 }
                 Err(r) => {
                     self.last_refusal = Some(r);
-                    return;
+                    return false;
                 }
             }
         }
         if self.covers.iter().any(|c| c.searching) {
             self.last_refusal = Some(NoLaunch::Lost);
-            return;
+            return false;
         }
         if let Some(c) = self.covers.iter().find(|c| {
             c.target
@@ -927,19 +1171,10 @@ impl Sorties {
             } else {
                 refusal
             });
-            return;
+            return false;
         }
         for t in targets.list() {
-            if self.list.iter().any(|s| s.target == t.room)
-                || self.covers.iter().any(|c| {
-                    c.may_land(t.room, &self.cleared)
-                        && if c.target.is_some() {
-                            now <= c.last_entry()
-                        } else {
-                            now < c.lands
-                        }
-                })
-            {
+            if self.list.iter().any(|s| s.target == t.room) || self.covered(t.room) {
                 continue;
             }
             match self.try_launch(
@@ -947,7 +1182,7 @@ impl Sorties {
             ) {
                 Ok(()) => {
                     self.last_refusal = None;
-                    return;
+                    return true;
                 }
                 // One route search an attempt (a PathFinder search each): the next target waits
                 // for the next attempt (the hot-path review).
@@ -963,6 +1198,183 @@ impl Sorties {
             }
         }
         self.last_refusal = Some(refusal);
+        false
+    }
+
+    /// Whether a nuke in flight may land in `room` before a sortie there could be over (ADR-059):
+    /// no sortie launches at it.
+    fn covered(&self, room: RoomName) -> bool {
+        let now = self.time;
+        self.covers.iter().any(|c| {
+            c.may_land(room, &self.cleared)
+                && if c.target.is_some() {
+                    now <= c.last_entry()
+                } else {
+                    now < c.lands
+                }
+        })
+    }
+
+    /// Whether a sortie of `home` stages or boosts there: the labs it loads and the compounds it
+    /// draws are its own until it walks out, and a second sortie with boosts would claim the same
+    /// labs (`assign_labs` plans each sortie alone; the combat-math audit).
+    fn boosting_at(&self, home: RoomName) -> bool {
+        self.list
+            .iter()
+            .any(|s| s.home == home && matches!(s.phase, Phase::Stage | Phase::Boost))
+    }
+
+    /// A siege breaker's launch attempt (P11.5, ADR-065, SPEC §4b: "one creep at a time ...
+    /// configurable cooldown ..., a max of one active breaker per target room, and a global cap.
+    /// It is gated on energy reserves, boost stock, and a healthy bucket"). With a breaker
+    /// allowed (`breaker.max_active` above 0 and above the breakers out) and the cooldown over
+    /// (`breaker.cooldown_ticks` since the last breaker's launch, or since this global began),
+    /// down the ranking: the first target no sortie of either kind holds and no nuke covers, with
+    /// ADR-061's plan from the atlas ([`Intel`]) within its home's balance and the stock of every
+    /// terminal, the budget's yes (which holds the energy reserve and `offense.bucket_min`,
+    /// ADR-053), and a way. One route search an attempt.
+    #[allow(clippy::too_many_arguments)]
+    fn try_breaker(
+        &mut self,
+        snap: &Snapshot,
+        budget: &mut OffenseBudget,
+        targets: &Targets,
+        atlas: &Atlas,
+        labs: &Labs,
+        movement: &mut Movement,
+        cfg: &OffenseConfig,
+        bcfg: &BreakerConfig,
+        scout: &ScoutConfig,
+        mcfg: &MovementConfig,
+        commit: &mut Commit,
+    ) -> Result<(), NoLaunch> {
+        let now = self.time;
+        let max = usize::try_from(bcfg.max_active)
+            .unwrap_or(0)
+            .min(MAX_BREAKERS);
+        if max == 0 {
+            return Err(NoLaunch::BreakersOff);
+        }
+        if self.list.iter().filter(|s| s.breaker.is_some()).count() >= max {
+            return Err(NoLaunch::BreakersFull);
+        }
+        let ready = self
+            .breaker_since
+            .map_or(now, |t| t.saturating_add(bcfg.cooldown_ticks));
+        if now < ready {
+            return Err(NoLaunch::Cooldown(ready));
+        }
+        commit.heavy();
+        let cpu = f64::from(cfg.member_cpu) / 100.0;
+        let mut refusal = NoLaunch::NoTarget;
+        for t in targets.list() {
+            if self.list.iter().any(|s| s.target == t.room) || self.covered(t.room) {
+                continue;
+            }
+            // The squads' attempt found no way there this attempt: no second search (the
+            // hot-path review).
+            if self.refusals.contains(&NoLaunch::NoWay(t.room)) {
+                refusal = NoLaunch::NoWay(t.room);
+                continue;
+            }
+            // The budget's gates that do not depend on the plan (offense on, the home's level,
+            // its threat, the bucket, the CPU load, its income, the reset's window) before the
+            // solver runs (the hot-path review); the plan's energy is checked after it.
+            if let Err(r) = budget.check(t.home, 0, cpu, cfg) {
+                refusal = NoLaunch::Budget(t.room, r);
+                continue;
+            }
+            let balance = budget.home(t.home).map_or(0, |h| h.balance(now));
+            let stock = HomeStock::of(snap, labs, t.home);
+            let intel = Intel::new(t.towers, t.kind, t.ramparts, t.distance, cfg, bcfg);
+            let input = intel.input(stock.capacity, stock.labs, &stock.pool, balance);
+            let p = match super::breaker::plan(&input, cfg, bcfg) {
+                Ok(p) => p,
+                Err(why) => {
+                    refusal = NoLaunch::Plan(t.room, why);
+                    continue;
+                }
+            };
+            if p.loads().next().is_some() && self.boosting_at(t.home) {
+                refusal = NoLaunch::Boosting(t.home);
+                continue;
+            }
+            if let StockCheck::Short { compound, missing } = check_loads(
+                p.loads(),
+                t.home,
+                &stock.at_home,
+                &stock.others,
+                &mut self.fetch_buf,
+            ) {
+                refusal = NoLaunch::Stock(t.room, compound, missing);
+                continue;
+            }
+            if let Err(r) = budget.check(t.home, p.energy, cpu, cfg) {
+                refusal = NoLaunch::Budget(t.room, r);
+                continue;
+            }
+            let (rally, landing) = self
+                .way(
+                    snap, t.home, t.room, atlas, movement, cfg, scout, mcfg, commit,
+                )
+                .ok_or(NoLaunch::NoWay(t.room))?;
+            let grant = budget
+                .launch(t.home, p.energy, cpu, cfg)
+                .map_err(|r| NoLaunch::Budget(t.room, r))?;
+            self.events.push(SortieEvent::Launched {
+                home: t.home,
+                target: t.room,
+                shape: Shape::Breaker,
+                energy: p.energy,
+                boosts: p.compounds(),
+                ticks: p.ticks,
+            });
+            self.list.push(Sortie {
+                home: t.home,
+                target: t.room,
+                shape: Shape::Breaker,
+                plan: None,
+                phase: Phase::Stage,
+                since: now,
+                launched: now,
+                grant: Some(grant),
+                rally: Some(rally),
+                landing: Some(landing),
+                wanted: 1,
+                known: Vec::new(),
+                seen: Vec::new(),
+                died: false,
+                going_in: false,
+                pending: false,
+                strike: None,
+                strike_at: None,
+                opened: Vec::new(),
+                no_way: false,
+                recycled: Vec::new(),
+                verdict: None,
+                judged_at: Some(now),
+                judging: None,
+                battle: RoomBattle::default(),
+                judge_now: false,
+                last_towers: None,
+                loads: Vec::new(),
+                fetched: Vec::new(),
+                short: None,
+                abort: None,
+                record: Record {
+                    charged: p.energy,
+                    ..Record::default()
+                },
+                breaker: Some(Box::new(BreakerRun {
+                    plan: Some(p),
+                    ready: Some(Ok(())),
+                    ..BreakerRun::default()
+                })),
+            });
+            self.breaker_since = Some(now);
+            return Ok(());
+        }
+        Err(refusal)
     }
 
     /// The last launch attempt's refusal of each ranked target it tried, in the ranking's order;
@@ -994,6 +1406,9 @@ impl Sorties {
     ) -> Result<(), NoLaunch> {
         let balance = budget.home(t.home).map_or(0, |h| h.balance(self.time));
         let (p, verdict) = self.plan_and_judge(t, snap, atlas, labs, balance, None, cfg)?;
+        if p.loads().next().is_some() && self.boosting_at(t.home) {
+            return Err(NoLaunch::Boosting(t.home));
+        }
         self.commit_launch(
             t, p, verdict, snap, budget, atlas, movement, cfg, scout, mcfg, commit,
         )
@@ -1016,39 +1431,24 @@ impl Sorties {
         nuked: Option<Nuked>,
         cfg: &OffenseConfig,
     ) -> Result<(SquadPlan, Verdict), NoLaunch> {
-        let rooms = labs.rooms();
-        let home_room = rooms.iter().find(|r| r.name == t.home);
-        let capacity = snap
-            .rooms
-            .row_of(t.home)
-            .and_then(|row| snap.rooms.energy().get(row))
-            .map_or(0, |e| e.capacity);
-        let at_home = home_room
-            .and_then(|r| r.seen.map(|s| home_stock(&s.stock, &r.labs)))
-            .unwrap_or([0; crate::snapshot::LAB_RESOURCES.len()]);
-        let others: Vec<(RoomName, Stock)> = rooms
-            .iter()
-            .filter(|r| r.name != t.home)
-            .filter_map(|r| {
-                r.seen
-                    .filter(|s| s.terminal.is_some())
-                    .map(|s| (r.name, s.stock))
-            })
-            .collect();
-        let pool = pooled(std::iter::once(&at_home).chain(others.iter().map(|(_, s)| s)));
+        let stock = HomeStock::of(snap, labs, t.home);
         let input = PlanInput {
             towers: t.towers,
-            capacity,
-            labs: home_room.map_or(0, |r| u32::try_from(r.labs.len()).unwrap_or(u32::MAX)),
-            stock: &pool,
+            capacity: stock.capacity,
+            labs: stock.labs,
+            stock: &stock.pool,
             max_energy,
             breach: breach_for(t.kind, t.ramparts, cfg),
             distance: t.distance,
         };
         let p = plan(&input, cfg).map_err(|why| NoLaunch::Plan(t.room, why))?;
-        if let StockCheck::Short { compound, missing } =
-            check_stock(&p, t.home, &at_home, &others, &mut self.fetch_buf)
-        {
+        if let StockCheck::Short { compound, missing } = check_stock(
+            &p,
+            t.home,
+            &stock.at_home,
+            &stock.others,
+            &mut self.fetch_buf,
+        ) {
             return Err(NoLaunch::Stock(t.room, compound, missing));
         }
         let verdict = atlas_verdict(&p, t, atlas, nuked, cfg, &mut self.objectives_buf);
@@ -1137,6 +1537,7 @@ impl Sorties {
                 charged: p.energy,
                 ..Record::default()
             },
+            breaker: None,
         });
         Ok(())
     }
@@ -1246,6 +1647,7 @@ impl Sorties {
         targets: &Targets,
         movement: &mut Movement,
         cfg: &OffenseConfig,
+        bcfg: &BreakerConfig,
         scout: &ScoutConfig,
         mcfg: &MovementConfig,
         commit: &mut Commit,
@@ -1273,6 +1675,10 @@ impl Sorties {
                     }
                 }
             }
+        }
+        if self.list.get(i).is_some_and(|s| s.breaker.is_some()) {
+            self.judge_breaker(i, snap, atlas, targets, cfg, bcfg);
+            return Ok(());
         }
         let Self {
             list,
@@ -1455,26 +1861,134 @@ impl Sorties {
         Ok(())
     }
 
+    /// A breaker's judgment before it goes in (P11.5, ADR-065): ADR-061's bound from the atlas
+    /// ([`Intel`], as at its launch) for its body as it is now, its life left, and its walk from
+    /// the room it stands in ([`holds_now`]). It runs on entering the approach (the boost phase
+    /// took ticks off its life), after a rebuild outside the room (the user's "Rebuild, finish,
+    /// leave": it plans again with its body as it is), after a death, and every
+    /// `offense.judge_ticks` while it walks. A failure ends the approach (`Facts::leave`). In the
+    /// room, its survival rules judge it each tick ([`Self::work`]).
+    #[allow(clippy::too_many_arguments)]
+    fn judge_breaker(
+        &mut self,
+        i: usize,
+        snap: &Snapshot,
+        atlas: &Atlas,
+        targets: &Targets,
+        cfg: &OffenseConfig,
+        bcfg: &BreakerConfig,
+    ) {
+        let now = self.time;
+        let Some(s) = self.list.get_mut(i) else {
+            return;
+        };
+        let due = s.judge_now
+            || s.pending
+            || s.judged_at
+                .is_none_or(|at| now >= at.saturating_add(cfg.judge_ticks.max(1)));
+        if s.phase != Phase::Approach || !due {
+            return;
+        }
+        let Some(m) = s.seen.iter().find(|m| !m.spawning).copied() else {
+            return;
+        };
+        let parts = body_of(snap, m.row);
+        let Some(ttl) = m.ttl.filter(|_| !parts.is_empty()) else {
+            return;
+        };
+        let ranked = targets.list().iter().find(|t| t.room == s.target);
+        let (kind, ramparts, towers) = match (ranked, atlas.get(s.target)) {
+            (Some(t), _) => (t.kind, t.ramparts, t.towers),
+            (None, Some(e)) => (
+                match e.controller {
+                    IntelController::Foreign { level } => TargetKind::Owned { level },
+                    _ => TargetKind::Reserved { until: 0 },
+                },
+                e.ramparts,
+                e.towers,
+            ),
+            (None, None) => return,
+        };
+        let distance = room_distance(m.pos.room_name(), s.target);
+        let intel = Intel::new(towers, kind, ramparts, distance, cfg, bcfg);
+        // Only the towers, the approach, the objective and the route weigh in `holds_now`.
+        let none: Stock = [0; crate::snapshot::LAB_RESOURCES.len()];
+        let input = intel.input(0, 0, &none, 0);
+        let hits_max = u32::try_from(parts.len())
+            .unwrap_or(u32::MAX)
+            .saturating_mul(rustedscreep_consts::extra::BODYPART_HITS);
+        let (me, dismantle) =
+            Breaker::of_body(parts, m.hits.unwrap_or(hits_max).min(hits_max), ttl);
+        let held = holds_now(&input, &me, dismantle, cfg);
+        if let Some(b) = s.breaker.as_deref_mut() {
+            b.ready = Some(held);
+        }
+        s.judged_at = Some(now);
+        s.pending = false;
+        s.judge_now = false;
+    }
+
     /// The target rooms the next snapshot reads (module docs, step 5): each a member of a sortie
     /// stands in, with whether the read is whole (every `offense.read_ticks`, and on the tick
-    /// after the strike target fell or the read began).
+    /// after the strike target fell or the read began). A breaker's room (P11.5, ADR-065) is read
+    /// from the tick it walks past its rally, so its first tick in the room (an edge tile) has a
+    /// whole read to plan from, and in it whole while its breach or a fresh start asks
+    /// (`Breach::wants_whole`); a read that is not whole leaves its towers out
+    /// ([`Self::towerless`]: its survival rules keep the towers of the last whole read) and holds
+    /// by id what its breach and rules name ([`Self::read_ids`]).
     pub fn reads(&mut self, cfg: &OffenseConfig) -> &[(RoomName, bool)] {
         let next = self.time.saturating_add(1);
         self.reads.clear();
+        self.read_ids.clear();
+        self.towerless.clear();
         for s in &self.list {
-            // Leave reads nothing (the hot-path review): nothing it decides needs the room.
-            if s.phase == Phase::Leave || !s.seen.iter().any(|m| m.pos.room_name() == s.target) {
-                continue;
-            }
             let last = self
                 .whole_read_at
                 .iter()
                 .find(|(r, _)| *r == s.target)
                 .map(|&(_, t)| t);
+            let due = last.is_none_or(|t| next >= t.saturating_add(cfg.read_ticks.max(1)));
+            let inside = s.seen.iter().any(|m| m.pos.room_name() == s.target);
+            if let Some(b) = s.breaker.as_deref() {
+                let near = s
+                    .seen
+                    .iter()
+                    .any(|m| room_distance(m.pos.room_name(), s.target) <= 1);
+                let reads = match s.phase {
+                    Phase::Approach => (s.going_in || inside) && near,
+                    Phase::Breach | Phase::Clear => near,
+                    _ => false,
+                };
+                if !reads {
+                    continue;
+                }
+                // Whole while it approaches: the room is visible, so read, only once it stands
+                // there, and it goes in on a whole read (`facts_of`). In a fight, a breaker moved
+                // back across its entry edge (V151) is not read whole on each return: its breach
+                // and rules follow the room by id (the hot-path review).
+                let whole = s.phase == Phase::Approach
+                    || b.survival.is_none()
+                    || b.breach.wants_whole()
+                    || due;
+                self.reads.push((s.target, whole));
+                if !whole {
+                    self.towerless.push(s.target);
+                    let breach = &b.breach;
+                    self.read_ids.extend(
+                        b.ids
+                            .iter()
+                            .filter(|(k, _)| to_read(breach).any(|x| x == *k))
+                            .map(|&(_, key)| (s.target, key)),
+                    );
+                }
+                continue;
+            }
+            // Leave reads nothing (the hot-path review): nothing it decides needs the room.
+            if s.phase == Phase::Leave || !inside {
+                continue;
+            }
             // Forming in Approach: the controller and the towers only.
-            let whole = s.phase.fights()
-                && (s.strike.is_none()
-                    || last.is_none_or(|t| next >= t.saturating_add(cfg.read_ticks.max(1))));
+            let whole = s.phase.fights() && (s.strike.is_none() || due);
             self.reads.push((s.target, whole));
         }
         for &(room, whole) in &self.reads {
@@ -1489,6 +2003,18 @@ impl Sorties {
         self.whole_read_at
             .retain(|(r, _)| list.iter().any(|s| s.target == *r));
         &self.reads
+    }
+
+    /// The structures the next snapshot reads by id in a breaker's target room on a read that is
+    /// not whole (P11.5, ADR-065, [`Self::reads`]): room, id.
+    pub fn read_ids(&self) -> &[(RoomName, ObjectKey)] {
+        &self.read_ids
+    }
+
+    /// The breakers' target rooms whose next read, not whole, leaves the towers out
+    /// ([`Self::reads`]).
+    pub fn towerless(&self) -> &[RoomName] {
+        &self.towerless
     }
 
     /// The act step's result for boost order `index`: an OK call re-reads the member's body.
@@ -1541,9 +2067,27 @@ fn enter(s: &mut Sortie, to: Phase, now: u32) {
     if to == Phase::Approach {
         s.judge_now = true;
         s.going_in = false;
+        // Judged again for its body and life after the boosts (`Sorties::judge`): until then it
+        // does not go in (the combat-math audit: `judge` is Optional, so under a low bucket the
+        // launch's verdict would have let it in).
+        if let Some(b) = s.breaker.as_deref_mut() {
+            b.ready = None;
+        }
     }
     if to.fights() {
         s.judge_now = true;
+    }
+    // A breaker leaves along the way its survival rules priced (ADR-064's `way_out`), whatever
+    // ended its fight; with no trail (it never entered, or a rebuild in the room), its way home.
+    if to == Phase::Leave
+        && let Some(b) = s.breaker.as_deref_mut()
+    {
+        b.out.clear();
+        b.out_from = None;
+        b.out_stuck = 0;
+        if let Some(way) = b.survival.as_ref().and_then(Survival::way_out) {
+            b.out.extend(way);
+        }
     }
 }
 
@@ -1649,7 +2193,7 @@ fn facts_of(
         wanted: s.wanted,
         died: s.died,
         threat: budget.home(s.home).is_some_and(|h| h.threat()),
-        boosts: s.plan.is_some_and(|p| p.compounds() > 0),
+        boosts: plan_loads(s).next().is_some(),
         ..Facts::default()
     };
     // The bar: the room's read while a member stands there, else the atlas.
@@ -1668,7 +2212,7 @@ fn facts_of(
         None => atlas_bar(atlas.get(s.target), atlas, allies, now),
     };
     if s.phase == Phase::Boost {
-        if let Some(p) = s.plan {
+        if f.boosts {
             let rooms = labs.rooms();
             if let Some(home) = rooms.iter().find(|r| r.name == s.home)
                 && let Some(read) = home.seen
@@ -1683,7 +2227,7 @@ fn facts_of(
                             .map(|x| (r.name, x.stock))
                     })
                     .collect();
-                s.short = match check_stock(&p, s.home, &at_home, &others, fetches) {
+                s.short = match check_loads(plan_loads(s), s.home, &at_home, &others, fetches) {
                     StockCheck::Short { compound, missing } => Some((compound, missing)),
                     _ => None,
                 };
@@ -1694,7 +2238,38 @@ fn facts_of(
             f.boosted = true;
         }
     }
-    if s.phase == Phase::Approach {
+    if s.phase == Phase::Approach
+        && let Some(b) = s.breaker.as_deref()
+    {
+        // A breaker (P11.5, ADR-065): its judgment before it goes in, and in the room it goes in
+        // alone, so it is formed on its first tick there (an edge tile) with a whole read, which
+        // must show no armed defender and no power creep (ADR-061's contract). With no whole read
+        // there yet, it waits on the edge, which returns it (V151), and its room is read whole on
+        // the next tick it stands there (the hot-path review: an unread room passed the check).
+        f.no_way = s.abort == Some(Abort::NoWay);
+        f.leave = if s.pending {
+            None
+        } else {
+            b.ready.and_then(Result::err)
+        };
+        let here = s.seen.first().map_or(s.home, |m| m.pos.room_name());
+        let walk = room_distance(here, s.target).saturating_mul(u32::from(ROOM_SIZE));
+        f.life_short = s
+            .seen
+            .iter()
+            .filter_map(|m| m.ttl)
+            .min()
+            .is_some_and(|t| t <= walk);
+        f.formed = !s.seen.is_empty()
+            && s.seen
+                .iter()
+                .all(|m| !m.spawning && m.pos.room_name() == s.target)
+            && read.is_some_and(|r| r.whole);
+        f.defended = f.formed && (read.is_some_and(|r| r.power_creeps) || armed_in(snap, s.target));
+        if f.formed {
+            f.strike = Some(Strike::Barrier);
+        }
+    } else if s.phase == Phase::Approach {
         f.no_way = s.abort == Some(Abort::NoWay);
         f.verdict = if s.pending {
             None
@@ -1722,7 +2297,14 @@ fn facts_of(
             f.strike = Some(Strike::Objective);
         }
     }
-    if s.phase.fights() {
+    if s.phase.fights()
+        && let Some(b) = s.breaker.as_deref()
+    {
+        // A breaker: its survival rules leave from its work (ADR-064); here only what ends the
+        // fight with no rule: every economy structure gone, or no way to any.
+        f.no_way = b.breach.state() == BreachState::NoWay;
+        f.strike = (b.breach.state() != BreachState::Done).then_some(Strike::Barrier);
+    } else if s.phase.fights() {
         f.no_way = s.no_way;
         f.verdict = s.verdict.and_then(|v| v.abort);
         f.tough = s.seen.iter().filter(|m| !m.spawning).any(|m| {
@@ -1761,6 +2343,26 @@ fn has_objective(snap: &Snapshot, room: RoomName) -> bool {
     buildings.iter().any(Building::objective)
 }
 
+/// Whether this tick's read of `room` holds another player's creep with an ATTACK or
+/// RANGED_ATTACK part (P11.5, ADR-065): fire a siege breaker's plan does not count. Every part
+/// counts, with hits or not, so a damaged defender still counts.
+fn armed_in(snap: &Snapshot, room: RoomName) -> bool {
+    let c = &snap.creeps;
+    c.positions()
+        .iter()
+        .zip(c.my())
+        .enumerate()
+        .any(|(row, (pos, &mine))| {
+            !mine
+                && pos.room_name() == room
+                && c.body(row).is_some_and(|b| {
+                    b.parts()
+                        .iter()
+                        .any(|p| matches!(p.part, Part::Attack | Part::RangedAttack))
+                })
+        })
+}
+
 /// Whether every member stands formed in the target room.
 fn in_formation(s: &Sortie, snap: &Snapshot) -> bool {
     if s.seen.is_empty()
@@ -1792,7 +2394,9 @@ fn in_formation(s: &Sortie, snap: &Snapshot) -> bool {
 
 /// Whether every member carries every planned boost on the parts it has of each load's type.
 fn boosted(s: &Sortie, snap: &Snapshot) -> bool {
-    let Some(p) = s.plan else { return true };
+    if plan_loads(s).next().is_none() {
+        return true;
+    }
     s.seen.iter().all(|m| {
         if m.spawning {
             return false;
@@ -1800,7 +2404,7 @@ fn boosted(s: &Sortie, snap: &Snapshot) -> bool {
         let Some(body) = snap.creeps.body(m.row) else {
             return false;
         };
-        p.loads().all(|load| {
+        plan_loads(s).all(|load| {
             body.parts()
                 .iter()
                 .filter(|b| b.part == load.part)
@@ -1811,6 +2415,21 @@ fn boosted(s: &Sortie, snap: &Snapshot) -> bool {
 
 /// The members a staging sortie still lacks, requested this tick (attackers first).
 fn request_members(s: &mut Sortie, spawner: &mut Spawner) {
+    // P11.5 (ADR-065): a breaker's sortie sends its one breaker.
+    if let Some(p) = s.breaker.as_ref().and_then(|b| b.plan) {
+        let left = s.grant.as_ref().map_or(0, Grant::left);
+        if s.seen.is_empty() && u64::from(p.body.cost()) <= left {
+            let _ = spawner.request(SpawnRequest {
+                home: s.home,
+                role: Role::Breaker,
+                remote: Some(s.target),
+                body: BodySpec::Exact(p.body),
+                budget: EnergyBudget::Capacity,
+                priority: super::PRIORITY_OFFENSE,
+            });
+        }
+        return;
+    }
     let Some(p) = s.plan else { return };
     let attackers = u32::try_from(s.seen.iter().filter(|m| m.attacker).count()).unwrap_or(0);
     let healers = u32::try_from(s.seen.len())
@@ -1839,7 +2458,9 @@ fn request_members(s: &mut Sortie, spawner: &mut Spawner) {
 
 /// The boost phase's lab loads (ADR-056's `assign_labs`), fixed on the first tick they can be.
 fn boost_loads(s: &mut Sortie, labs: &Labs, scratch: &mut Vec<LabLoad>) {
-    let Some(p) = s.plan else { return };
+    if plan_loads(s).next().is_none() {
+        return;
+    }
     let Some(home) = labs.rooms().iter().find(|r| r.name == s.home) else {
         return;
     };
@@ -1848,7 +2469,7 @@ fn boost_loads(s: &mut Sortie, labs: &Labs, scratch: &mut Vec<LabLoad>) {
         return;
     }
     s.loads.clear();
-    if assign_labs(p.loads(), &home.labs, scratch) {
+    if assign_labs(plan_loads(s), &home.labs, scratch) {
         for l in scratch.iter() {
             if let Some(lab) = home.labs.get(l.lab) {
                 s.loads.push((lab.handle, l.load));
@@ -1894,7 +2515,7 @@ fn boost_work(
 ) {
     let rooms = labs.rooms();
     // The fetches (ADR-056's "Any terminal"): each once a phase.
-    if let Some(p) = s.plan {
+    if plan_loads(s).next().is_some() {
         let home = rooms.iter().find(|r| r.name == s.home);
         if let Some(home) = home
             && let Some(read) = home.seen
@@ -1910,7 +2531,9 @@ fn boost_work(
                 })
                 .collect();
             let mut fetches = Vec::new();
-            if check_stock(&p, s.home, &at_home, &others, &mut fetches) == StockCheck::Fetch {
+            if check_loads(plan_loads(s), s.home, &at_home, &others, &mut fetches)
+                == StockCheck::Fetch
+            {
                 for f in fetches {
                     if s.fetched.contains(&(f.from, f.compound)) {
                         continue;
@@ -2033,9 +2656,15 @@ fn approach_work(
     });
     // P10.7 (ADR-059): a nuke that lands in the target kills every creep there, the squad's
     // too, so it waits at the rally until the landing.
+    // A siege breaker goes in only once judged ready since it entered the approach (P11.5,
+    // ADR-065): its body and life after the boosts.
+    let ready = s
+        .breaker
+        .as_deref()
+        .is_none_or(|b| matches!(b.ready, Some(Ok(()))));
     if hold {
         s.going_in = false;
-    } else if rallied {
+    } else if rallied && ready {
         s.going_in = true;
     }
     let inside = s.seen.iter().all(|m| m.pos.room_name() == s.target);
@@ -2161,6 +2790,10 @@ fn regroup(
 /// While walking, each healer heals the member with the most loss in reach (`heal` next to it,
 /// `rangedHeal` within 3), itself first on a tie.
 fn walk_heals(s: &Sortie, snap: &Snapshot, buffer: &mut IntentBuffer, commit: &mut Commit) {
+    // A breaker has no HEAL part, and a `heal` would block its `dismantle` (V44 to V46).
+    if s.breaker.is_some() {
+        return;
+    }
     let hurt: Vec<(CreepHandle, Position, u32)> = s
         .seen
         .iter()
@@ -2574,6 +3207,266 @@ fn leave_work(
     }
 }
 
+/// A siege breaker's fight (P11.5, ADR-065): ADR-063's breach and ADR-064's survival rules on this
+/// tick's read of the target room, then the orders. The `dismantle` goes only while the ally list
+/// is trusted (combat.md), and before the rules judge, so they weigh only a strike that was sent.
+/// The step goes as a raw `move`, with the creep pinned against the traffic manager: the breach
+/// steps onto tiles the room's grid still blocks (a rampart that just fell), which the traffic
+/// manager never enters. When the rules say leave, the sortie aborts and the breaker takes its
+/// first step out on this tick; its strike, sent already, costs the walk nothing (V48).
+///
+/// Out of the room in a fight phase, it was moved back across the edge after a tick it could not
+/// step off it (V151: a creep that ends a tick on an edge tile is moved to the next room): on that
+/// edge it holds, and the edge brings it in again. Elsewhere it walks to the landing. With no read
+/// or no grid this tick, it holds.
+#[allow(clippy::too_many_arguments)]
+fn breaker_fight(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    buffer: &mut IntentBuffer,
+    events: &mut Vec<SortieEvent>,
+    buildings: &mut Vec<Building>,
+    grid: &mut crate::movement::CostGrid,
+    scratch: &mut Option<Box<BreachScratch>>,
+    trusted: bool,
+    now: u32,
+    config: &Config,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) {
+    let room = s.target;
+    movement.want(room);
+    let Some(m) = s.seen.iter().find(|m| !m.spawning).copied() else {
+        return;
+    };
+    if m.pos.room_name() != room {
+        let at = Tile::of(m.pos);
+        let back = at
+            .side()
+            .and_then(|d| m.pos.room_name().checked_add(d.room_offset()))
+            == Some(room);
+        match s.landing {
+            Some(l) if !back => {
+                let _ = movement.request(
+                    snap,
+                    m.handle,
+                    MoveTo {
+                        target: l,
+                        range: 2,
+                        priority: MOVE_PRIORITY,
+                        tier: Tier::Critical,
+                    },
+                    mcfg,
+                    commit,
+                );
+            }
+            _ => movement.pin(snap, m.handle),
+        }
+        return;
+    }
+    let read = snap
+        .rooms
+        .row_of(room)
+        .and_then(|row| snap.rooms.sortie_reads().get(row).copied())
+        .unwrap_or_default();
+    let Some(run) = s.breaker.as_deref_mut() else {
+        return;
+    };
+    // A read that holds nothing would make everything the breach follows look gone (ADR-063).
+    if !read.read {
+        movement.pin(snap, m.handle);
+        return;
+    }
+    match movement.room_grid(room, mcfg, commit) {
+        Some((g, _)) => grid.copy_from(g),
+        None => {
+            movement.pin(snap, m.handle);
+            return;
+        }
+    }
+    room_buildings(snap, room, buildings);
+    let parts = body_of(snap, m.row);
+    let hits_max = u32::try_from(parts.len())
+        .unwrap_or(u32::MAX)
+        .saturating_mul(rustedscreep_consts::extra::BODYPART_HITS);
+    let (me, dismantle) = Breaker::of_body(
+        parts,
+        m.hits.unwrap_or(hits_max).min(hits_max),
+        m.ttl.unwrap_or(0),
+    );
+    let at = Tile::of(m.pos);
+    let view = View {
+        at,
+        fatigue: m.fatigue,
+        dismantle,
+        buildings,
+        whole: read.whole,
+        grid,
+        terrain: movement.room_terrain(room),
+        profile: crate::movement::profile(mcfg),
+    };
+    // A whole read plans (one to three searches, ADR-063's bench: about 0.1 to 0.26 ms natively,
+    // against about 20 ns a tick between plans): a heavy unit for the slicer, as a squad's.
+    if read.whole {
+        commit.heavy();
+    }
+    let scratch = scratch.get_or_insert_with(Box::default);
+    let mut orders = run.breach.tick(&view, &config.breaker, scratch);
+    // The strike first: one not sent is neither weighed by the rules nor taken for a fall.
+    if let Some(d) = orders.dismantle {
+        let sent = trusted
+            && buffer
+                .push(
+                    snap,
+                    m.handle,
+                    CreepIntent::Dismantle { target: d.handle },
+                    commit,
+                )
+                .is_ok();
+        if !sent {
+            run.breach.unsent(false, true);
+            orders.dismantle = None;
+        }
+    }
+    let survival = run.survival.get_or_insert_with(Survival::default);
+    let judgment = survival.judge(&view, &me, &run.breach, &orders, now, config);
+    run.judgment = Some(judgment);
+    if let Some(f) = orders.fell
+        && !matches!(f.known.kind, StructureType::Rampart | StructureType::Wall)
+    {
+        s.record.destroyed = s.record.destroyed.saturating_add(1);
+        s.record.value = s
+            .record
+            .value
+            .saturating_add(u64::from(f.known.kind.construction_cost().unwrap_or(0)));
+    }
+    // What the next read holds by id: the structures the breach and the rules name, each by the
+    // id of the read that last held it (ADR-063's and ADR-064's contracts). The passing
+    // candidates' ids are kept too, from the whole read that planned them: one usually comes into
+    // reach on a read that is not whole, which does not hold it (the combat-math audit).
+    let breach = &run.breach;
+    for k in to_read(breach).chain(breach.passing().iter().copied()) {
+        let key = k
+            .find(buildings)
+            .and_then(|b| snap.objects.key_of(b.handle));
+        match (run.ids.iter_mut().find(|(o, _)| *o == k), key) {
+            (Some(entry), Some(key)) => entry.1 = key,
+            (None, Some(key)) => run.ids.push((k, key)),
+            _ => {}
+        }
+    }
+    run.ids
+        .retain(|(k, _)| breach.passing().contains(k) || to_read(breach).any(|x| x == *k));
+    if let Rules::Leave(why) = judgment.verdict {
+        let abort = Abort::Breaker(why);
+        events.push(SortieEvent::Aborted {
+            home: s.home,
+            target: s.target,
+            phase: s.phase,
+            why: abort,
+        });
+        s.abort = Some(abort);
+        enter(s, Phase::Leave, now);
+        if !breaker_step_out(s, snap, movement, buffer, &config.breaker, commit) {
+            movement.pin(snap, m.handle);
+        }
+        return;
+    }
+    if let Some(to) = orders.step {
+        let sent = at.direction_to(to).is_some_and(|direction| {
+            buffer
+                .push(snap, m.handle, CreepIntent::Move { direction }, commit)
+                .is_ok()
+        });
+        if !sent {
+            run.breach.unsent(true, false);
+        }
+    }
+    movement.pin(snap, m.handle);
+}
+
+/// A breaker's next step out of its target room along the way its survival rules priced
+/// (the `out` field of [`BreakerRun`]): the farthest tile of it next to the breaker, as a raw
+/// `move` as in the fight, since the way may cross tiles the grid still blocks. Returns whether
+/// the way still leads it (a step ordered, or held by its fatigue); with no tile of the way next to
+/// it (pushed off it, out of the room, or no way known), or after `breaker.stuck_ticks` steps in a
+/// row that left it where it stood (a creep or a new structure on the way), the caller walks it
+/// home.
+fn breaker_step_out(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    buffer: &mut IntentBuffer,
+    cfg: &BreakerConfig,
+    commit: &mut Commit,
+) -> bool {
+    let Some(m) = s.seen.iter().find(|m| !m.spawning).copied() else {
+        return false;
+    };
+    let Some(run) = s.breaker.as_deref_mut() else {
+        return false;
+    };
+    if m.pos.room_name() != s.target {
+        run.out.clear();
+        return false;
+    }
+    let at = Tile::of(m.pos);
+    // A tick it was too tired to step leaves the count as it is.
+    if let Some(from) = run.out_from.take() {
+        run.out_stuck = if from == at {
+            run.out_stuck.saturating_add(1)
+        } else {
+            0
+        };
+    }
+    if run.out_stuck >= cfg.stuck_ticks.max(1) {
+        run.out.clear();
+        return false;
+    }
+    let Some(i) = run.out.iter().rposition(|t| t.range(at) <= 1) else {
+        run.out.clear();
+        return false;
+    };
+    let Some(&to) = run.out.get(i) else {
+        return false;
+    };
+    // The tile it steps to stays first until it stands there, so a step that fails is tried again.
+    run.out.drain(..i);
+    let Some(direction) = at.direction_to(to) else {
+        return false;
+    };
+    if m.fatigue == 0
+        && buffer
+            .push(snap, m.handle, CreepIntent::Move { direction }, commit)
+            .is_ok()
+    {
+        run.out_from = Some(at);
+    }
+    movement.pin(snap, m.handle);
+    true
+}
+
+/// A breaker's leave (P11.5, ADR-065): out of its target room along its way out
+/// ([`breaker_step_out`]), then home, where a spawn recycles it as it does the squads
+/// ([`leave_work`], ADR-058's "Leave and recycle").
+#[allow(clippy::too_many_arguments)]
+fn breaker_leave(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    movement: &mut Movement,
+    buffer: &mut IntentBuffer,
+    orders: &mut Vec<RecycleOrder>,
+    tier: Tier,
+    bcfg: &BreakerConfig,
+    mcfg: &MovementConfig,
+    commit: &mut Commit,
+) {
+    if !breaker_step_out(s, snap, movement, buffer, bcfg, commit) {
+        leave_work(s, snap, movement, buffer, orders, tier, mcfg, commit);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2605,6 +3498,7 @@ mod tests {
                 whole: true,
                 holder: None,
                 safe_mode: 0,
+                ..SortieRead::default()
             },
         );
         for (i, &kind) in kinds.iter().enumerate() {
@@ -2736,6 +3630,7 @@ mod tests {
             &mut movement,
             &cfg,
             &NUKES_MMO,
+            &crate::config::BREAKER_MMO,
             &SCOUT_MMO,
             &MOVEMENT_MMO,
             &mut commit,
@@ -2771,6 +3666,7 @@ mod tests {
             &mut movement,
             &off,
             &NUKES_MMO,
+            &crate::config::BREAKER_MMO,
             &SCOUT_MMO,
             &MOVEMENT_MMO,
             &mut commit,

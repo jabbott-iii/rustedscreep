@@ -2,8 +2,8 @@
 //! in its target room. [`Breach`] keeps a plan made with P11.2's targeting
 //! ([`super::breaker_target`]): the target, the way to the tile it is struck from (its post), and
 //! what must fall on that way, in order. Each tick [`Breach::tick`] takes the room as the snapshot
-//! read it and orders at most one `dismantle` and one step. Pure Rust: nothing calls it on a tick
-//! until P11.5's launch controller spawns a breaker.
+//! read it and orders at most one `dismantle` and one step. Pure Rust: the sorties call it each tick
+//! a breaker spends in its target room (P11.5, ADR-065, [`super::sorties`]).
 //!
 //! # One tick
 //!
@@ -334,9 +334,29 @@ impl Breach {
         &self.keep
     }
 
+    /// The passing candidates (module docs, "What it strikes"): economy structures within range 1
+    /// of the way that it strikes in passing; the caller keeps their ids for the tick one comes
+    /// into reach (`keep`).
+    pub fn passing(&self) -> &[Known] {
+        &self.passing
+    }
+
     /// Whether the breach needs a whole read next tick to plan (module docs, "Reads").
     pub fn wants_whole(&self) -> bool {
         self.replan || self.state == State::Waiting
+    }
+
+    /// What the caller did not send of this tick's [`Orders`] (P11.5, ADR-065, this module's
+    /// contract): a step not sent does not count as a failed step on the next tick, and a strike not
+    /// sent is not taken for the one that felled what the next read lacks. Call it after
+    /// [`Self::tick`], on the same tick.
+    pub fn unsent(&mut self, step: bool, strike: bool) {
+        if step {
+            self.stepped = None;
+        }
+        if strike {
+            self.struck = None;
+        }
     }
 
     /// The breaker's tick (module docs, "One tick").

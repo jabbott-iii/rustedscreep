@@ -137,10 +137,13 @@ pub enum Shape {
     Duo,
     /// Two attackers and two healers.
     Quad,
+    /// One siege breaker (P11.5, ADR-065): a sortie of one creep, planned by the breaker's body
+    /// solver (`offense::breaker`), never by [`plan`].
+    Breaker,
 }
 
 impl Shape {
-    /// The shapes a plan tries, the smaller first.
+    /// The shapes a squad's plan tries, the smaller first.
     pub const ALL: [Self; 2] = [Self::Duo, Self::Quad];
 
     /// Unit: creeps.
@@ -148,6 +151,7 @@ impl Shape {
         match self {
             Self::Duo => 1,
             Self::Quad => 2,
+            Self::Breaker => 0,
         }
     }
 
@@ -158,13 +162,17 @@ impl Shape {
 
     /// Unit: creeps.
     pub const fn members(self) -> u32 {
-        self.attackers() + self.healers()
+        match self {
+            Self::Breaker => 1,
+            _ => self.attackers() + self.healers(),
+        }
     }
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Duo => "duo",
             Self::Quad => "quad",
+            Self::Breaker => "breaker",
         }
     }
 }
@@ -941,6 +949,17 @@ pub fn check_stock(
     others: &[(RoomName, Stock)],
     fetches: &mut Vec<Fetch>,
 ) -> StockCheck {
+    check_loads(plan.loads(), home, home_stock, others, fetches)
+}
+
+/// [`check_stock`] for any plan's loads: a squad's or a siege breaker's (P11.5, ADR-065).
+pub fn check_loads(
+    loads: impl Iterator<Item = Load>,
+    home: RoomName,
+    home_stock: &Stock,
+    others: &[(RoomName, Stock)],
+    fetches: &mut Vec<Fetch>,
+) -> StockCheck {
     fetches.clear();
     let held = |stock: &Stock, c: ResourceType| {
         lab_resource(c)
@@ -948,7 +967,7 @@ pub fn check_stock(
             .unwrap_or(0)
     };
     let mut order: Vec<usize> = Vec::with_capacity(others.len());
-    for load in plan.loads() {
+    for load in loads {
         let c = load.compound;
         let mut need = load.units.saturating_sub(held(home_stock, c));
         if need == 0 {
