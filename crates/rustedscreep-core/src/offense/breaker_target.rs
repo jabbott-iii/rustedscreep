@@ -173,6 +173,8 @@ pub struct TargetScratch {
     dismantle: u32,
     /// The last search's plain step cost.
     plain: u8,
+    /// Tiles the searches give no way through, whatever stands on them ([`TargetScratch::close`]).
+    closed: Vec<Tile>,
 }
 
 impl Default for TargetScratch {
@@ -185,11 +187,20 @@ impl Default for TargetScratch {
             from: None,
             dismantle: 0,
             plain: 1,
+            closed: Vec::new(),
         }
     }
 }
 
 impl TargetScratch {
+    /// Closes `tiles` to the following searches, in place of the tiles closed before: no way
+    /// enters them, whatever stands there. P11.3's breach closes the tiles its steps failed into
+    /// (a creep stands there, which no read of the structures shows); none are closed by default.
+    pub fn close(&mut self, tiles: impl IntoIterator<Item = Tile>) {
+        self.closed.clear();
+        self.closed.extend(tiles);
+    }
+
     /// The cost of the cheapest way from the last search's start to `t`, or [`NO_WAY`].
     #[inline]
     pub fn distance(&self, t: Tile) -> u64 {
@@ -213,7 +224,8 @@ impl TargetScratch {
 /// V313) into `s` (module docs): `buildings` (the room's read, [`super::sorties`]'s
 /// `room_buildings`) are what stands on the tiles the grid blocks, broken at `dismantle` hits a
 /// tick, each tick priced as `plain`. `from` need not be walkable (an edge tile the breaker just
-/// entered on). [`way_to`], [`choose`], [`way`] and [`in_the_way`] read this search.
+/// entered on). No way enters a tile closed by [`TargetScratch::close`]. [`way_to`], [`choose`],
+/// [`way`] and [`in_the_way`] read this search.
 ///
 /// Uses: [`break_ticks`] (the inputs' constants there).
 pub fn search(
@@ -252,6 +264,11 @@ pub fn search(
             }
             _ => NO_WAY,
         };
+    }
+    for t in &s.closed {
+        if let Some(cell) = s.enter.get_mut(t.index()) {
+            *cell = NO_WAY;
+        }
     }
     s.dist.fill(NO_WAY);
     s.prev.fill(NO_TILE);
@@ -299,6 +316,12 @@ pub fn search(
 /// Whether `r` is a rampart on `tile` that a strike there hits first (V520).
 fn shields(r: &Building, tile: Tile) -> bool {
     r.kind == StructureType::Rampart && r.tile == tile && breakable(r)
+}
+
+/// Whether a rampart of `buildings` stands on `tile` and takes a strike at what stands under it
+/// first (V520).
+pub fn shielded(buildings: &[Building], tile: Tile) -> bool {
+    buildings.iter().any(|r| shields(r, tile))
 }
 
 /// The cost of the way to `buildings[index]` and its post, from the last [`search`] (module docs):

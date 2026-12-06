@@ -20,10 +20,10 @@ use StructureType as S;
 const ROOM: &str = "E5N5";
 
 /// A plain step's cost at the engine's rates (`MOVE_COST_PLAIN`).
-const PLAIN: u8 = MOVE_COST_PLAIN as u8;
+pub(super) const PLAIN: u8 = MOVE_COST_PLAIN as u8;
 
 /// A breaker of 10 unboosted WORK parts. Unit: hit points a tick.
-const DISMANTLE: u32 = 10 * DISMANTLE_POWER;
+pub(super) const DISMANTLE: u32 = 10 * DISMANTLE_POWER;
 
 /// Every structure type of the API (`StructureType`).
 const ALL: [StructureType; 21] = [
@@ -51,10 +51,10 @@ const ALL: [StructureType; 21] = [
 ];
 
 /// A seeded xorshift64, so every run sees the same values.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 7;
@@ -63,20 +63,20 @@ impl Rng {
         x
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 }
 
-fn room() -> RoomName {
+pub(super) fn room() -> RoomName {
     ROOM.parse().expect("room")
 }
 
-fn tile(x: u8, y: u8) -> Tile {
+pub(super) fn tile(x: u8, y: u8) -> Tile {
     Tile::new(x, y).expect("tile")
 }
 
-fn rates() -> CostProfile {
+pub(super) fn rates() -> CostProfile {
     let c = |v: u32| u8::try_from(v).expect("small");
     CostProfile {
         road: c(MOVE_COST_ROAD),
@@ -98,19 +98,19 @@ fn broken(hits: u32) -> u64 {
 }
 
 /// Object handles for the buildings of a test: pushed into a snapshot's objects.
-struct Handles {
+pub(super) struct Handles {
     snap: Snapshot,
     next: u128,
 }
 
 impl Handles {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut snap = Snapshot::default();
         snap.begin(TickContext::default());
         Self { snap, next: 1 }
     }
 
-    fn handle(&mut self, t: Tile) -> ObjectHandle {
+    pub(super) fn handle(&mut self, t: Tile) -> ObjectHandle {
         self.next += 1;
         let pos = Position::new(
             RoomCoordinate::new(t.x()).expect("x"),
@@ -132,7 +132,7 @@ impl Handles {
             .expect("pushed")
     }
 
-    fn building(&mut self, kind: StructureType, t: Tile, hits: u32) -> Building {
+    pub(super) fn building(&mut self, kind: StructureType, t: Tile, hits: u32) -> Building {
         Building {
             handle: self.handle(t),
             kind,
@@ -147,7 +147,12 @@ impl Handles {
 /// The room's grid over `raw` terrain (row-major bytes: 0 plain, 1 wall, 2 swamp) for
 /// `buildings`, each another player's, its rampart public where `public` says so, as the movement
 /// grid blocks them (V313).
-fn grid_with(raw: &[u8], buildings: &[Building], public: &[bool], roads: &[Tile]) -> CostGrid {
+pub(super) fn grid_with(
+    raw: &[u8],
+    buildings: &[Building],
+    public: &[bool],
+    roads: &[Tile],
+) -> CostGrid {
     let terrain = TerrainGrid::from_row_major(raw).expect("length");
     let objects: Vec<(Tile, Footprint)> = buildings
         .iter()

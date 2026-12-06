@@ -128,12 +128,22 @@
 //! each rampart or wall on the way costing its ticks to dismantle as plain steps and the target's
 //! own hits left out ("The way only"); it keeps the target it has unless another's way costs
 //! `breaker.retarget_pct` less ("Switch when much cheaper"), and lists what must fall on the way.
+//!
+//! [`breaker_breach`] (P11.3, ADR-063) runs the breaker's tick in its target room: it plans with
+//! the targeting on each whole read of the room, strikes what must fall in order (a rampart before
+//! what it shields), steps along the way once nothing that must fall stands on the next tile, and
+//! strikes an economy structure in reach in passing while it walks (the user's "Economy in
+//! reach"). After `breaker.stuck_ticks` failed steps into one tile it plans around that tile ("Wait,
+//! then go around"). It names what each partial read must hold, so a fall is seen the tick after.
 
 pub mod allies;
 pub mod boosts;
 #[cfg(test)]
 mod boosts_tests;
 pub mod breaker;
+pub mod breaker_breach;
+#[cfg(test)]
+mod breaker_breach_tests;
 pub mod breaker_target;
 #[cfg(test)]
 mod breaker_target_tests;

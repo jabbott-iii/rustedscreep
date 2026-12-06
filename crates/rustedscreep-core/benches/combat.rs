@@ -4,12 +4,14 @@
 //! tower choice); and the offense combat simulation's verdict (P10.5, `offense::judge`) on the
 //! boost plan of a home against a target the atlas counts, every defense played; and the siege
 //! breaker's targeting (P11.2, `offense::breaker_target`): one search over a walled base and the
-//! choice of its nearest economy structure. Run with `cargo bench -p rustedscreep-core --bench
-//! combat`.
+//! choice of its nearest economy structure; and its breach (P11.3, `offense::breaker_breach`): a
+//! fresh breach's tick that plans on a whole read of that base, the tick that plans around a tile
+//! its steps failed into, and a tick on a partial read that does not plan. Run with
+//! `cargo bench -p rustedscreep-core --bench combat`.
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use rustedscreep_consts::{
     Part, Position, ResourceType, RoomCoordinate, RoomName, StructureType, TOWER_CAPACITY,
     TOWER_ENERGY_COST, TOWER_POWER_ATTACK,
@@ -298,6 +300,75 @@ fn breaker_target(c: &mut Criterion) {
             );
             black_box(choose(&buildings, None, &room, 25, &scratch))
         })
+    });
+    g.finish();
+
+    use rustedscreep_core::config::BREAKER_MMO;
+    use rustedscreep_core::offense::breaker_breach::{Breach, BreachScratch, View};
+    let profile = CostProfile {
+        road: c8(MOVE_COST_ROAD),
+        plain,
+        swamp: c8(MOVE_COST_SWAMP),
+    };
+    let whole = View {
+        at: from,
+        fatigue: 0,
+        dismantle,
+        buildings: &buildings,
+        whole: true,
+        grid: &room,
+        terrain: Some(&terrain),
+        profile,
+    };
+    let partial = View {
+        fatigue: 1,
+        buildings: &[],
+        whole: false,
+        ..whole
+    };
+    let mut bs = BreachScratch::default();
+    let mut g = c.benchmark_group("breaker-breach");
+    // A fresh breach on a whole read: what fell (nothing), the search, the choice, the way and what
+    // must fall, the passing candidates, and the orders.
+    g.bench_function("plan-tick-walled-base", |b| {
+        b.iter_batched(
+            Breach::default,
+            |mut br| {
+                let o = br.tick(black_box(&whole), &BREAKER_MMO, &mut bs);
+                (br, o)
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    // A step that failed `breaker.stuck_ticks` times (the breaker stays on its tile), then the
+    // whole read it asks for: the search, the search with the tile closed, and the way of the one
+    // kept, the most a tick plans.
+    let mut stuck = Breach::default();
+    stuck.tick(&whole, &BREAKER_MMO, &mut bs);
+    let held = View {
+        fatigue: 0,
+        ..partial
+    };
+    for _ in 0..BREAKER_MMO.stuck_ticks {
+        stuck.tick(&held, &BREAKER_MMO, &mut bs);
+    }
+    assert!(stuck.wants_whole(), "stuck");
+    g.bench_function("detour-tick-walled-base", |b| {
+        b.iter_batched(
+            || stuck.clone(),
+            |mut br| {
+                let o = br.tick(black_box(&whole), &BREAKER_MMO, &mut bs);
+                (br, o)
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    // A partial read holding nothing it named (the breaker on the edge, its first barrier far), tired
+    // so it orders no step: what every tick between plans costs.
+    let mut breach = Breach::default();
+    breach.tick(&whole, &BREAKER_MMO, &mut bs);
+    g.bench_function("partial-tick-walled-base", |b| {
+        b.iter(|| black_box(breach.tick(black_box(&partial), &BREAKER_MMO, &mut bs)))
     });
     g.finish();
 }

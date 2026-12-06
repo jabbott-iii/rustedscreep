@@ -776,6 +776,23 @@ offense item spends only through them. Off by default (`offense.enabled`).
   walled base, into reused scratch arrays. It keeps the current target unless another's way costs at least
   `breaker.retarget_pct` less ("Switch when much cheaper"), and lists what must fall on the way, ramparts first. Nothing
   calls it on a tick before P11.5 launches a breaker.
+- Siege breaker breach (P11.3, ADR-063, `offense::breaker_breach`): each tick in the target room, `Breach::tick` orders
+  at most one `dismantle` and one step from a plan made with P11.2's targeting. It strikes the first structure in the
+  plan's order that must fall within range 1 (a rampart before what it covers, the target last), and otherwise, in
+  passing, the economy structure within range 1 that no rampart shields and that falls soonest (the user's "Economy in
+  reach"; never towers or other defensive structures). It steps along the way when its fatigue is 0 and nothing that
+  must fall stands on the next tile; the strike lands from the tile it stood on, since moves resolve after the tick's
+  other intents (V48). It follows structures by tile and type, since the snapshot's handles change between reads, and
+  names what the next partial read must hold (`Breach::keep`), so a fall is seen on the next tick; tiles of fallen
+  barriers stay open in its searches until the room's grid catches up. It plans again on each whole read (the margin
+  keeps the target) and asks for one (`Breach::wants_whole`) when the target falls, when it stands off its way, and
+  after `breaker.stuck_ticks` failed steps into one tile (a creep holds it), when it plans with that tile closed
+  (`TargetScratch::close`: no way through it) and takes the way around only within `breaker.detour_steps` plain steps
+  of the open way's cost (the user's "Wait, then go around" and "Cap in steps"). A way around once taken holds until the
+  target falls, checked against the cap on every plan; a refused one leaves the breaker stepping into the tile each tick,
+  with no further whole read asked for. Natively about 108 µs for a tick that plans over a walled base, 259 µs for one
+  that weighs a way around, and 20 ns for one that does not plan. Nothing calls it on a tick before P11.5 launches a
+  breaker.
 - Sorties (P10.6, ADR-058, `offense::sortie` and `offense::sorties`): the state machine stage → boost → approach → breach →
   clear → leave (`sortie::next`, pure, each phase with its exit and explicit aborts; every abort and the clear leave). One
   sortie at a time (`offense.max_sorties`). The Optional `launch` job (every `offense.launch_ticks`, in the offense CPU share)

@@ -1726,6 +1726,28 @@ pub struct BreakerConfig {
     /// never left there. Default 25. Unit: percent. Safe range 0 to 100 (0: any cheaper way; 100: only a structure
     /// it can strike from where it stands).
     pub retarget_pct: u32,
+    /// The failed steps in a row into one tile after which the breaker goes around it (P11.3,
+    /// ADR-063, the user's "Wait, then go around"): a step fails when a creep stands on the tile
+    /// and does not move away, which no read of the room's structures shows and the breaker cannot
+    /// dismantle. The next whole read then plans with that tile closed, and a way around once
+    /// taken holds until the target falls; with no way around within `breaker.detour_steps`, it
+    /// keeps the way and waits, stepping into the tile each tick, and the caller's own whole reads
+    /// weigh the way around again after as many failed steps more. So a defender in a broken gap
+    /// costs at most one whole read the caller did not plan, and a second search on the plans that
+    /// weigh or hold a way around. Default 3. Unit: failed steps.
+    /// Safe range 1 to 100 (1: around at the first failed step; above about 100 the breaker idles
+    /// a large share of its life before it goes around).
+    pub stuck_ticks: u32,
+    /// The most a way around the tiles the breaker's steps failed into may cost beyond the open way,
+    /// the way with no tile closed (P11.3, ADR-063, the user's "Cap in steps"), in plain steps (each
+    /// the movement profile's plain cost, `MOVE_COST_PLAIN` by default). Walls can be dismantled, so
+    /// closing a tile almost always leaves some way, often through a wall of millions of hits that
+    /// would outlast the breaker; past this cap it keeps its way and waits. Every plan checks the
+    /// ways around it holds against the same cap and drops them past it. 20 is about 20 ticks at the body
+    /// solver's MOVE parts (one plain step a tick, `breaker.route_slack_pct`). Default 20. Unit:
+    /// plain steps. Safe range 0 to 200 (0: only a way around that costs no more; 200: four room
+    /// widths of plain steps).
+    pub detour_steps: u32,
 }
 
 /// Breaker values for the official MMO.
@@ -1733,6 +1755,8 @@ pub const BREAKER_MMO: BreakerConfig = BreakerConfig {
     route_slack_pct: 25,
     intel_approach_steps: 10,
     retarget_pct: 25,
+    stuck_ticks: 3,
+    detour_steps: 20,
 };
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
@@ -1992,7 +2016,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 269;
+pub const FIELD_COUNT: usize = 271;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2809,6 +2833,8 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         true
     ),
     number!(breaker, "BreakerConfig", retarget_pct, 0, 100, true),
+    number!(breaker, "BreakerConfig", stuck_ticks, 1, 100, true),
+    number!(breaker, "BreakerConfig", detour_steps, 0, 200, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3402,6 +3428,8 @@ mod tests {
             route_slack_pct: _,
             intel_approach_steps: _,
             retarget_pct: _,
+            stuck_ticks: _,
+            detour_steps: _,
         } = BREAKER_MMO;
         let expected: [(&str, &[&str]); 32] = [
             (
@@ -3787,7 +3815,13 @@ mod tests {
             ),
             (
                 "breaker",
-                &["route_slack_pct", "intel_approach_steps", "retarget_pct"],
+                &[
+                    "route_slack_pct",
+                    "intel_approach_steps",
+                    "retarget_pct",
+                    "stuck_ticks",
+                    "detour_steps",
+                ],
             ),
         ];
         let mut total = 0;
