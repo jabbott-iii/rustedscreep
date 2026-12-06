@@ -135,6 +135,15 @@
 //! strikes an economy structure in reach in passing while it walks (the user's "Economy in
 //! reach"). After `breaker.stuck_ticks` failed steps into one tile it plans around that tile ("Wait,
 //! then go around"). It names what each partial read must hold, so a fall is seen the tick after.
+//!
+//! [`breaker_survival`] (P11.4, ADR-064) judges each of those ticks whether the breaker stays or
+//! leaves for good, to be recycled at home (the user's "Leave and recycle"). It leaves with no WORK
+//! part left, once its TOUGH parts' hits are spent, after `breaker.payoff_ticks` ticks of strikes
+//! that took no hits off ("Stalled strikes"), or when the body solver's bound, run from where it
+//! stands against the worst the towers can do, says its TOUGH hits or its life run out before the
+//! target falls ("Worst defender"). Fire the towers cannot account for joins that bound. After a
+//! kill it starts the next target only with a reserve held back: the walk out of the room under
+//! every tower's fire, plus `breaker.no_regrets_pct` of it ("Reserve after the kill").
 
 pub mod allies;
 pub mod boosts;
@@ -144,6 +153,9 @@ pub mod breaker;
 pub mod breaker_breach;
 #[cfg(test)]
 mod breaker_breach_tests;
+pub mod breaker_survival;
+#[cfg(test)]
+mod breaker_survival_tests;
 pub mod breaker_target;
 #[cfg(test)]
 mod breaker_target_tests;

@@ -515,7 +515,7 @@ pub fn latest_fall(
 }
 
 /// `value × pct / 100`, rounded up. Unit: that of `value`.
-fn scaled(value: u32, pct: u32) -> u32 {
+pub(crate) fn scaled(value: u32, pct: u32) -> u32 {
     let v = u64::from(value)
         .saturating_mul(u64::from(pct))
         .div_ceil(100);
@@ -523,27 +523,33 @@ fn scaled(value: u32, pct: u32) -> u32 {
 }
 
 /// The towers' fire and repair, each with the margin, in the order a defender repairs with them
-/// first: the most repair for the fire it gives up (module docs).
-struct Towers {
-    /// `(fire, repair)` of each tower, in that order.
-    each: [(u32, u32); MAX_TOWERS],
+/// first: the most repair for the fire it gives up (module docs); and the fire no tower count
+/// bounds ([`Towers::with_extra`]), last.
+pub(crate) struct Towers {
+    /// `(fire, repair)` of each tower, in that order, then the extra fire's `(extra, 0)`.
+    each: [(u32, u32); MAX_TOWERS + 1],
     count: usize,
     all_fire: u32,
     all_repair: u32,
+    /// The extra fire a tick ([`Towers::with_extra`]). Unit: hit points.
+    extra: u32,
 }
 
 impl Towers {
-    fn new(towers: &[TowerFire], margin: u32) -> Self {
+    /// The first [`MAX_TOWERS`] of `towers`, each times `margin` percent.
+    pub(crate) fn new(towers: &[TowerFire], margin: u32) -> Self {
         let mut out = Self {
-            each: [(0, 0); MAX_TOWERS],
+            each: [(0, 0); MAX_TOWERS + 1],
             count: 0,
             all_fire: 0,
             all_repair: 0,
+            extra: 0,
         };
         // A tower that neither fires nor repairs changes nothing, and would leave the sort below
         // without a total order.
         let acting = towers
             .iter()
+            .take(MAX_TOWERS)
             .map(|t| (scaled(t.fire, margin), scaled(t.repair, margin)))
             .filter(|&(fire, repair)| fire > 0 || repair > 0);
         for (slot, (fire, repair)) in out.each.iter_mut().zip(acting) {
@@ -559,6 +565,22 @@ impl Towers {
             });
         }
         out
+    }
+
+    /// Adds `extra` hits of fire on every tick, after the margin, that no tower's choice trades for
+    /// repair: the survival rules' fire seen beyond the towers' (ADR-064). It fires on every tick of
+    /// the approach and of the kill, and it repairs nothing, so a defender never gives it up for
+    /// repair ([`Towers::most_fire`] skips it). The solver adds none.
+    pub(crate) fn with_extra(mut self, extra: u32) -> Self {
+        if extra > 0
+            && let Some(slot) = self.each.get_mut(self.count)
+        {
+            *slot = (extra, 0);
+            self.count += 1;
+            self.all_fire = self.all_fire.saturating_add(extra);
+            self.extra = extra;
+        }
+        self
     }
 
     fn each(&self) -> &[(u32, u32)] {
@@ -714,12 +736,123 @@ struct Held {
     ticks: u32,
 }
 
+/// A breaker as [`fight`] judges it: the plan's shape in the solver, its state now in the survival
+/// rules (ADR-064).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fighter {
+    /// The TOUGH hits it may spend before the WORK parts lose hits. Unit: hit points.
+    pub tough_hits: u32,
+    /// The TOUGH damage ratio in hundredths (100 unboosted).
+    pub ratio: u32,
+    /// The dismantle a tick. Unit: hit points.
+    pub dismantle: u32,
+    /// The parts that weigh: TOUGH and WORK, dead ones too (V284). Unit: parts.
+    pub weight: u32,
+    /// The MOVE parts. Unit: parts.
+    pub moves: u32,
+    /// The MOVE boost's `fatigue` multiplier, 1 unboosted.
+    pub fatigue: u32,
+    /// Ticks before the approach's first step on the tile it stands on, under `lead_fire` (the
+    /// survival rules' wait for its fatigue, and the tick it leaves; 0 in the solver, whose walk
+    /// starts out of every tower's fire). They count as approach. Unit: ticks.
+    pub lead: u32,
+    /// Every tower's fire on that tile, before the margin. Unit: hit points.
+    pub lead_fire: u32,
+}
+
+/// What [`fight`] finds when the approach leaves TOUGH hits and the objective can fall.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fought {
+    /// The ticks of the lead and the approach. Unit: ticks.
+    pub approach_ticks: u32,
+    /// The TOUGH hits the lead and the approach take under every tower's fire. Unit: hit points.
+    pub approach_loss: u32,
+    /// The TOUGH hits left after them. Unit: hit points.
+    pub left: u32,
+    /// The most ticks at the post the objective can take to fall, its fall included (module docs,
+    /// condition 1). Unit: ticks.
+    pub etk_latest: u32,
+    /// The most TOUGH hits the fire can cost before the tick it falls (module docs, condition 2).
+    /// Unit: hit points.
+    pub worst: u64,
+    /// The ticks the TOUGH hits left take every tower's fire with the WORK parts whole. Unit: ticks.
+    pub survival: u32,
+}
+
+/// Why [`fight`] finds no fall to weigh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// The lead and the approach alone take more than the TOUGH hits.
+    Approach,
+    /// Nothing bounds the objective's fall: every tower's repair at least matches the dismantle.
+    Never,
+}
+
+/// The fight of `f` against `towers` over `approach` then `objective` (module docs): the lead and
+/// the approach under every tower's full fire, then the objective's latest fall and the worst fire
+/// before it. Whether it holds is the caller's: [`Fought::etk_latest`] within its ticks and
+/// [`Fought::worst`] within [`Fought::left`]. Past `limit` ticks at the post (the caller's ticks,
+/// when it checks them first), the worst fire is not summed: [`Fought::worst`] is `u64::MAX`.
+///
+/// Uses: [`step_ticks`], [`tough_loss`], [`survival_ticks`], [`standing_hits`],
+/// [`latest_standing`] (with [`latest_fall`]), [`worst_loss`].
+pub(crate) fn fight(
+    f: &Fighter,
+    towers: &Towers,
+    approach: &[Exposed],
+    objective: &[Breach],
+    margin: u32,
+    limit: u32,
+) -> Result<Fought, Unheld> {
+    let per_tick =
+        |fire: u32| tough_loss(scaled(fire, margin).saturating_add(towers.extra), f.ratio);
+    let mut approach_ticks = f.lead;
+    let mut approach_loss = f.lead.saturating_mul(per_tick(f.lead_fire));
+    if approach_loss > f.tough_hits {
+        return Err(Unheld::Approach);
+    }
+    for step in approach {
+        let t = step_ticks(f.weight, step.ground.cost(), f.moves, f.fatigue);
+        approach_ticks = approach_ticks.saturating_add(t);
+        approach_loss = approach_loss.saturating_add(t.saturating_mul(per_tick(step.fire)));
+        if approach_loss > f.tough_hits {
+            return Err(Unheld::Approach);
+        }
+    }
+    let left = f.tough_hits.saturating_sub(approach_loss);
+    // What every tower could have restored to the objective while the breaker walked in.
+    let restored = towers.all_repair.saturating_mul(approach_ticks);
+    let hits = standing_hits(objective, restored, f.dismantle);
+    let latest = latest_standing(
+        f.dismantle,
+        towers.all_repair,
+        objective,
+        hits,
+        approach_ticks,
+    )
+    .ok_or(Unheld::Never)?;
+    let etk_latest = u32::try_from(latest.saturating_add(1)).map_err(|_| Unheld::Never)?;
+    Ok(Fought {
+        approach_ticks,
+        approach_loss,
+        left,
+        etk_latest,
+        // The kill tick's dismantle runs before its fire lands (V278), so the ticks before it
+        // count.
+        worst: if etk_latest > limit {
+            u64::MAX
+        } else {
+            worst_loss(f.dismantle, towers, hits, latest, f.ratio)
+        },
+        survival: survival_ticks(left, tough_loss(towers.all_fire, f.ratio)),
+    })
+}
+
 /// Whether `s` holds against `towers` on `input`'s approach and objective (module docs), and its
 /// figures if so.
 ///
-/// Uses: rustedscreep_consts::{CREEP_LIFE_TIME, DISMANTLE_POWER}, BODYPART_HITS; [`step_ticks`],
-/// [`tough_loss`], [`survival_ticks`], [`standing_hits`], [`latest_standing`] (with
-/// [`latest_fall`]), [`worst_loss`].
+/// Uses: rustedscreep_consts::{CREEP_LIFE_TIME, DISMANTLE_POWER}, BODYPART_HITS; [`fight`],
+/// [`kill_ticks`].
 fn holds(s: &Shape, towers: &Towers, input: &BreakerInput<'_>, margin: u32) -> Option<Held> {
     let weight = s.tough.saturating_add(s.work);
     let walk = input.route.ticks(weight, s.moves, s.fatigue);
@@ -728,44 +861,27 @@ fn holds(s: &Shape, towers: &Towers, input: &BreakerInput<'_>, margin: u32) -> O
         .work
         .saturating_mul(DISMANTLE_POWER)
         .saturating_mul(s.dismantle);
-    let tough_hits = s.tough.saturating_mul(BODYPART_HITS);
-    let mut approach_loss = 0u32;
-    let mut approach_ticks = 0u32;
-    for step in input.approach {
-        let t = step_ticks(weight, step.ground.cost(), s.moves, s.fatigue);
-        approach_ticks = approach_ticks.saturating_add(t);
-        let each = tough_loss(scaled(step.fire, margin), s.ratio);
-        approach_loss = approach_loss.saturating_add(t.saturating_mul(each));
-        if approach_loss > tough_hits {
-            return None;
-        }
-    }
-    let left = tough_hits - approach_loss;
-    // What every tower could have restored to the objective while the breaker walked in.
-    let restored = towers.all_repair.saturating_mul(approach_ticks);
-    let hits = standing_hits(input.objective, restored, dismantle);
-    let latest = latest_standing(
+    let f = Fighter {
+        tough_hits: s.tough.saturating_mul(BODYPART_HITS),
+        ratio: s.ratio,
         dismantle,
-        towers.all_repair,
-        input.objective,
-        hits,
-        approach_ticks,
-    )?;
-    let etk_latest = u32::try_from(latest.saturating_add(1)).ok()?;
-    if etk_latest > ticks {
-        return None;
-    }
-    // The kill tick's dismantle runs before its fire lands (V278), so the ticks before it count.
-    if worst_loss(dismantle, towers, hits, latest, s.ratio) > u64::from(left) {
+        weight,
+        moves: s.moves,
+        fatigue: s.fatigue,
+        lead: 0,
+        lead_fire: 0,
+    };
+    let out = fight(&f, towers, input.approach, input.objective, margin, ticks).ok()?;
+    if out.etk_latest > ticks || out.worst > u64::from(out.left) {
         return None;
     }
     Some(Held {
         dismantle,
         walk,
-        approach_loss,
+        approach_loss: out.approach_loss,
         etk: kill_ticks(dismantle, 0, input.objective)?,
-        etk_latest,
-        survival: survival_ticks(left, tough_loss(towers.all_fire, s.ratio)),
+        etk_latest: out.etk_latest,
+        survival: out.survival,
         ticks,
     })
 }

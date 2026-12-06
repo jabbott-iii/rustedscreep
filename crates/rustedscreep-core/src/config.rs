@@ -1704,9 +1704,9 @@ pub const NUKES_MMO: NukesConfig = NukesConfig {
 };
 
 /// The siege breaker (ROADMAP P11, SPEC §4b, ADR-061, `offense::breaker`): one creep of TOUGH, WORK
-/// and MOVE parts that dismantles the nearest enemy economy structure. P11.1 adds the body solver's
-/// values; the launch's cooldown, caps and gates and the "no regrets" threshold come with P11.4 and
-/// P11.5. `docs/TUNING.md` gives each one's rationale and safe range.
+/// and MOVE parts that dismantles the nearest enemy economy structure. P11.1 to P11.4 add the body
+/// solver's, the targeting's, the breach's and the survival rules' values; the launch's cooldown,
+/// caps and gates come with P11.5. `docs/TUNING.md` gives each one's rationale and safe range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BreakerConfig {
     /// The most the breaker's walk of its route may take beyond one step a tick, in percent of its
@@ -1748,6 +1748,26 @@ pub struct BreakerConfig {
     /// plain steps. Safe range 0 to 200 (0: only a way around that costs no more; 200: four room
     /// widths of plain steps).
     pub detour_steps: u32,
+    /// The "no regrets" threshold (P11.4, ADR-064, the user's "Reserve after the kill"): once the
+    /// breaker has destroyed a target, it starts the next one only while its TOUGH hits left cover
+    /// the next fight's worst fire and, held back, the walk out of the room under every tower's
+    /// fire (`offense.fire_margin_pct` included) plus this share of it; otherwise it leaves. The
+    /// walk out starts with one tick on the tile it leaves from (the kill tick, whose fire lands
+    /// after the strike that fells the target, V278, or a tick spent waiting for its next plan).
+    /// The first target is finished as its plan sized it (ADR-061's "Kill, then the rules"). The
+    /// default, 25, is a guess: it covers a few steps of the walk out lost to a creep in the way.
+    /// Unit: percent of the walk out's TOUGH hits. Safe range 0 to 400 (0: exactly the walk out's
+    /// fire as the model counts it, margin included; 400: five times it, leaving after the first
+    /// kill but for a short, quiet walk).
+    pub no_regrets_pct: u32,
+    /// The ticks of strikes in a row that take no hits off what the breaker strikes (no new low and
+    /// no fall) after which it leaves as not paying off (P11.4, ADR-064, the user's "Stalled
+    /// strikes"). The survival rules already require its dismantle to beat every tower's repair,
+    /// so each strike should take hits off; a stall means what the model leaves out, such as a
+    /// power creep's `PWR_FORTIFY` on a rampart (V519), creeps repairing, or a rebuild. Default 10.
+    /// Unit: ticks of strikes. Safe range 1 to 1500 (`CREEP_LIFE_TIME`; 1: the first strike with
+    /// no new low).
+    pub payoff_ticks: u32,
 }
 
 /// Breaker values for the official MMO.
@@ -1757,6 +1777,8 @@ pub const BREAKER_MMO: BreakerConfig = BreakerConfig {
     retarget_pct: 25,
     stuck_ticks: 3,
     detour_steps: 20,
+    no_regrets_pct: 25,
+    payoff_ticks: 10,
 };
 
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
@@ -2016,7 +2038,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 271;
+pub const FIELD_COUNT: usize = 273;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2835,6 +2857,15 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(breaker, "BreakerConfig", retarget_pct, 0, 100, true),
     number!(breaker, "BreakerConfig", stuck_ticks, 1, 100, true),
     number!(breaker, "BreakerConfig", detour_steps, 0, 200, true),
+    number!(breaker, "BreakerConfig", no_regrets_pct, 0, 400, true),
+    number!(
+        breaker,
+        "BreakerConfig",
+        payoff_ticks,
+        1,
+        CREEP_LIFE_TIME,
+        true
+    ),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3430,6 +3461,8 @@ mod tests {
             retarget_pct: _,
             stuck_ticks: _,
             detour_steps: _,
+            no_regrets_pct: _,
+            payoff_ticks: _,
         } = BREAKER_MMO;
         let expected: [(&str, &[&str]); 32] = [
             (
@@ -3821,6 +3854,8 @@ mod tests {
                     "retarget_pct",
                     "stuck_ticks",
                     "detour_steps",
+                    "no_regrets_pct",
+                    "payoff_ticks",
                 ],
             ),
         ];

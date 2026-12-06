@@ -6,7 +6,8 @@
 //! breaker's targeting (P11.2, `offense::breaker_target`): one search over a walled base and the
 //! choice of its nearest economy structure; and its breach (P11.3, `offense::breaker_breach`): a
 //! fresh breach's tick that plans on a whole read of that base, the tick that plans around a tile
-//! its steps failed into, and a tick on a partial read that does not plan. Run with
+//! its steps failed into, and a tick on a partial read that does not plan; and its survival rules
+//! (P11.4, `offense::breaker_survival`): a tick's judgment on a partial read of that base. Run with
 //! `cargo bench -p rustedscreep-core --bench combat`.
 
 use std::hint::black_box;
@@ -369,6 +370,77 @@ fn breaker_target(c: &mut Criterion) {
     breach.tick(&whole, &BREAKER_MMO, &mut bs);
     g.bench_function("partial-tick-walled-base", |b| {
         b.iter(|| black_box(breach.tick(black_box(&partial), &BREAKER_MMO, &mut bs)))
+    });
+    g.finish();
+
+    // The survival rules (P11.4) on the same base with its six towers armed: the breach planned on
+    // a whole read, the rules' first tick on it, then a tick on a partial read holding what must
+    // fall (`to_read`): the fight from now over the way and what must fall, before any kill; and
+    // the same tick told a target fell, so it also prices the reserve for a new target, from that
+    // target's post back along the way (a long walk out: the trail is the entry tile alone).
+    use rustedscreep_core::config::MMO;
+    use rustedscreep_core::offense::breaker_breach::{Fell, Known, Orders};
+    use rustedscreep_core::offense::breaker_survival::{Breaker, Survival, to_read};
+    let armed: Vec<Building> = buildings
+        .iter()
+        .map(|b| Building {
+            energy: if b.kind == StructureType::Tower {
+                TOWER_CAPACITY
+            } else {
+                b.energy
+            },
+            ..*b
+        })
+        .collect();
+    let whole = View {
+        buildings: &armed,
+        ..whole
+    };
+    // 20 TOUGH parts boosted with XGHO2 (damage ×0.3), 20 WORK, 10 MOVE boosted with XZHO2
+    // (fatigue ×4).
+    let me = Breaker {
+        hits: 50 * 100,
+        parts: 50,
+        tough: 20,
+        ratio: 30,
+        weight: 40,
+        moves: 10,
+        fatigue_mult: 4,
+        ticks_to_live: 1200,
+    };
+    let cfg = MMO.config;
+    let mut breach = Breach::default();
+    let first = breach.tick(&whole, &BREAKER_MMO, &mut bs);
+    let mut sv = Survival::default();
+    sv.judge(&whole, &me, &breach, &first, 0, &cfg);
+    let keep: Vec<Known> = to_read(&breach).collect();
+    let read: Vec<Building> = armed
+        .iter()
+        .filter(|b| keep.contains(&Known::of(b)))
+        .copied()
+        .collect();
+    let partial = View {
+        fatigue: 1,
+        buildings: &read,
+        whole: false,
+        ..whole
+    };
+    let orders = breach.tick(&partial, &BREAKER_MMO, &mut bs);
+    let mut g = c.benchmark_group("breaker-survival");
+    g.bench_function("judge-partial-tick-walled-base", |b| {
+        b.iter(|| black_box(sv.judge(black_box(&partial), &me, &breach, &orders, 1, &cfg)))
+    });
+    let target = breach.aim().expect("a target").target;
+    let fell = Orders {
+        fell: Some(Fell {
+            known: target,
+            passing: false,
+            target: true,
+        }),
+        ..orders
+    };
+    g.bench_function("judge-after-a-kill-walled-base", |b| {
+        b.iter(|| black_box(sv.judge(black_box(&partial), &me, &breach, &fell, 1, &cfg)))
     });
     g.finish();
 }

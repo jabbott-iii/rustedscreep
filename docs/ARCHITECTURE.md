@@ -793,6 +793,19 @@ offense item spends only through them. Off by default (`offense.enabled`).
   with no further whole read asked for. Natively about 108 µs for a tick that plans over a walled base, 259 µs for one
   that weighs a way around, and 20 ns for one that does not plan. Nothing calls it on a tick before P11.5 launches a
   breaker.
+- Siege breaker survival (P11.4, ADR-064, `offense::breaker_survival`): after each breach tick, on the same read,
+  `Survival::judge` decides whether the breaker stays or leaves for good, to be recycled at home (the user's "Leave and
+  recycle"). In order, it leaves with no WORK part left; with its TOUGH parts' hits spent; after `breaker.payoff_ticks`
+  ticks of strikes that took no hits off ("Stalled strikes"); and when ADR-061's bound, run from where it stands
+  (`breaker::fight`: its fatigue's wait, the way still to walk, then what must still fall against every tower's worst mix
+  of fire and repair), finds its TOUGH hits, its life, or the dismantle against the repair short ("Worst defender"). Fire
+  beyond what the towers could land, worked back from the hits it lost, joins that bound. After a kill it starts the next
+  target only with a reserve held back: the walk out under every tower's fire, from that target's post (the kill tick
+  there first) back along its trail to the edge tile it entered by, plus `breaker.no_regrets_pct` ("Reserve after the
+  kill"). Every tower the last whole read held counts, dry or not, since its owner can refill it. Each tick's read holds
+  every structure that must still fall (`to_read`), so the bound uses their hits now. Natively, a judgment on a walled
+  base with six towers takes about 1.5 µs, and 3.0 µs on a tick that also prices a new target's reserve. Nothing calls it
+  on a tick before P11.5 launches a breaker.
 - Sorties (P10.6, ADR-058, `offense::sortie` and `offense::sorties`): the state machine stage → boost → approach → breach →
   clear → leave (`sortie::next`, pure, each phase with its exit and explicit aborts; every abort and the clear leave). One
   sortie at a time (`offense.max_sorties`). The Optional `launch` job (every `offense.launch_ticks`, in the offense CPU share)

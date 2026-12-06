@@ -29,28 +29,31 @@ fn ticks(hits: u32) -> usize {
     hits.div_ceil(DISMANTLE) as usize
 }
 
-/// The breaker's room, as the engine and the snapshot see it (module docs).
-struct World {
-    raw: Vec<u8>,
-    terrain: TerrainGrid,
-    h: Handles,
-    b: Vec<Building>,
-    public: Vec<bool>,
-    roads: Vec<Tile>,
+/// The breaker's room, as the engine and the snapshot see it (module docs). The survival rules'
+/// tests (`breaker_survival_tests`) play their sieges in it too.
+pub(super) struct World {
+    pub(super) raw: Vec<u8>,
+    pub(super) terrain: TerrainGrid,
+    pub(super) h: Handles,
+    pub(super) b: Vec<Building>,
+    pub(super) public: Vec<bool>,
+    pub(super) roads: Vec<Tile>,
     /// The movement's grid, rebuilt only by [`World::rescan`].
-    grid: CostGrid,
-    at: Tile,
-    fatigue: u32,
-    dismantle: u32,
+    pub(super) grid: CostGrid,
+    pub(super) at: Tile,
+    pub(super) fatigue: u32,
+    pub(super) dismantle: u32,
     /// Tiles a creep stands on and does not leave.
-    creeps: Vec<Tile>,
+    pub(super) creeps: Vec<Tile>,
     /// Structures the strikes removed.
-    removed: Vec<Known>,
+    pub(super) removed: Vec<Known>,
+    /// Ramparts a power creep's `PWR_FORTIFY` covers: a strike on them does nothing (V519).
+    pub(super) fortified: Vec<Tile>,
 }
 
 impl World {
     /// A room of `raw` terrain (row-major: 0 plain, 1 wall, 2 swamp) with the breaker at `at`.
-    fn new(raw: Vec<u8>, at: Tile) -> Self {
+    pub(super) fn new(raw: Vec<u8>, at: Tile) -> Self {
         let terrain = TerrainGrid::from_row_major(&raw).expect("length");
         Self {
             raw,
@@ -65,31 +68,32 @@ impl World {
             dismantle: DISMANTLE,
             creeps: Vec::new(),
             removed: Vec::new(),
+            fortified: Vec::new(),
         }
     }
 
-    fn open(at: Tile) -> Self {
+    pub(super) fn open(at: Tile) -> Self {
         Self::new(vec![0; ROOM_AREA], at)
     }
 
-    fn set_terrain(&mut self, t: Tile, v: u8) {
+    pub(super) fn set_terrain(&mut self, t: Tile, v: u8) {
         self.raw[usize::from(t.y()) * usize::from(ROOM_SIZE) + usize::from(t.x())] = v;
         self.terrain = TerrainGrid::from_row_major(&self.raw).expect("length");
     }
 
-    fn add(&mut self, kind: StructureType, t: Tile, hits: u32) -> Known {
+    pub(super) fn add(&mut self, kind: StructureType, t: Tile, hits: u32) -> Known {
         let b = self.h.building(kind, t, hits);
         self.b.push(b);
         self.public.push(false);
         Known::of(&b)
     }
 
-    fn rescan(&mut self) {
+    pub(super) fn rescan(&mut self) {
         self.grid = grid_with(&self.raw, &self.b, &self.public, &self.roads);
     }
 
     /// A new handle for every structure, as a whole read gives them.
-    fn churn(&mut self) {
+    pub(super) fn churn(&mut self) {
         for i in 0..self.b.len() {
             let t = self.b[i].tile;
             self.b[i].handle = self.h.handle(t);
@@ -97,7 +101,7 @@ impl World {
     }
 
     /// The read: every structure when whole, else those `keep` names (each read by id).
-    fn read(&self, whole: bool, keep: &[Known]) -> Vec<Building> {
+    pub(super) fn read(&self, whole: bool, keep: &[Known]) -> Vec<Building> {
         self.b
             .iter()
             .filter(|x| whole || keep.contains(&Known::of(x)))
@@ -105,7 +109,7 @@ impl World {
             .collect()
     }
 
-    fn view<'a>(&'a self, read: &'a [Building], whole: bool) -> View<'a> {
+    pub(super) fn view<'a>(&'a self, read: &'a [Building], whole: bool) -> View<'a> {
         View {
             at: self.at,
             fatigue: self.fatigue,
@@ -119,7 +123,7 @@ impl World {
     }
 
     /// Whether a creep can stand on `t` now (V52, V313; roads only from the terrain's walls).
-    fn passable(&self, t: Tile) -> bool {
+    pub(super) fn passable(&self, t: Tile) -> bool {
         let wall = self.raw[usize::from(t.y()) * usize::from(ROOM_SIZE) + usize::from(t.x())] == 1;
         !t.is_edge()
             && (!wall || self.roads.contains(&t))
@@ -131,7 +135,14 @@ impl World {
 
     /// Plays the orders: the strike from the tick's start tile, on the rampart over what it names
     /// (V520); then the step. Returns whether the breaker moved.
-    fn apply(&mut self, o: &Orders) -> bool {
+    pub(super) fn apply(&mut self, o: &Orders) -> bool {
+        self.strike(o);
+        self.step(o)
+    }
+
+    /// Plays the order's strike from the tick's start tile, on the rampart over what it names
+    /// (V520); a fortified rampart takes nothing (V519).
+    pub(super) fn strike(&mut self, o: &Orders) {
         if let Some(st) = o.dismantle {
             let i = self
                 .b
@@ -149,6 +160,9 @@ impl World {
                     .position(|x| x.kind == S::Rampart && x.tile == t)
                     .unwrap_or(i)
             };
+            if self.b[i].kind == S::Rampart && self.fortified.contains(&self.b[i].tile) {
+                return;
+            }
             let hit = self.dismantle.min(self.b[i].hits);
             self.b[i].hits -= hit;
             if self.b[i].hits == 0 {
@@ -157,6 +171,10 @@ impl World {
                 self.public.remove(i);
             }
         }
+    }
+
+    /// Plays the order's step. Returns whether the breaker moved.
+    pub(super) fn step(&mut self, o: &Orders) -> bool {
         if let Some(t) = o.step {
             assert_eq!(t.range(self.at), 1, "a step is a move");
             assert_eq!(self.fatigue, 0, "no step while tired");
