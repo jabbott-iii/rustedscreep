@@ -708,13 +708,15 @@ pub fn game_loop() {
                 act_test.queue(&mut act.buffer, snapshot, tick.commit());
                 // After every job: the traffic manager turns the tick's move requests into moves.
                 movement.resolve(&mut tick, snapshot, &mut act.buffer, &cfg.movement);
-                // Market work uses Optional CPU left after traffic resolution.
+                // Market work uses Optional CPU left after traffic resolution, once the config
+                // record has loaded (ADR-048 amendment 1).
                 market.work(
                     &mut tick,
                     snapshot,
                     js,
                     &act.buffer,
                     terminals.has_sends(),
+                    overrides_in_force,
                     &cfg,
                 );
                 // Optional: a pixel from a full bucket (P9.8, ADR-051), held while an owned room

@@ -36,7 +36,12 @@
 //!   else to the terminal.
 //! - **Building the labs** ([`Labs::wants_labs`]): a room wants labs (`planner.labs` places them
 //!   only there, `planner::build::Gates::with_labs`) once an own lab stands in it, or once its
-//!   terminal holds enough of both reagents for a target's next step ([`pick`] finds one).
+//!   terminal holds enough for a target's next step ([`pick`] finds one). [`pick`] offers a step
+//!   only when the target's whole chain can be made from the terminal (a compound already held
+//!   stands in for the minerals it is made from), so this takes `labs.batch_min` of every base
+//!   mineral in the chain, not only the two reagents of its first step: X, H, O, and one of Z, L,
+//!   K, or U for the cheapest targets, and all 7 for XGHO2 and XGH2O. A room's own mineral alone
+//!   never makes it want labs.
 //! - **The upgraders' budget** ([`Labs::upkeeps`]): the lab hauler's body over a creep life while
 //!   the room's labs have work, which `economy::Upgrading::set_labs` leaves out of their budget.
 //! - **A sortie's boosts** ([`Labs::set_boosts`], P10.6, ADR-058; the user's "Pause reactions",

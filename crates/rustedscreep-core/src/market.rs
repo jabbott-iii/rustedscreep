@@ -201,8 +201,18 @@ mod tests {
 
     #[test]
     fn slot_schedule_is_reset_independent_and_rotates_both_sides() {
+        const {
+            assert!(
+                MARKET_MMO.enabled,
+                "the market is on by default (ADR-048 amendment 1)"
+            )
+        };
         let cfg = MarketConfig {
             enabled: true,
+            ..MARKET_MMO
+        };
+        let off = MarketConfig {
+            enabled: false,
             ..MARKET_MMO
         };
         for (i, &kind) in BALANCED_RESOURCES.iter().enumerate() {
@@ -212,7 +222,7 @@ mod tests {
             assert_eq!((buy.kind, buy.side, buy.round), (kind, Side::Buy, 0));
             assert_eq!((sell.kind, sell.side, sell.round), (kind, Side::Sell, 0));
             assert_eq!(Slot::at(start + 1, &cfg), None);
-            assert_eq!(Slot::at(start, &MARKET_MMO), None);
+            assert_eq!(Slot::at(start, &off), None);
         }
         let next = 2 * BALANCED_RESOURCES.len() as u32 * cfg.scan_ticks;
         assert_eq!(Slot::at(next, &cfg).expect("next round").offset(97, 64), 64);

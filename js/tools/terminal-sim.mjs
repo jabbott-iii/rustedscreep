@@ -13,7 +13,8 @@
 // Each terminal of the three at LEVEL starts with ENERGY energy, enough for its sends' fees, so no send waits for one
 // (the fee's bank needs hauled sources; the native tests cover it). The ranges are all RANGE (2).
 // The run starts with the overrides of CONFIG_LINES in segment 97 (the runtime config's record): the planner, the
-// interim sites, remote mining, the signer, scouting, claim scoring, the labs and the factory off, and
+// interim sites, remote mining, the signer, scouting, claim scoring, the labs and the factory off (and the market, on by
+// default since ADR-048 amendment 1, added where this run builds its record: market-sim reuses CONFIG_LINES), and
 // `terminals.read_ticks` READ_TICKS. The record loads on the global's second loop, so the first read runs with the
 // profile's values (the labs may read the terminals' stocks on it, which the balance read then reuses).
 // The harness plays the engine's part as far as the bot can see it:
@@ -290,7 +291,7 @@ export function terminalSim(dir = join(ROOT, 'dist')) {
   const world = simulate(dir, {
     ticks: RUN,
     setup: (context, w) => {
-      w.segments[CONFIG_SEGMENT] ??= configRecord(CONFIG_LINES);
+      w.segments[CONFIG_SEGMENT] ??= configRecord([...CONFIG_LINES, 'market.enabled=false']);
     },
     scene: (offset) => sceneFor(state, offset),
     command: (w) => {

@@ -54,6 +54,10 @@ What it does today:
   mineral) in the factory, shares the base minerals between terminals, processes power (a resource that raises the
   account's global power level), drives power creeps (the account's hero units), and turns CPU it has banked but
   cannot use into pixels (an account resource the market trades).
+- **Trades on the market** (on by default, `market.enabled`): from a room with a terminal it buys each of the seven
+  base minerals up to 3000 units, which the labs need, and sells any above 30000, within price, volume, and credit
+  limits. It spends credits, so check the limits for your account, or turn it off with
+  `rustedscreep.configSet("market.enabled", false)`.
 - **Signs controllers** in reach with a link to this repository.
 - **Spends CPU by tiers.** Critical work (spawning, defense, and harvesting) always runs. Standard work (hauling,
   upgrading, building, and moving the squads) stops when the bucket (the CPU the game banks from earlier ticks) is
@@ -64,8 +68,6 @@ What it does today:
 Built but off by default (see [Settings](#settings)):
 
 - the storage: the planner can place it, but `planner.storage` is off;
-- trading the base minerals on the market within price, volume, and credit limits (`market.enabled`). Set the
-  limits for your account before you turn it on;
 
 Not built yet:
 

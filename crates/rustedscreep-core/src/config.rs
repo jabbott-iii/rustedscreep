@@ -708,7 +708,9 @@ pub struct PlannerConfig {
     pub minerals: bool,
     /// Places the labs (3 at RCL6, 6 at RCL7, 10 at RCL8, `CONTROLLER_STRUCTURES`), which lab
     /// reactions use (P9.2, ADR-045), but only in a room that wants them: one where an own lab
-    /// stands, or whose terminal holds the two reagents of a target's next step
+    /// stands, or whose terminal holds a target's next step (`economy::labs::pick`), which takes
+    /// at least `LabsConfig::batch_min` of every base mineral in the target's chain, not only the
+    /// two reagents of its first step: X, H, O, and one of Z, L, K, or U for the cheapest targets
     /// (`economy::labs::Labs::wants_labs`; the user's choice, ADR-045: build the labs once
     /// reagents are on hand). Split from [`Self::late`].
     pub labs: bool,
@@ -1193,8 +1195,9 @@ pub struct LabsConfig {
     pub goal_xgh2o: u32,
     /// The least a job makes: a step starts only when it can make this much (or the target's whole
     /// shortfall, when that is less) from what the terminal holds, so the hauler's trips and the
-    /// final emptying are spread over enough units. It is also how much of both reagents a room's
-    /// terminal must hold before the room wants its labs built. Unit: units.
+    /// final emptying are spread over enough units. It is also how much a room's terminal must
+    /// hold of each base mineral in a target's chain, not only of the two reagents of its first
+    /// step, before the room wants its labs built ([`PlannerConfig::labs`]). Unit: units.
     pub batch_min: u32,
     /// The most CARRY parts of the lab hauler; below it the room's energy capacity sets the count.
     /// The body has a MOVE part for every `MOVE_POWER / MOVE_COST_ROAD` CARRY parts, so it walks
@@ -1349,9 +1352,10 @@ pub struct MarketConfig {
     pub sell_keep: u32,
 }
 
-/// The MMO's market settings. Enable explicitly after setting acceptable prices.
+/// The MMO's market settings: on by default (ADR-048 amendment 1, the user's choice of
+/// 2026-12-07). Trading spends credits, so check the price limits against your account.
 pub const MARKET_MMO: MarketConfig = MarketConfig {
-    enabled: false,
+    enabled: true,
     scan_ticks: 100,
     scan_orders: 64,
     min_amount: 100,

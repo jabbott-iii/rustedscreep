@@ -10,7 +10,8 @@
 // The run starts with the overrides of CONFIG_LINES in segment 97 (the runtime config's record): the planner, the
 // interim extension, container and link sites, remote mining, the signer, scouting and claim scoring off, so nothing
 // else asks for the spawn or places sites; `minerals.read_ticks` READ_TICKS and `minerals.stock_max` STOCK_MAX; and lab
-// reactions off (P9.2: they would read the terminal on their own `labs.read_ticks` cadence). The record loads on the
+// reactions and the market off (P9.2 and ADR-048 amendment 1: they would read the terminal on their own
+// `labs.read_ticks` and `market.scan_ticks` cadences). The record loads on the
 // global's second loop, so the first read runs with the profile's values (the labs' first read falls on the minerals'
 // first read loop).
 // The terminal holds MMO_STOCK_MAX of the mineral at first (the profile's cap, above STOCK_MAX), so the room does not
@@ -104,6 +105,7 @@ const CONFIG_LINES = [
   `minerals.stock_max=${STOCK_MAX}`,
   `minerals.read_ticks=${READ_TICKS}`,
   'labs.enabled=false',
+  'market.enabled=false',
 ];
 const START_LINE = `rustedscreep minerals: ${ROOM} mines its H (${AMOUNT} left)`;
 const STOP_LINE = `rustedscreep minerals: ${ROOM} stopped mining: terminal stocked`;

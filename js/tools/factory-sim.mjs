@@ -8,7 +8,7 @@
 // movement reads a room's terrain only while an own creep stands in it. The room's energy is kept at its capacity by
 // the harness (no extensions stand).
 // The run starts with the overrides of CONFIG_LINES in segment 97 (the runtime config's record): the planner, the
-// interim sites, remote mining, the signer, scouting, claim scoring and the labs off, so nothing else asks for the
+// interim sites, remote mining, the signer, scouting, claim scoring, the labs and the market off, so nothing else asks for the
 // spawn, places sites or reads the terminal; `factory.mineral_keep` KEEP, `factory.energy_per_life` LIFE_ENERGY (a
 // batch every PACE loops) and `factory.read_ticks` READ_TICKS. The record loads on the global's second loop, so the
 // first read runs with the profile's values.
@@ -101,6 +101,7 @@ const CONFIG_LINES = [
   'scout.enabled=false',
   'claim.enabled=false',
   'labs.enabled=false',
+  'market.enabled=false',
   `factory.mineral_keep=${KEEP}`,
   `factory.energy_per_life=${LIFE_ENERGY}`,
   `factory.read_ticks=${READ_TICKS}`,

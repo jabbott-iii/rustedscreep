@@ -8,8 +8,9 @@
 // not give (KEEPER) stands in the room from the start, since movement reads a room's terrain only while an own creep
 // stands in it. The room's energy is kept at its capacity by the harness (no extensions stand).
 // The run starts with the overrides of CONFIG_LINES in segment 97 (the runtime config's record): the planner, the
-// interim sites, remote mining, the signer, scouting and claim scoring off, so nothing else asks for the spawn or
-// places sites; `labs.batch_min` BATCH_MIN and `labs.read_ticks` READ_TICKS. The record loads on the global's second
+// interim sites, remote mining, the signer, scouting, claim scoring and the market off, so nothing else asks for the
+// spawn, places sites or reads the terminal (the market, on by default since ADR-048 amendment 1, would on its
+// `market.scan_ticks` slots); `labs.batch_min` BATCH_MIN and `labs.read_ticks` READ_TICKS. The record loads on the global's second
 // loop, so the first read runs with the profile's values.
 // The terminal holds nothing at first, so the room has no job; at offset FILL_AT the harness puts LOAD of each base
 // mineral in it, the next due read starts the first job (UL from U and L, the deepest step of XGHO2's chain, LOAD of
@@ -103,6 +104,7 @@ const CONFIG_LINES = [
   'sign.enabled=false',
   'scout.enabled=false',
   'claim.enabled=false',
+  'market.enabled=false',
   `labs.batch_min=${BATCH_MIN}`,
   `labs.read_ticks=${READ_TICKS}`,
 ];

@@ -9,7 +9,7 @@
 // in it. The room's energy is kept at its capacity by the harness (no extensions stand). With no source no hauler
 // brings the power spawn energy, so it starts with ENERGY, enough for every unit of POWER.
 // The run starts with the overrides of CONFIG_LINES in segment 97 (the runtime config's record): the planner, the
-// interim sites, remote mining, the signer, scouting, claim scoring, the labs and the factory off, so nothing else asks
+// interim sites, remote mining, the signer, scouting, claim scoring, the labs, the factory and the market off, so nothing else asks
 // for the spawn, places sites or reads the terminal; `power.read_ticks` READ_TICKS. The record loads on the global's
 // second loop, so the first read runs with the profile's values.
 // The terminal holds no power at first, so the room has none to process; at offset FILL_AT the harness adds POWER (less
@@ -94,6 +94,7 @@ const CONFIG_LINES = [
   'claim.enabled=false',
   'labs.enabled=false',
   'factory.enabled=false',
+  'market.enabled=false',
   `power.read_ticks=${READ_TICKS}`,
 ];
 const START_LINE = `rustedscreep power: ${ROOM} processes its power (${POWER} held)`;

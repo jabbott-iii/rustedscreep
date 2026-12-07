@@ -94,6 +94,10 @@ pub struct Market {
 
 impl Market {
     /// Runs after terminal balancing and all creep resource jobs to leave their intents priority.
+    /// Waits until the config record has loaded (`overrides`, `Runtime::overrides_loaded`), so
+    /// `market.enabled=false` in the record holds from a global's first loop on (ADR-048
+    /// amendment 1: the market is on by default).
+    #[allow(clippy::too_many_arguments)]
     pub fn work<C: Clock>(
         &mut self,
         tick: &mut TickCpu<'_, C>,
@@ -101,6 +105,7 @@ impl Market {
         js: &JsWorld,
         buffer: &IntentBuffer,
         terminal_send: bool,
+        overrides: bool,
         cfg: &Config,
     ) {
         self.queued = None;
@@ -108,7 +113,12 @@ impl Market {
         let Some(slot) = Slot::at(now, &cfg.market) else {
             return;
         };
-        if terminal_send || !tick.allows(Tier::Optional) || self.last_slot == Some(now) {
+        if !overrides
+            || terminal_send
+            || !tick.allows(Tier::Optional)
+            || self.last_slot == Some(now)
+            || !any_terminal(snap)
+        {
             return;
         }
 
@@ -280,6 +290,30 @@ fn read_book(
     }))
 }
 
+/// Whether any structure row is a terminal that [`find_terminal`] could trade from: in an owned
+/// room at a level that allows one. A slot with none starts no scheduler unit (no clock reads).
+///
+/// Uses: `CONTROLLER_STRUCTURES` (`StructureType::controller_structures`).
+fn any_terminal(snap: &Snapshot) -> bool {
+    snap.structures
+        .kinds()
+        .iter()
+        .enumerate()
+        .any(|(row, &kind)| kind == StructureType::Terminal && terminal_room(snap, row).is_some())
+}
+
+/// The room of terminal row `row` when it is owned at a level that allows a terminal.
+///
+/// Uses: `CONTROLLER_STRUCTURES` (`StructureType::controller_structures`).
+fn terminal_room(snap: &Snapshot, row: usize) -> Option<RoomName> {
+    let room = snap.structures.positions().get(row)?.room_name();
+    let Controller::Mine { level } = *snap.rooms.controllers().get(snap.rooms.row_of(room)?)?
+    else {
+        return None;
+    };
+    (StructureType::Terminal.controller_structures(u32::from(level)) > 0).then_some(room)
+}
+
 fn find_terminal(
     slot: Slot,
     snap: &Snapshot,
@@ -302,15 +336,7 @@ fn find_terminal(
             if kind != StructureType::Terminal {
                 return None;
             }
-            let room = st.positions().get(row)?.room_name();
-            let Controller::Mine { level } =
-                *snap.rooms.controllers().get(snap.rooms.row_of(room)?)?
-            else {
-                return None;
-            };
-            if StructureType::Terminal.controller_structures(u32::from(level)) == 0 {
-                return None;
-            }
+            let room = terminal_room(snap, row)?;
             let t = if let Some(t) = snap.terminals.get(room) {
                 if t.cooldown > 0 {
                     return None;
