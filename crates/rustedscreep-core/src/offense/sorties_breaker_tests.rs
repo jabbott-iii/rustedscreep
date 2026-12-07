@@ -1,8 +1,9 @@
 //! Tests of the siege breaker's launch controller and its sortie (P11.5, ADR-065): the launch's
 //! cap, cooldown and gates, the judgment before it goes in, the checks on entering, and a breaker
 //! that breaches, dismantles its target, and walks out the way it came, played tick by tick
-//! against a model of the engine's `move` and `dismantle` (V48, V151, V593 to V595). Expected
-//! values come from the constants and the config.
+//! against a model of the engine's `move` and `dismantle` (V48, V151, V593 to V595); and the
+//! report each sortie ends with (P11.6, ADR-066). Expected values come from the constants and the
+//! config.
 
 use rustedscreep_consts::extra::BODYPART_HITS;
 use rustedscreep_consts::{
@@ -12,10 +13,12 @@ use rustedscreep_consts::{
 
 use super::allies::Allies;
 use super::boosts::{NoPlan, Shape};
+use super::breaker_survival::Why as BreakerWhy;
 use super::budget::{OffenseBudget, Refusal};
 use super::sortie::{Abort, Phase};
 use super::sorties::{NoLaunch, SortieEvent, Sorties};
 use super::targets::{TargetHome, Targets};
+use super::telemetry::{End, Planned, Spend};
 use crate::config::{
     BREAKER_MMO, BreakerConfig, Config, MMO, MOVEMENT_MMO, NUKES_MMO, OFFENSE_MMO, OffenseConfig,
     SCHEDULER_MMO, SCOUT_MMO, SPAWN_MMO,
@@ -131,6 +134,8 @@ struct World {
     breaker: Option<(Position, u32)>,
     body: Vec<BodyPartRead>,
     death: u32,
+    /// Its hits as read, when not whole.
+    own_hits: Option<u32>,
     /// An armed defender in the target room.
     defender: bool,
     /// Another player's power creep in the target room (`FIND_HOSTILE_POWER_CREEPS`, V600).
@@ -183,6 +188,7 @@ impl World {
             breaker: None,
             body: Vec::new(),
             death: 0,
+            own_hits: None,
             defender: false,
             power_creeps: false,
             trusted: true,
@@ -311,7 +317,8 @@ impl World {
             snap.creeps
                 .set_body(r, BodyRead::of(&self.body).expect("body"));
             let whole = u32::try_from(self.body.len()).expect("small") * BODYPART_HITS;
-            snap.creeps.set_own_hits(r, whole, whole);
+            snap.creeps
+                .set_own_hits(r, self.own_hits.unwrap_or(whole), whole);
             snap.creeps.set_death(r, self.death);
         }
         if self.defender && inside {
@@ -974,4 +981,132 @@ fn a_breaker_in_its_target_room_is_rebuilt_and_goes_on() {
         next.iter().any(|i| matches!(i, CreepIntent::Move { .. })),
         "it walks to its post: {next:?}"
     );
+}
+
+/// SPEC §4b's telemetry (P11.6, ADR-066): when the breaker's sortie ends, its report holds what its
+/// body cost, the launch's plan, the strikes, their dismantle and the hits they took off as read,
+/// the first kill, and what fell, with its end. The test world has no spawn at home to recycle the
+/// breaker, so its disappearance there counts as a death.
+#[test]
+fn a_breaker_sortie_ends_with_its_report() {
+    let mut w = launched();
+    let plan = w
+        .sorties
+        .list()
+        .first()
+        .and_then(|s| s.breaker.as_ref())
+        .and_then(|b| b.plan)
+        .expect("its plan");
+    w.tick();
+    w.tick();
+    let target = room(TARGET);
+    let needed = 3;
+    let hits = needed * w.dismantle() - 1;
+    w.spawn = Some(hits);
+    w.breaker = Some((pos(target, ENTRY.0, ENTRY.1), 0));
+    let entered = w.time;
+    while w.breaker.is_some_and(|(p, _)| p.room_name() == target) {
+        assert!(w.time < 3_000_000 + 300, "it leaves the room");
+        w.tick();
+    }
+    assert_eq!(w.phase(), Some(Phase::Leave));
+    assert!(w.sorties.reports().is_empty(), "no report before it ends");
+    w.breaker = None;
+    let ended = w.time;
+    w.tick();
+    assert!(w.sorties.list().is_empty());
+    let [r] = w.sorties.reports() else {
+        panic!("one report: {:?}", w.sorties.reports());
+    };
+    assert_eq!((r.home, r.target), (room(HOME), target));
+    assert_eq!((r.end, r.died, r.ended), (End::Cleared, true, ended));
+    let spend = Spend::of_body(&w.body);
+    assert_eq!(r.spend, Some(spend));
+    let parts: u32 = plan.body.parts().iter().map(|p| p.cost()).sum();
+    assert_eq!((spend.energy, spend.compounds), (parts, 0), "no boost");
+    assert_eq!(r.plan, Some(Planned::of(&plan)));
+    let f = r.fight.expect("it fought");
+    assert_eq!(f.entered, entered);
+    assert_eq!(f.strikes, needed);
+    assert_eq!(f.dealt, needed * w.dismantle());
+    assert_eq!(f.taken_off, hits, "no repair: every hit it had");
+    let (ticks, strikes) = f.first_kill.expect("its first kill");
+    assert_eq!(strikes, needed);
+    assert!(ticks >= needed && ticks < f.ticks, "{f:?}");
+    assert_eq!((f.hits_in, f.hits), (f.hits_in, f.hits_in), "no fire");
+    assert_eq!(f.barriers, 0);
+    assert_eq!(r.kills, 1);
+    assert_eq!(
+        r.value,
+        StructureType::Spawn.construction_cost().expect("cost")
+    );
+}
+
+/// ADR-065's audit L5, closed by P11.6 (ADR-066): a breaker whose rules make it leave on the tick its
+/// strike fells the target (here its TOUGH part's hits are gone, ADR-064's first rules) has that
+/// strike settled by one read of the target by id on the next tick, so the kill counts; nothing
+/// more is read on the way out.
+#[test]
+fn a_kill_on_the_tick_it_leaves_is_counted() {
+    let mut w = launched();
+    // A TOUGH part in front (ADR-061's body order), in place of its first WORK part (the body may
+    // have every part `MAX_CREEP_SIZE` allows).
+    assert_eq!(w.body.first().map(|p| p.part), Some(Part::Work));
+    w.body[0] = BodyPartRead {
+        part: Part::Tough,
+        boost: None,
+    };
+    let whole = u32::try_from(w.body.len()).expect("small") * BODYPART_HITS;
+    w.tick();
+    w.tick();
+    let target = room(TARGET);
+    let needed = 3;
+    w.spawn = Some(needed * w.dismantle() - 1);
+    w.breaker = Some((pos(target, ENTRY.0, ENTRY.1), 0));
+    w.tick();
+    let mut strikes = 0;
+    while strikes + 1 < needed {
+        assert!(w.time < 3_000_000 + 300, "it reaches its post");
+        let issued = w.tick();
+        strikes += issued
+            .iter()
+            .filter(|i| matches!(i, CreepIntent::Dismantle { .. }))
+            .count() as u32;
+    }
+    // Its TOUGH part's hits are gone as it strikes the last time.
+    w.own_hits = Some(whole - BODYPART_HITS);
+    let issued = w.tick();
+    assert!(
+        issued
+            .iter()
+            .any(|i| matches!(i, CreepIntent::Dismantle { .. }))
+    );
+    assert!(w.spawn.is_none(), "the last strike felled it");
+    assert_eq!(w.phase(), Some(Phase::Leave));
+    let s = w.sorties.list().first().expect("sortie");
+    assert_eq!(s.abort, Some(Abort::Breaker(BreakerWhy::ToughGone)));
+    assert_eq!(s.record.destroyed, 0, "not seen to fall yet");
+    assert_eq!(
+        w.read,
+        Some((false, vec![ObjectKey(SPAWN_KEY)])),
+        "one read of what it struck, by id, without the towers"
+    );
+    w.tick();
+    let s = w.sorties.list().first().expect("sortie");
+    assert_eq!(s.record.destroyed, 1, "the kill counts");
+    assert_eq!(
+        s.record.value,
+        u64::from(StructureType::Spawn.construction_cost().expect("cost"))
+    );
+    let f = s.breaker.as_ref().and_then(|b| b.fight).expect("its fight");
+    assert_eq!(f.first_kill.map(|(_, n)| n), Some(needed));
+    assert_eq!(f.strikes, needed);
+    assert_eq!(w.read, None, "nothing more read on the way out");
+    w.breaker = None;
+    w.tick();
+    let [r] = w.sorties.reports() else {
+        panic!("one report");
+    };
+    assert_eq!(r.end, End::Breaker(BreakerWhy::ToughGone));
+    assert_eq!((r.kills, r.fight.map(|f| f.tough)), (1, Some(0)));
 }

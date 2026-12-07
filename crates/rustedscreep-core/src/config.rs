@@ -210,6 +210,10 @@ pub struct PersistConfig {
     /// The segment that keeps the ally list across global resets: the players offense never
     /// targets (`offense::Allies`, ADR-054; 0 to 99). Unit: segment id.
     pub allies_segment: u8,
+    /// The segment that keeps the siege breakers' last sortie reports across global resets: each
+    /// one's cost, damage dealt, and the body solver's predictions next to what happened
+    /// (`offense::telemetry`, ADR-066; 0 to 99). Unit: segment id.
+    pub telemetry_segment: u8,
 }
 
 /// Segment manager values for the official MMO.
@@ -223,6 +227,7 @@ pub const PERSIST_MMO: PersistConfig = PersistConfig {
     sign_segment: 95,
     atlas_segment: 94,
     allies_segment: 93,
+    telemetry_segment: 92,
 };
 
 /// How much the bot logs, least verbose first. rustedscreep-wasm maps it to `log::LevelFilter`
@@ -2053,7 +2058,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 275;
+pub const FIELD_COUNT: usize = 276;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2185,6 +2190,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     number!(persist, "PersistConfig", sign_segment, 0, 99, false),
     number!(persist, "PersistConfig", atlas_segment, 0, 99, false),
     number!(persist, "PersistConfig", allies_segment, 0, 99, false),
+    number!(persist, "PersistConfig", telemetry_segment, 0, 99, false),
     Field {
         key: "log.level",
         tuning: "LogConfig::level",
@@ -2914,7 +2920,7 @@ pub struct Rule {
 /// `CPU_TICK_LIMIT_MAX`: Standard switches on from the bucket at the start of the tick, and one tick
 /// is billed about tickLimit at most (the scheduler stops every tier at the ceiling and the reserve
 /// covers the rest), so a Standard tick leaves the bucket at or above the boot gate (TUNING.md).
-pub static RULES: [Rule; 29] = [
+pub static RULES: [Rule; 36] = [
     Rule {
         keys: ["loader.backoff_base_ticks", "loader.backoff_max_ticks"],
         text: "loader.backoff_base_ticks must be at most loader.backoff_max_ticks",
@@ -3052,6 +3058,41 @@ pub static RULES: [Rule; 29] = [
         holds: |c| c.persist.allies_segment != c.persist.atlas_segment,
     },
     Rule {
+        keys: ["persist.telemetry_segment", "profiler.stats_segment"],
+        text: "persist.telemetry_segment and profiler.stats_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.profiler.stats_segment,
+    },
+    Rule {
+        keys: ["persist.telemetry_segment", "persist.self_test_segment"],
+        text: "persist.telemetry_segment and persist.self_test_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.persist.self_test_segment,
+    },
+    Rule {
+        keys: ["persist.telemetry_segment", "persist.config_segment"],
+        text: "persist.telemetry_segment and persist.config_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.persist.config_segment,
+    },
+    Rule {
+        keys: ["persist.telemetry_segment", "persist.planner_segment"],
+        text: "persist.telemetry_segment and persist.planner_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.persist.planner_segment,
+    },
+    Rule {
+        keys: ["persist.telemetry_segment", "persist.sign_segment"],
+        text: "persist.telemetry_segment and persist.sign_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.persist.sign_segment,
+    },
+    Rule {
+        keys: ["persist.telemetry_segment", "persist.atlas_segment"],
+        text: "persist.telemetry_segment and persist.atlas_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.persist.atlas_segment,
+    },
+    Rule {
+        keys: ["persist.telemetry_segment", "persist.allies_segment"],
+        text: "persist.telemetry_segment and persist.allies_segment must differ",
+        holds: |c| c.persist.telemetry_segment != c.persist.allies_segment,
+    },
+    Rule {
         keys: ["repair.walk_pct", "repair.start_pct"],
         text: "repair.walk_pct must be at most repair.start_pct",
         holds: |c| c.repair.walk_pct <= c.repair.start_pct,
@@ -3148,6 +3189,7 @@ mod tests {
             sign_segment: _,
             atlas_segment: _,
             allies_segment: _,
+            telemetry_segment: _,
         } = PERSIST_MMO;
         let LogConfig {
             level: _,
@@ -3529,6 +3571,7 @@ mod tests {
                     "sign_segment",
                     "atlas_segment",
                     "allies_segment",
+                    "telemetry_segment",
                 ],
             ),
             ("log", &["level", "skip_window_ticks", "consts_findings"]),

@@ -519,6 +519,19 @@ fn plan_for(w: &World, cfg: &Config) -> Option<BreakerPlan> {
     plan(&input, &cfg.offense, &cfg.breaker).ok()
 }
 
+/// The hits of what must fall in `w`, in order, as [`plan_for`] counts them.
+fn objective_hits(w: &World, cfg: &Config) -> Vec<u32> {
+    let mut probe = Breach::default();
+    let mut s = BreachScratch::default();
+    let r = w.read(true, &[]);
+    probe.tick(&w.view(&r, true), &cfg.breaker, &mut s);
+    probe
+        .falls()
+        .iter()
+        .map(|k| k.find(&r).expect("read").hits)
+        .collect()
+}
+
 /// A random siege: the breaker enters at the bottom edge; a spawn stands behind a rampart (full,
 /// or with room for repairs), sometimes behind a line of walls with a rampart for a gate, and one
 /// to three towers stand beyond the line.
@@ -612,6 +625,100 @@ fn a_planned_breaker_stays_until_its_target_falls() {
         }
     }
     assert!(planned >= 40, "only {planned} of 160 cases planned");
+}
+
+/// The P11 gate's native siege, reported (P11.6, ADR-066): each planned siege of the cases above,
+/// against each defender, ends with a [`super::telemetry::Report`] that puts the body solver's
+/// predictions (ETK, its latest bound, and survival) next to the play, and the report survives the
+/// record's payload. In the play, the strikes to the fall lie between the solver's ETK (what must
+/// fall with no repair) and its latest bound (`etk_latest`, module docs of `breaker`: the most
+/// ticks at the post what must fall can take, whatever the towers do), and the play ends at the
+/// fall; with every tower firing (no repair) the report is exact: the strikes are the ETK, each
+/// takes `dismantle` off gross and `Math.min(power, hits)` as read (`dismantle.js`, V537), so the
+/// hits taken off are what must fall, and every structure but the target is a barrier; and the
+/// breaker's hits and TOUGH hits never rise.
+#[test]
+fn a_siege_reports_its_plan_next_to_the_play() {
+    use super::telemetry::{End, Fight, Planned, Report, Telemetry, decode};
+    let cfg = config();
+    let mut rng = Rng(0x5eed_5a5e_0001);
+    let mut reported = 0;
+    for case in 0..160 {
+        let seed = rng.next();
+        let w = random_world(&mut Rng(seed));
+        let Some(p) = plan_for(&w, &cfg) else {
+            continue;
+        };
+        let must_fall = objective_hits(&w, &cfg);
+        let etk: u32 = must_fall.iter().map(|h| h.div_ceil(p.dismantle)).sum();
+        assert_eq!(
+            p.etk, etk,
+            "case {case}: ETK is what must fall at no repair"
+        );
+        let mut defenders = vec![Defender::Fire, Defender::Repair, Defender::FireThenRepair];
+        for k in 0..3 {
+            defenders.push(Defender::Random(Rng(0xd1ce_0000 + case * 8 + k)));
+        }
+        for mut d in defenders {
+            let fire_only = matches!(d, Defender::Fire);
+            let mut siege = Siege::new(random_world(&mut Rng(seed)), Hull::of(&p));
+            let mut fight: Option<Fight> = None;
+            let mut fell = false;
+            while siege.hull.ttl > 0 && !fell {
+                let turn = siege.tick_with(&mut d, 0, |v, br, o, _, me, now| {
+                    let strike = o.dismantle.map(|st| {
+                        let target = br.aim().is_some_and(|a| a.target == st.known);
+                        (st.known, target, v.dismantle)
+                    });
+                    let tough = me.tough_left();
+                    fight
+                        .get_or_insert_with(|| Fight::begin(now, me.hits, tough))
+                        .tick(now, me.hits, tough, o.fell, v.buildings, strike);
+                });
+                fell = turn.orders.fell.is_some_and(|f| f.target);
+            }
+            assert!(fell, "case {case}: the target falls (the test above)");
+            let f = fight.expect("it fought");
+            let report = Report {
+                home: "W1N1".parse().expect("room"),
+                target: "W2N1".parse().expect("room"),
+                launched: 0,
+                ended: siege.now,
+                end: End::Cleared,
+                died: false,
+                spend: None,
+                plan: Some(Planned::of(&p)),
+                fight: Some(f),
+                kills: 1,
+                value: S::Spawn.construction_cost().expect("cost"),
+            };
+            let mut t = Telemetry::default();
+            t.no_record();
+            t.add(report);
+            let mut bytes = Vec::new();
+            t.payload(&mut bytes);
+            assert_eq!(decode(&bytes), Ok(vec![report]));
+            let (_, strikes) = f.first_kill.expect("the first kill counted");
+            assert!(
+                (p.etk..=p.etk_latest).contains(&strikes),
+                "case {case}: {strikes} strikes outside {}..={} ({p:?})",
+                p.etk,
+                p.etk_latest
+            );
+            assert_eq!(f.strikes, strikes, "case {case}: the play ends at the fall");
+            assert!(f.taken_off <= f.dealt, "case {case}: {f:?}");
+            if fire_only {
+                assert_eq!(strikes, p.etk, "case {case}: no repair: {f:?}");
+                assert_eq!(f.dealt, strikes * p.dismantle, "case {case}: {f:?}");
+                assert_eq!(f.taken_off, must_fall.iter().sum::<u32>(), "case {case}");
+                let barriers = u32::try_from(must_fall.len() - 1).expect("few");
+                assert_eq!(f.barriers, barriers, "case {case}: {f:?}");
+            }
+            assert!(f.tough <= f.tough_in && f.hits <= f.hits_in, "{f:?}");
+            reported += 1;
+        }
+    }
+    assert!(reported >= 6 * 40, "only {reported} sieges reported");
 }
 
 /// A siege in an open room: the breaker enters at (25, 49) with `hull`; `build` adds the rest.

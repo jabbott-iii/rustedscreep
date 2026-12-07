@@ -158,6 +158,13 @@
 //! a hostile power creep at its entry turns it back, and then the breach and the survival rules
 //! run each tick until it leaves the way it came. After a reset its name rebuilds it, and it plans
 //! again from its body as it is (the user's "Rebuild, finish, leave").
+//!
+//! [`telemetry`] (P11.6, ADR-066, SPEC §4b's telemetry) reports each breaker sortie when it ends:
+//! what its body cost in energy and compounds, against the damage it dealt (the dismantle of its
+//! strikes, and the hits they took off as the next read showed: the user's "Read and gross") and
+//! what fell, with the body solver's predicted ETK and survival next to what happened. The last 16
+//! reports are kept in their own segment, so they outlast resets, for the user to tune the
+//! cooldown and the solver by hand (the user's "By hand"); `rustedscreep.telemetry()` shows them.
 
 pub mod allies;
 pub mod boosts;
@@ -197,6 +204,9 @@ mod sorties_breaker_tests;
 pub mod targets;
 #[cfg(test)]
 mod targets_tests;
+pub mod telemetry;
+#[cfg(test)]
+mod telemetry_tests;
 
 pub use allies::{Allies, AllyError, AllyState};
 pub use boosts::{

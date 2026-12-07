@@ -38,4 +38,6 @@ pub mod kind {
     pub const ATLAS: u16 = 5;
     /// The ally list (`crate::offense::Allies`, ADR-054).
     pub const ALLIES: u16 = 6;
+    /// The siege breakers' sortie reports (`crate::offense::telemetry`, ADR-066).
+    pub const TELEMETRY: u16 = 7;
 }

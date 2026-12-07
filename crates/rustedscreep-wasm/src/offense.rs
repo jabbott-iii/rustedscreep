@@ -33,6 +33,11 @@
 //!   spawn's `recycleCreep` and each fetch's terminal `send` ([`OffenseGlue::issue_sorties`]).
 //!   `rustedscreep.sorties()` shows them.
 //!
+//! - The siege breakers' telemetry (P11.6, ADR-066, `offense::telemetry::Telemetry`): each breaker
+//!   sortie's report is logged when it ends ([`OffenseGlue::log_reports`]) and kept, the last 16, in
+//!   the segment `persist.telemetry_segment`, requested as the ally list is. No JS call of its own;
+//!   `rustedscreep.telemetry()` shows them ([`OffenseGlue::telemetry_summary`]).
+//!
 //! - The nuker (P10.7, ADR-059, `offense::nukes::Nukes`): its tick starts with the sorties', and
 //!   its nukes in flight go to the sorties as covers. The Critical `nukes` job (one unit a room
 //!   with a nuker, or a terminal at RCL8, or a ghodium hauler) decides whether the room wants a
@@ -63,6 +68,7 @@ use rustedscreep_core::offense::sim::MAX_TOWERS;
 use rustedscreep_core::offense::sorties::BreakerRun;
 use rustedscreep_core::offense::sorties::{NoLaunch, SortieEvent, Sorties};
 use rustedscreep_core::offense::targets::SHOWN;
+use rustedscreep_core::offense::telemetry::{self, RecordState, Report, Telemetry};
 use rustedscreep_core::offense::{
     AT_HAND, Allies, AllyState, Battle, OffenseBudget, PlanInput, PlanSquad, StockCheck,
     TargetEvent, TargetHome, TargetKind, Targets, allies, intel_objectives, intel_ticks, judge,
@@ -196,6 +202,8 @@ pub struct OffenseGlue {
     /// Scratch: the merged overflows and the rooms a transfer into the nuker went out to.
     overflows: Vec<(RoomName, StructureHandle, Position, u32)>,
     delivered: Vec<RoomName>,
+    /// The siege breakers' sortie reports (P11.6, ADR-066).
+    telemetry: Telemetry,
 }
 
 /// A room's status for the checks; one that could not be read, or is unknown, counts as closed.
@@ -1020,6 +1028,110 @@ impl OffenseGlue {
         self.allies.payload(out);
     }
 
+    /// Whether the breakers' telemetry record (P11.6, ADR-066) should be requested now: as the
+    /// ally list ([`Self::wants_allies`]), once a home reaches `offense.min_level`.
+    pub fn wants_telemetry(&self, cfg: &OffenseConfig) -> bool {
+        self.telemetry.state() == RecordState::Loading
+            && self
+                .core
+                .homes()
+                .iter()
+                .any(|h| u32::from(h.level()) >= cfg.min_level)
+    }
+
+    /// No segment keeps the telemetry record: its reports live in the heap only.
+    pub fn no_telemetry_record(&mut self) {
+        self.telemetry.no_record();
+    }
+
+    /// The telemetry record's load finished, from `segment`. Returns whether it was used.
+    pub fn telemetry_loaded(&mut self, segment: u8, frame: Result<Frame<'_>, LoadError>) -> bool {
+        let frame = frame.and_then(|f| {
+            f.header
+                .expect(kind::TELEMETRY, telemetry::SCHEMA)
+                .map_err(LoadError::Decode)
+                .map(|()| f)
+        });
+        let load = match &frame {
+            Ok(f) => RecordLoad::Payload(f.payload),
+            Err(LoadError::Decode(DecodeError::Empty)) => RecordLoad::Empty,
+            Err(LoadError::Unavailable { .. }) => RecordLoad::Unavailable,
+            Err(_) => RecordLoad::Refused,
+        };
+        match (self.telemetry.loaded(load), &frame) {
+            (Ok(()), Ok(f)) => {
+                log::info!(
+                    "rustedscreep offense: breaker telemetry loaded from segment {segment} ({} \
+                     reports, written at {})",
+                    self.telemetry.reports().len(),
+                    f.header.written
+                );
+                true
+            }
+            (Ok(()), Err(_)) => true,
+            (Err(_), Err(e @ LoadError::Unavailable { .. })) => {
+                log::warn!(
+                    "rustedscreep offense: the breaker telemetry in segment {segment} was not read \
+                     ({e}); this global's reports are kept in the heap only"
+                );
+                false
+            }
+            (Err(why), _) => {
+                log::warn!(
+                    "rustedscreep offense: the breaker telemetry in segment {segment} was not used \
+                     ({why:?}); it is written over with this global's reports"
+                );
+                false
+            }
+        }
+    }
+
+    /// Whether the telemetry record should be written now (a report added since the last write).
+    pub fn take_telemetry_save(&mut self) -> bool {
+        self.telemetry.take_save()
+    }
+
+    /// Appends the telemetry record's payload to `out`.
+    pub fn telemetry_payload(&self, out: &mut Vec<u8>) {
+        self.telemetry.payload(out);
+    }
+
+    /// The reports of the breakers' sorties that ended this tick (P11.6, ADR-066): each logged
+    /// and added to the record.
+    pub fn log_reports(&mut self) {
+        for r in self.sorties.drain_reports() {
+            if log::log_enabled!(log::Level::Info) {
+                let mut line = String::new();
+                write_report(&mut line, &r);
+                log::info!("rustedscreep offense: {line}");
+            }
+            self.telemetry.add(r);
+        }
+    }
+
+    /// `rustedscreep.telemetry()` (P11.6, ADR-066): the record's state, the reports' totals, then
+    /// each report, newest first.
+    pub fn telemetry_summary(&self) -> String {
+        let t = &self.telemetry;
+        let state = match t.state() {
+            RecordState::Loading => "loading",
+            RecordState::Kept => "kept",
+            RecordState::NoRecord => "heap only",
+            RecordState::Unavailable => "unread, heap only",
+        };
+        let n = t.totals();
+        let mut out = format!(
+            "rustedscreep telemetry: record {state} | {} breaker sorties: spent {} energy and {} \
+             compounds, dealt {} hits ({} taken off as read), {} kills worth {}, {} died",
+            n.sorties, n.energy, n.compounds, n.dealt, n.taken_off, n.kills, n.value, n.died
+        );
+        for r in t.reports().iter().rev() {
+            out.push_str(" | ");
+            write_report(&mut out, r);
+        }
+        out
+    }
+
     /// `rustedscreep.allies(op, name)`: with no `op`, the list; `add` and `remove` a name; `clear`.
     /// An edit is written on the next tick that runs the Standard tier.
     pub fn allies_command(&mut self, op: Option<&str>, name: Option<&str>) -> String {
@@ -1741,6 +1853,78 @@ fn write_breaker(out: &mut String, b: &BreakerRun) {
         }
     }
     let _ = write!(out, ", {} kills", b.kills());
+}
+
+/// A breaker sortie's report (P11.6, ADR-066) as the log line and the console print it: how it
+/// ended, its cost, the damage it dealt, what fell, and the plan's ETK and survival next to the
+/// fight.
+fn write_report(out: &mut String, r: &Report) {
+    let _ = write!(
+        out,
+        "the breaker of {} at {} (ticks {} to {}) ends: {}",
+        r.home,
+        r.target,
+        r.launched,
+        r.ended,
+        r.end.as_str()
+    );
+    if r.died {
+        out.push_str(", died");
+    }
+    match r.spend {
+        Some(s) => {
+            let _ = write!(
+                out,
+                "; spent {} energy and {} compounds on {} TOUGH, {} WORK, {} MOVE",
+                s.energy, s.compounds, s.tough, s.work, s.moves
+            );
+        }
+        None => out.push_str("; its body was never read"),
+    }
+    match r.fight {
+        Some(f) => {
+            let _ = write!(
+                out,
+                "; dealt {} hits, {} taken off as read, in {} strikes over {} ticks in the room; \
+                 {} kills worth {}, {} barriers broken",
+                f.dealt, f.taken_off, f.strikes, f.ticks, r.kills, r.value, f.barriers
+            );
+            match f.first_kill {
+                Some((ticks, strikes)) => {
+                    let _ = write!(
+                        out,
+                        "; first kill after {strikes} strikes, {ticks} ticks in"
+                    );
+                }
+                None => out.push_str("; no kill"),
+            }
+            let _ = write!(
+                out,
+                "; TOUGH hits {} to {}, hits {} to {}",
+                f.tough_in, f.tough, f.hits_in, f.hits
+            );
+        }
+        None => out.push_str("; it never fought in the room"),
+    }
+    match r.plan {
+        Some(p) => {
+            let _ = write!(
+                out,
+                "; planned ETK {} (at most {}) at {} dismantle a tick against {} repair, ",
+                p.etk, p.etk_latest, p.dismantle, p.repair
+            );
+            if p.survival == u32::MAX {
+                out.push_str("survival unbounded with no fire");
+            } else {
+                let _ = write!(
+                    out,
+                    "survival {} ticks under {} fire a tick",
+                    p.survival, p.fire
+                );
+            }
+        }
+        None => out.push_str("; no plan (rebuilt after a reset)"),
+    }
 }
 
 /// Why no nuke went out, as the console and the log print it.

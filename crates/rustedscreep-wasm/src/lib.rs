@@ -256,6 +256,15 @@ pub fn game_loop() {
                         offense.no_allies_record();
                     }
                 }
+                // The breakers' telemetry (P11.6, ADR-066) the same way; reports that end before
+                // it loads follow the loaded ones.
+                if runtime.overrides_loaded() && offense.wants_telemetry(&cfg.offense) {
+                    if persist.has_telemetry_segment() {
+                        persist.request_telemetry_load();
+                    } else {
+                        offense.no_telemetry_record();
+                    }
+                }
                 // With no segment for the planner's record (ADR-027), plan from what stands at once.
                 if !persist.has_planner_segment() {
                     planner.no_record();
@@ -741,6 +750,12 @@ pub fn game_loop() {
                 claim.log_events(&cfg.claim);
                 offense.log_events(scout.core());
                 offense.log_sortie_events();
+                // P11.6 (ADR-066): each breaker sortie that ended this tick, logged and kept; the
+                // record is written on the flush below while the tick runs the Standard tier.
+                offense.log_reports();
+                if offense.take_telemetry_save() {
+                    persist.telemetry_changed();
+                }
                 offense.log_nuke_events();
                 defense.log_events(snapshot, js, &cfg.defense);
                 probe.decide();
@@ -1256,6 +1271,19 @@ pub fn sorties_summary() -> String {
             Err(_) => String::from("rustedscreep sorties: state busy"),
         })
         .unwrap_or_else(|_| String::from("rustedscreep sorties: state unavailable"))
+}
+
+/// Exported to JS as `telemetrySummary`, for the `rustedscreep.telemetry()` console command (P11.6,
+/// ADR-066): the breakers' telemetry record's state and totals, then each sortie's report, newest
+/// first.
+#[wasm_bindgen(js_name = "telemetrySummary")]
+pub fn telemetry_summary() -> String {
+    STATE
+        .try_with(|cell| match cell.try_borrow() {
+            Ok(state) => state.offense.telemetry_summary(),
+            Err(_) => String::from("rustedscreep telemetry: state busy"),
+        })
+        .unwrap_or_else(|_| String::from("rustedscreep telemetry: state unavailable"))
 }
 
 /// Exported to JS as `nukesSummary`, for the `rustedscreep.nukes()` console command (P10.7,

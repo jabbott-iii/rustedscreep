@@ -10,8 +10,9 @@
 //! signer is planned until its load has finished), the atlas (`PersistConfig::atlas_segment`,
 //! ADR-039; requested once a home reaches `scout.min_level`, and nothing is read or toured until
 //! its load has finished), the ally list (`PersistConfig::allies_segment`, ADR-054; requested once
-//! a home reaches `offense.min_level`, and no offense target is ranked until its load has finished)
-//! and the self-test
+//! a home reaches `offense.min_level`, and no offense target is ranked until its load has finished),
+//! the siege breakers' sortie reports (`PersistConfig::telemetry_segment`, ADR-066; requested as
+//! the ally list, and reports that end before its load follow the loaded ones) and the self-test
 //! (`PersistConfig::self_test_segment`). The manager's limits come from the config in
 //! force (`config::Runtime`), so the overridable ones apply from the tick after a change.
 //!
@@ -122,6 +123,9 @@ pub struct Persist {
     allies_id: Option<SegmentId>,
     /// The ally list was requested this global.
     allies_requested: bool,
+    telemetry_id: Option<SegmentId>,
+    /// The breakers' telemetry was requested this global.
+    telemetry_requested: bool,
     /// Frame text for writes.
     text: String,
     /// Decoded frame bytes for loads.
@@ -144,6 +148,7 @@ impl Default for Persist {
         let sign_id = SegmentId::new(ids.persist.sign_segment);
         let atlas_id = SegmentId::new(ids.persist.atlas_segment);
         let allies_id = SegmentId::new(ids.persist.allies_segment);
+        let telemetry_id = SegmentId::new(ids.persist.telemetry_segment);
         let mut mgr = Segments::new(reserved);
         // The signer's record is requested only once a home sends signers (`request_sign_load`).
         for id in [config_id, planner_id].into_iter().flatten() {
@@ -163,6 +168,8 @@ impl Default for Persist {
             atlas_left_out: 0,
             allies_id,
             allies_requested: false,
+            telemetry_id,
+            telemetry_requested: false,
             text: String::new(),
             bytes: Vec::new(),
             scratch: Vec::new(),
@@ -392,6 +399,13 @@ impl Persist {
             self.bytes = bytes;
             return ok;
         }
+        if Some(id) == self.telemetry_id {
+            let mut bytes = std::mem::take(&mut self.bytes);
+            let frame = frame::decode(text, &mut bytes).map_err(LoadError::Decode);
+            let ok = offense.telemetry_loaded(id.get(), frame);
+            self.bytes = bytes;
+            return ok;
+        }
         if Some(id) != self.test_id {
             // No other owner exists before P2.
             return false;
@@ -444,6 +458,9 @@ impl Persist {
         }
         if Some(id) == self.allies_id {
             return offense.allies_loaded(id.get(), Err(err));
+        }
+        if Some(id) == self.telemetry_id {
+            return offense.telemetry_loaded(id.get(), Err(err));
         }
         if Some(id) == self.test_id
             && let Some(v) = self.test.loaded(now, Err(err), get, &mut self.scratch)
@@ -551,6 +568,8 @@ impl Persist {
                 self.write_atlas(segs, id, now, scout)
             } else if Some(id) == self.allies_id {
                 self.write_allies(segs, id, now, offense)
+            } else if Some(id) == self.telemetry_id {
+                self.write_telemetry(segs, id, now, offense)
             } else if Some(id) == self.test_id {
                 self.write_test(segs, id, now)
             } else {
@@ -731,6 +750,64 @@ impl Persist {
                 WriteResult::Failed
             }
         }
+    }
+
+    /// Writes the breakers' telemetry (ADR-066). A failed JS write stays dirty and is tried again
+    /// next tick (logged once per global).
+    fn write_telemetry(
+        &mut self,
+        segs: &JsValue,
+        id: SegmentId,
+        now: u32,
+        offense: &OffenseGlue,
+    ) -> WriteResult {
+        self.scratch.clear();
+        offense.telemetry_payload(&mut self.scratch);
+        let encoded = frame::encode(
+            kind::TELEMETRY,
+            rustedscreep_core::offense::telemetry::SCHEMA,
+            now,
+            &self.scratch,
+            &mut self.text,
+        );
+        if encoded.is_err() {
+            // At most 16 reports of 101 bytes: always fits.
+            log::warn!(
+                "rustedscreep offense: the breaker telemetry does not fit a segment; not written"
+            );
+            return WriteResult::Rejected;
+        }
+        match set_segment(segs, id, &self.text) {
+            Ok(()) => WriteResult::Written,
+            Err(why) => {
+                self.fail(Op::Set, now, why);
+                WriteResult::Failed
+            }
+        }
+    }
+
+    /// The breakers' telemetry changed: it is written on the next output step that runs the
+    /// Standard tier.
+    pub fn telemetry_changed(&mut self) {
+        if let Some(id) = self.telemetry_id {
+            self.mgr.mark_dirty(id);
+        }
+    }
+
+    /// Requests the breakers' telemetry, once a global, as the ally list
+    /// ([`Self::request_allies_load`]).
+    pub fn request_telemetry_load(&mut self) {
+        if !self.telemetry_requested
+            && let Some(id) = self.telemetry_id
+        {
+            self.telemetry_requested = true;
+            self.mgr.request_load(id);
+        }
+    }
+
+    /// Whether a segment keeps the breakers' telemetry (a valid `PersistConfig::telemetry_segment`).
+    pub fn has_telemetry_segment(&self) -> bool {
+        self.telemetry_id.is_some()
     }
 
     /// The ally list changed: it is written on the next output step that runs the Standard tier.

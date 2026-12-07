@@ -9,6 +9,7 @@ import {
   factorySummary as wasmFactorySummary, labsSummary as wasmLabsSummary, loop as wasmLoop, mineralsSummary as wasmMineralsSummary, moveTo as wasmMoveTo, movementSummary as wasmMovementSummary,
   offenseSummary as wasmOffenseSummary, openingSummary as wasmOpeningSummary, operatorsSummary as wasmOperatorsSummary,
   nukesSummary as wasmNukesSummary, pixelsSummary as wasmPixelsSummary, sortiesSummary as wasmSortiesSummary,
+  telemetrySummary as wasmTelemetrySummary,
   persistSummary as wasmPersistSummary, persistTest as wasmPersistTest, plannerSummary as wasmPlannerSummary,
   powerSummary as wasmPowerSummary,
   profilerSummary as wasmProfilerSummary, remoteSummary as wasmRemoteSummary, signSummary as wasmSignSummary,
@@ -133,6 +134,7 @@ const glue: Glue = {
   breakerSummary: wasmBreakerSummary,
   sortiesSummary: wasmSortiesSummary,
   nukesSummary: wasmNukesSummary,
+  telemetrySummary: wasmTelemetrySummary,
   allies: wasmAllies,
 };
 
@@ -172,7 +174,7 @@ function routeConsole(): void {
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
 // `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
 // `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.breaker()`, `rustedscreep.sorties()`,
-// `rustedscreep.nukes()`,
+// `rustedscreep.nukes()`, `rustedscreep.telemetry()`,
 // `rustedscreep.allies()` or
 // `rustedscreep.allies("add", "name")`
 // (also "remove", "clear").
@@ -216,6 +218,7 @@ g.rustedscreep = {
   breaker: () => loader.breaker(),
   sorties: () => loader.sorties(),
   nukes: () => loader.nukes(),
+  telemetry: () => loader.telemetry(),
   allies: (op?: unknown, name?: unknown) => loader.allies(op, name),
 };
 

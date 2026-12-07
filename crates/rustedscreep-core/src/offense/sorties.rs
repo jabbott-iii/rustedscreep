@@ -77,6 +77,7 @@ use super::sortie::{
     squad_orders, tough_gone,
 };
 use super::targets::{Target, TargetKind, Targets};
+use super::telemetry::{End, Fight, Planned, Report, Settled, Spend};
 use crate::config::{
     BreakerConfig, Config, MovementConfig, NukesConfig, OffenseConfig, ScoutConfig,
 };
@@ -211,6 +212,10 @@ pub struct BreakerRun {
     /// it there (the hot-path review: a creep or a new rampart on the way would hold it for good).
     out_from: Option<Tile>,
     out_stuck: u32,
+    /// What its body cost, from its last read before the fight (P11.6, ADR-066).
+    pub spend: Option<Spend>,
+    /// What happened in its target room, from its first fight tick there (P11.6, ADR-066).
+    pub fight: Option<Fight>,
 }
 
 impl BreakerRun {
@@ -403,6 +408,8 @@ pub struct Sorties {
     /// that is not whole leaves the towers out ([`Self::read_ids`], [`Self::towerless`]).
     read_ids: Vec<(RoomName, ObjectKey)>,
     towerless: Vec<RoomName>,
+    /// The reports of the breakers' sorties that ended this tick (P11.6, ADR-066).
+    reports: Vec<Report>,
 }
 
 /// A creep's body from the snapshot, empty when unread.
@@ -552,6 +559,7 @@ impl Sorties {
         self.time = snap.tick.time;
         let now = self.time;
         self.events.clear();
+        self.reports.clear();
         self.boost_orders.clear();
         self.recycle_orders.clear();
         self.fetch_orders.clear();
@@ -729,6 +737,16 @@ impl Sorties {
         &self.events
     }
 
+    /// The reports of the breakers' sorties that ended this tick (P11.6, ADR-066).
+    pub fn reports(&self) -> &[Report] {
+        &self.reports
+    }
+
+    /// Takes this tick's reports out, so each is kept once ([`super::telemetry::Telemetry::add`]).
+    pub fn drain_reports(&mut self) -> std::vec::Drain<'_, Report> {
+        self.reports.drain(..)
+    }
+
     /// One `work` unit a sortie.
     pub fn units(&self) -> u32 {
         u32::try_from(self.list.len()).unwrap_or(u32::MAX)
@@ -784,6 +802,18 @@ impl Sorties {
         let mut i = 0;
         while i < self.list.len() {
             let Some(s) = self.list.get_mut(i) else { break };
+            // P11.6 (ADR-066): a breaker's cost from its body as read, until its boosts are done
+            // (and once after a reset).
+            if let Some(b) = s.breaker.as_deref_mut()
+                && (matches!(s.phase, Phase::Stage | Phase::Boost | Phase::Approach)
+                    || b.spend.is_none())
+                && let Some(m) = s.seen.first()
+            {
+                let parts = body_of(snap, m.row);
+                if !parts.is_empty() {
+                    b.spend = Some(Spend::of_body(parts));
+                }
+            }
             let mut facts = facts_of(
                 s,
                 snap,
@@ -821,6 +851,9 @@ impl Sorties {
                 }
                 Next::Done => {
                     let s = self.list.remove(i);
+                    if let Some(b) = s.breaker.as_deref() {
+                        self.reports.push(report(&s, b, now));
+                    }
                     self.events.push(SortieEvent::Done {
                         home: s.home,
                         target: s.target,
@@ -970,6 +1003,8 @@ impl Sorties {
                     buffer,
                     recycle_orders,
                     tier,
+                    buildings,
+                    *time,
                     &config.breaker,
                     mcfg,
                     commit,
@@ -1954,9 +1989,16 @@ impl Sorties {
                     .seen
                     .iter()
                     .any(|m| room_distance(m.pos.room_name(), s.target) <= 1);
+                // P11.6 (ADR-066): after a leave its rules decided on a tick it struck, one read
+                // of what it struck, by id, settles that strike (`settle_leave`).
+                let pending = (s.phase == Phase::Leave)
+                    .then(|| b.fight.as_ref().and_then(Fight::pending))
+                    .flatten()
+                    .filter(|k| b.ids.iter().any(|(x, _)| x == k));
                 let reads = match s.phase {
                     Phase::Approach => (s.going_in || inside) && near,
                     Phase::Breach | Phase::Clear => near,
+                    Phase::Leave => inside && pending.is_some(),
                     _ => false,
                 };
                 if !reads {
@@ -1966,10 +2008,11 @@ impl Sorties {
                 // there, and it goes in on a whole read (`facts_of`). In a fight, a breaker moved
                 // back across its entry edge (V151) is not read whole on each return: its breach
                 // and rules follow the room by id (the hot-path review).
-                let whole = s.phase == Phase::Approach
-                    || b.survival.is_none()
-                    || b.breach.wants_whole()
-                    || due;
+                let whole = s.phase != Phase::Leave
+                    && (s.phase == Phase::Approach
+                        || b.survival.is_none()
+                        || b.breach.wants_whole()
+                        || due);
                 self.reads.push((s.target, whole));
                 if !whole {
                     self.towerless.push(s.target);
@@ -1977,7 +2020,10 @@ impl Sorties {
                     self.read_ids.extend(
                         b.ids
                             .iter()
-                            .filter(|(k, _)| to_read(breach).any(|x| x == *k))
+                            .filter(|(k, _)| match pending {
+                                Some(p) => *k == p,
+                                None => to_read(breach).any(|x| x == *k),
+                            })
                             .map(|&(_, key)| (s.target, key)),
                     );
                 }
@@ -3341,6 +3387,15 @@ fn breaker_fight(
             .value
             .saturating_add(u64::from(f.known.kind.construction_cost().unwrap_or(0)));
     }
+    // P11.6 (ADR-066): the fight's tally, from this read and the strike sent.
+    let strike = orders.dismantle.map(|d| {
+        let target = run.breach.aim().is_some_and(|a| a.target == d.known);
+        (d.known, target, dismantle)
+    });
+    let tough = me.tough_left();
+    run.fight
+        .get_or_insert_with(|| Fight::begin(now, me.hits, tough))
+        .tick(now, me.hits, tough, orders.fell, buildings, strike);
     // What the next read holds by id: the structures the breach and the rules name, each by the
     // id of the read that last held it (ADR-063's and ADR-064's contracts). The passing
     // candidates' ids are kept too, from the whole read that planned them: one usually comes into
@@ -3458,12 +3513,71 @@ fn breaker_leave(
     buffer: &mut IntentBuffer,
     orders: &mut Vec<RecycleOrder>,
     tier: Tier,
+    buildings: &mut Vec<Building>,
+    now: u32,
     bcfg: &BreakerConfig,
     mcfg: &MovementConfig,
     commit: &mut Commit,
 ) {
+    settle_leave(s, snap, buildings, now);
     if !breaker_step_out(s, snap, movement, buffer, bcfg, commit) {
         leave_work(s, snap, movement, buffer, orders, tier, mcfg, commit);
+    }
+}
+
+/// P11.6 (ADR-066; ADR-065's audit L5): the strike a breaker sent on its last fight tick, which no
+/// fight tick will settle once it leaves, settled on its first tick out by this tick's read of its
+/// target room: one that holds the struck structure by id while it stands (the fight's read, or
+/// the one [`Sorties::reads`] asks for after a leave its rules decided). A fall counts in the
+/// record as a fight tick's does. With no such read (it already stands outside the room), the
+/// strike stays unsettled.
+fn settle_leave(s: &mut Sortie, snap: &Snapshot, buildings: &mut Vec<Building>, now: u32) {
+    let Some(run) = s.breaker.as_deref_mut() else {
+        return;
+    };
+    let Some(fight) = run.fight.as_mut() else {
+        return;
+    };
+    let Some(k) = fight.pending() else { return };
+    let read = snap
+        .rooms
+        .row_of(s.target)
+        .and_then(|row| snap.rooms.sortie_reads().get(row).copied())
+        .unwrap_or_default();
+    if !(read.read && (read.whole || run.ids.iter().any(|(x, _)| *x == k))) {
+        fight.drop_pending();
+        return;
+    }
+    room_buildings(snap, s.target, buildings);
+    if let Some(Settled::Fell(kind)) = fight.settle_by_id(buildings, now)
+        && !matches!(kind, StructureType::Rampart | StructureType::Wall)
+    {
+        s.record.destroyed = s.record.destroyed.saturating_add(1);
+        s.record.value = s
+            .record
+            .value
+            .saturating_add(u64::from(kind.construction_cost().unwrap_or(0)));
+    }
+}
+
+/// The report of a breaker's sortie `s` that ended at `now` (P11.6, ADR-066): its end, its cost,
+/// the launch's plan, its fight with a strike no read settled left out, and what fell.
+fn report(s: &Sortie, b: &BreakerRun, now: u32) -> Report {
+    Report {
+        home: s.home,
+        target: s.target,
+        launched: s.launched,
+        ended: now,
+        end: End::of(s.abort, s.phase == Phase::Leave),
+        died: s.record.lost > 0,
+        spend: b.spend,
+        plan: b.plan.as_ref().map(Planned::of),
+        fight: b.fight.map(|mut f| {
+            f.drop_pending();
+            f
+        }),
+        kills: s.record.destroyed,
+        value: u32::try_from(s.record.value).unwrap_or(u32::MAX),
     }
 }
 
