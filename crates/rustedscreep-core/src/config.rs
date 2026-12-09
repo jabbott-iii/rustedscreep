@@ -620,6 +620,15 @@ pub struct HaulingConfig {
     /// and extensions are full and the tower has at least this much room, so no trip is made for a
     /// shot or two (P7.2). Unit: energy.
     pub tower_refill_min: u32,
+    /// The least energy a stray (a pile off the mining tiles, a tombstone or a ruin, ADR-067) must
+    /// still hold when a gathering hauler reaches it for the hauler to go for it first (less when
+    /// its store needs less). A pile loses `ceil(amount / ENERGY_DECAY)` a tick on the way. Unit:
+    /// energy.
+    pub stray_min: u32,
+    /// How long after an armed hostile was last seen in a room its haulers fetch no stray
+    /// (ADR-067): one that steps over the room's edge and back would otherwise turn them toward a
+    /// stray and back every tick. Unit: ticks.
+    pub stray_wait_ticks: u32,
 }
 
 /// Hauling values for the official MMO.
@@ -630,6 +639,8 @@ pub const HAULING_MMO: HaulingConfig = HaulingConfig {
     max_per_source: 4,
     margin_pct: 0,
     tower_refill_min: 200,
+    stray_min: 50,
+    stray_wait_ticks: 20,
 };
 
 /// Upgraders (ROADMAP P3.4): WORK-heavy creeps at posts next to the controller container and the
@@ -2062,7 +2073,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 276;
+pub const FIELD_COUNT: usize = 278;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2328,6 +2339,8 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         TOWER_CAPACITY,
         true
     ),
+    number!(hauling, "HaulingConfig", stray_min, 1, 1000, true),
+    number!(hauling, "HaulingConfig", stray_wait_ticks, 0, 1500, true),
     flag!(upgrading, "UpgradingConfig", enabled, true),
     number!(upgrading, "UpgradingConfig", free_tiles, 0, 8, true),
     number!(upgrading, "UpgradingConfig", worker_repeats, 1, 16, true),
@@ -3303,6 +3316,8 @@ mod tests {
             max_per_source: _,
             margin_pct: _,
             tower_refill_min: _,
+            stray_min: _,
+            stray_wait_ticks: _,
         } = HAULING_MMO;
         let UpgradingConfig {
             enabled: _,
@@ -3660,6 +3675,8 @@ mod tests {
                     "max_per_source",
                     "margin_pct",
                     "tower_refill_min",
+                    "stray_min",
+                    "stray_wait_ticks",
                 ],
             ),
             (

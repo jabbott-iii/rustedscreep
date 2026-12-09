@@ -40,6 +40,19 @@
 //! power spawn takes the load). Its intent goes out on the tick it starts next to the target; its
 //! task is chosen again next tick.
 //!
+//! Strays come first (ADR-067, the user's request to clean up dropped energy before it decays). A
+//! stray is energy lying in the room off its mining plan's tiles: a pile, which loses
+//! `ceil(amount / ENERGY_DECAY)` a tick (V193), or a tombstone or ruin, which loses nothing until
+//! it vanishes and leaves its store as a pile on its tile (V194, V195). A gathering hauler takes
+//! the stray it went for last tick while that still holds energy; else the nearest pile, then the
+//! nearest tombstone or ruin, that still holds `hauling.stray_min` on its arrival (or what its store
+//! needs, if less); and only then its mining tile's load. While the room's spawn queue waits for
+//! energy (P5.3), a hauler that holds some delivers first, and an empty one takes only a stray that
+//! fills its store, as P5.3 asks of the other stores. No stray is listed while an armed hostile
+//! stands in the room, nor for `hauling.stray_wait_ticks` after one was last seen (a tombstone of a
+//! hostile the towers killed often lies outside the rampart line, and a hostile that steps over the
+//! edge and back would otherwise turn the haulers every tick).
+//!
 //! The opening reads [`Hauling::view`]: the sources whose haulers work this tick (its workers take
 //! that energy at the controller container, sized with no walk, as at a linked source), whether a
 //! hauler works in the room (its workers then fill nothing), and the energy the haulers took this
@@ -56,8 +69,8 @@
 //! is read from or written to `Memory`.
 
 use rustedscreep_consts::{
-    CARRY_CAPACITY, CONTAINER_CAPACITY, Part, Position, ResourceType, RoomName, StructureType,
-    extension_energy_capacity,
+    CARRY_CAPACITY, CONTAINER_CAPACITY, ENERGY_DECAY, Part, Position, ResourceType, RoomName,
+    StructureType, extension_energy_capacity,
 };
 
 use super::mining::{MinePlan, MineSource, Mined};
@@ -85,7 +98,8 @@ const UNREACHABLE_MAX: usize = 16;
 /// What a hauler does this tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HaulTask {
-    /// `pickup` of the pile on its source's mining tile, or `withdraw` from the container there.
+    /// `pickup` of the pile on its source's mining tile, or `withdraw` from the container there;
+    /// or a stray's `pickup` (a pile) or `withdraw` (a tombstone or ruin), ADR-067.
     Take(ObjectHandle),
     /// Next to its source's mining tile while too little energy lies there for a whole load.
     Wait(Position),
@@ -231,6 +245,12 @@ pub struct HaulStats {
     pub hauled: u32,
     /// The controller container stands.
     pub container: bool,
+    /// Strays this tick (ADR-067): loose energy off the mining tiles, in piles, tombstones and
+    /// ruins, while no armed hostile stands in the room; their energy; and the haulers sent to
+    /// them. Unit: objects, energy, creeps.
+    pub strays: u32,
+    pub stray_energy: u32,
+    pub on_strays: u32,
 }
 
 /// What the opening reads of a room's haulers this tick ([`Hauling::view`]). The default (no
@@ -281,6 +301,9 @@ struct HaulRoom {
     /// Targets movement found no way to, each skipped until the tick given
     /// (`movement.route_retry_ticks` later). At most [`UNREACHABLE_MAX`], oldest dropped first.
     unreachable: Vec<(Position, u32)>,
+    /// The last tick an armed hostile was seen in the room while strays lay there (ADR-067): no
+    /// stray is listed until `hauling.stray_wait_ticks` after it.
+    armed_at: Option<u32>,
     stats: HaulStats,
 }
 
@@ -340,6 +363,9 @@ pub struct Hauling {
     overflow: Option<(StructureHandle, Position, u32)>,
     sources: Vec<(Position, u32)>,
     loose: Vec<(ObjectHandle, Position, ObjectKind, u32)>,
+    /// The room's strays (ADR-067): piles off its mining plan's tiles, tombstones and ruins with
+    /// energy (handle, place, kind, energy left to reserve). Scratch, kept for its capacity.
+    strays: Vec<(ObjectHandle, Position, ObjectKind, u32)>,
     container: Option<(ObjectHandle, Position, u32)>,
     loads: Vec<u32>,
     delivering: Vec<(usize, u8, HaulTask)>,
@@ -388,6 +414,7 @@ impl Hauling {
                         taken: Vec::new(),
                         filled: Vec::new(),
                         unreachable: Vec::new(),
+                        armed_at: None,
                         stats: HaulStats::default(),
                     },
                 ),
@@ -590,7 +617,23 @@ impl Hauling {
             }
             return Ok(());
         }
-        self.gather(snap, name, mine, cfg.tower_refill_min);
+        self.gather(snap, name, mine, mined, cfg.tower_refill_min);
+        // ADR-067: no strays while an armed hostile stands in the room, nor for
+        // `hauling.stray_wait_ticks` after one was last seen there (module docs).
+        if !self.strays.is_empty() {
+            let armed = armed_hostile_in(snap, name);
+            let hold = self.rooms.get_mut(ri).is_some_and(|r| {
+                if armed {
+                    r.armed_at = Some(now);
+                }
+                armed
+                    || r.armed_at
+                        .is_some_and(|t| now < t.saturating_add(cfg.stray_wait_ticks))
+            });
+            if hold {
+                self.strays.clear();
+            }
+        }
         self.ensure_plan(ri, snap, row, movement, cfg, mcfg, mine, commit);
         self.wants.clear();
         self.leads.clear();
@@ -614,6 +657,8 @@ impl Hauling {
             time: now,
             due,
             container: self.container.is_some(),
+            strays: u32::try_from(self.strays.len()).unwrap_or(u32::MAX),
+            stray_energy: self.strays.iter().fold(0u32, |a, s| a.saturating_add(s.3)),
             ..HaulStats::default()
         };
         for m in self.members.get(members.0..members.1).unwrap_or(&[]) {
@@ -653,7 +698,7 @@ impl Hauling {
 
         // P5.3: while the room's spawn queue waits for energy, haulers bring it from other stores.
         let refill = spawner.waits_for_energy(name);
-        self.assign_tasks(ri, snap, members, mined, refill);
+        self.assign_tasks(ri, snap, members, mined, refill, cfg.stray_min);
         let mut standard = false;
         for i in members.0..members.1 {
             let Some(task) = self.task_of(i, snap) else {
@@ -661,6 +706,11 @@ impl Hauling {
             };
             if let Some(t) = stats.tasks.get_mut(task.kind_index()) {
                 *t = t.saturating_add(1);
+            }
+            if let HaulTask::Take(o) = task
+                && self.strays.iter().any(|s| s.0 == o)
+            {
+                stats.on_strays = stats.on_strays.saturating_add(1);
             }
             if task.tier() == Tier::Critical {
                 self.act(ri, i, task, snap, movement, buffer, mcfg, commit);
@@ -780,17 +830,20 @@ impl Hauling {
     }
 
     /// Reads room `name`'s spawns and extensions with room, its sources, the piles and containers
-    /// on its mining plan's tiles and its controller container into the scratch lists.
+    /// on its mining plan's tiles, its strays (ADR-067; a pile where one of `mined`'s miners stands
+    /// is its overflow, not a stray) and its controller container into the scratch lists.
     fn gather(
         &mut self,
         snap: &Snapshot,
         name: RoomName,
         mine: Option<&MinePlan>,
+        mined: &[Mined],
         tower_refill_min: u32,
     ) {
         self.fills.clear();
         self.sources.clear();
         self.loose.clear();
+        self.strays.clear();
         self.container = None;
         let st = &snap.structures;
         for (((&h, &kind), &pos), &free) in st
@@ -853,6 +906,13 @@ impl Hauling {
                 }
                 ObjectKind::Container | ObjectKind::Energy if tile_of(pos) && amount > 0 => {
                     self.loose.push((h, pos, kind, amount));
+                }
+                // A pile on a mining tile is the tile's load (above), and one where a miner stands
+                // off the plan's tile its overflow, left to P3.3's whole-load rule; a tombstone or
+                // ruin there is a stray as anywhere else.
+                ObjectKind::Energy if mined.iter().any(|m| m.tile == pos) => {}
+                ObjectKind::Energy | ObjectKind::Tombstone | ObjectKind::Ruin if amount > 0 => {
+                    self.strays.push((h, pos, kind, amount));
                 }
                 _ => {}
             }
@@ -1040,6 +1100,7 @@ impl Hauling {
         members: (usize, usize),
         mined: &[Mined],
         refill: bool,
+        stray_min: u32,
     ) {
         let blocked = std::mem::take(&mut self.blocked);
         let mut delivering = std::mem::take(&mut self.delivering);
@@ -1099,6 +1160,23 @@ impl Hauling {
             }
             if mode == Mode::Gather {
                 let free = store.free();
+                // ADR-067: a stray first, unless the spawn queue waits for the energy it holds
+                // (P5.3) or it is a guest (P6.2: it only delivers). While the queue waits, an
+                // empty one takes only a stray that fills it, as P5.3 asks of the other stores.
+                let delivers_first = refill && store.energy > 0 && fill_room > 0;
+                let least = if refill { free } else { stray_min };
+                if !m.guest
+                    && !delivers_first
+                    && let Some(k) = pick_stray(&self.strays, h.task, at, free, least, &blocked)
+                    && let Some(s) = self.strays.get_mut(k)
+                {
+                    let (o, left) = (s.0, s.3);
+                    s.3 = left.saturating_sub(free);
+                    need = need.saturating_sub(free.min(left));
+                    self.claim(ri, o, free);
+                    self.set_task(i, snap, Mode::Gather, HaulTask::Take(o));
+                    continue;
+                }
                 let tile = h
                     .source
                     .and_then(|src| self.wants.iter().find(|w| w.0 == src).map(|w| w.2));
@@ -1458,6 +1536,81 @@ pub(super) fn push_towers(
             fills.push((h, pos, free));
         }
     }
+}
+
+/// The stray a gathering hauler at `at` with `free` room takes (ADR-067, module docs): the one its
+/// last task took while it still has energy left to reserve, else the nearest pile, then the
+/// nearest tombstone or ruin, whose energy on its arrival ([`left_on_arrival`]) is at least
+/// `stray_min`, or `free` if less. Targets in `blocked` (this tick's unreachable list) are skipped.
+/// Returns its index in `strays`.
+pub(super) fn pick_stray(
+    strays: &[(ObjectHandle, Position, ObjectKind, u32)],
+    last: HaulTask,
+    at: Position,
+    free: u32,
+    stray_min: u32,
+    blocked: &[Position],
+) -> Option<usize> {
+    if let HaulTask::Take(o) = last
+        && let Some(k) = strays
+            .iter()
+            .position(|s| s.0 == o && s.3 > 0 && !blocked.contains(&s.1))
+    {
+        return Some(k);
+    }
+    let enough = stray_min.min(free).max(1);
+    strays
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            !blocked.contains(&s.1) && left_on_arrival(s.2, s.3, range(at, s.1)) >= enough
+        })
+        .min_by_key(|(_, s)| {
+            (
+                s.2 != ObjectKind::Energy,
+                range(at, s.1),
+                s.1.x().u8(),
+                s.1.y().u8(),
+            )
+        })
+        .map(|(k, _)| k)
+}
+
+/// The least energy a stray of `kind` holding `amount` still holds when a hauler `range` tiles from
+/// it can take it: a pile loses `ceil(amount / ENERGY_DECAY)` a tick (V193), no more as it shrinks,
+/// over the `range - 1` steps to a tile next to it (a take reaches 1 tile and sees the amount
+/// before that tick's decay, V202 inferred); a tombstone or ruin loses nothing before it vanishes
+/// (V194, V195), and then its store is a pile on the same tile.
+///
+/// Uses: `ENERGY_DECAY`.
+pub(super) fn left_on_arrival(kind: ObjectKind, amount: u32, range: u8) -> u32 {
+    if kind != ObjectKind::Energy {
+        return amount;
+    }
+    let steps = u32::from(range.saturating_sub(NEAR));
+    amount.saturating_sub(steps.saturating_mul(amount.div_ceil(ENERGY_DECAY)))
+}
+
+/// Whether a hostile creep that can hurt the bot's creeps stands in room `name` (ADR-067): one
+/// with an ATTACK or RANGED_ATTACK part, or whose body is not read yet (P7.1 reads every hostile's
+/// body in an owned room on its first tick there). Parts count whatever their hits, so a damaged
+/// attacker still counts.
+fn armed_hostile_in(snap: &Snapshot, name: RoomName) -> bool {
+    let creeps = &snap.creeps;
+    creeps.assessed().iter().any(|&row| {
+        let Ok(row) = usize::try_from(row) else {
+            return false;
+        };
+        creeps
+            .positions()
+            .get(row)
+            .is_some_and(|p| p.room_name() == name)
+            && creeps.body(row).is_none_or(|b| {
+                b.parts()
+                    .iter()
+                    .any(|p| matches!(p.part, Part::Attack | Part::RangedAttack))
+            })
+    })
 }
 
 /// Chebyshev range, or `u8::MAX` between rooms.

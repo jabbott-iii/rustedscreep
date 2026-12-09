@@ -1302,7 +1302,11 @@ impl OffenseGlue {
             AllyState::Lost => "(lost: no target is ranked until it is edited)",
             AllyState::Unavailable => "(unreadable: no target is ranked this global)",
         });
-        if self.homes.is_empty() {
+        if self.statuses_at.is_none() {
+            // The Optional `targets` job fills the homes; before its first run this global the
+            // list is empty whatever the homes' levels.
+            out.push_str(" | homes not read yet");
+        } else if self.homes.is_empty() {
             let _ = write!(out, " | no home at RCL {}", cfg.min_level);
         } else {
             out.push_str(" | homes");

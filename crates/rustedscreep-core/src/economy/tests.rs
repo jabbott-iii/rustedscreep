@@ -36,7 +36,7 @@
 //! down at the end of every tick (V217). Sends run after the creep intents, so a withdraw sees the
 //! link's energy at the tick's start, as the game side computes it.
 
-use super::hauling::hauler_lead;
+use super::hauling::{hauler_lead, left_on_arrival, pick_stray};
 use super::mining::miner_lead;
 use super::placement::{
     CONTROLLER_CLEAR, EDGE_MARGIN, Placement, PlanView, SPAWN_CLEAR, extensions_in, next_extension,
@@ -60,11 +60,14 @@ use crate::movement::{
     CostGrid, Dial, FlowField, Footprint, Movement, ShoveCaps, TerrainGrid, Tile,
 };
 use crate::scheduler::Commit;
+use crate::snapshot::ObjectHandle;
 use crate::snapshot::{
-    Controller, ControllerState, CreepRow, CreepStore, ObjectKey, ObjectKind, ObjectRow,
-    ObjectStatic, RoomEnergy, Snapshot, StructureHandle, StructureStatic, TickContext,
+    BodyPartRead, BodyRead, Controller, ControllerState, CreepRow, CreepStore, ObjectKey,
+    ObjectKind, ObjectRow, ObjectStatic, RoomEnergy, Snapshot, StructureHandle, StructureStatic,
+    TickContext,
 };
 use crate::spawning::{Body, EnergyBudget, Identity, Role, Spawner};
+use rustedscreep_consts::extra::BODYPART_HITS;
 use rustedscreep_consts::{
     BUILD_POWER, CARRY_CAPACITY, CONSTRUCTION_COST_ROAD_SWAMP_RATIO,
     CONSTRUCTION_COST_ROAD_WALL_RATIO, CONTAINER_CAPACITY, CONTAINER_DECAY, CONTAINER_DECAY_TIME,
@@ -1573,6 +1576,10 @@ struct World {
     /// Takes by haulers and the energy they moved.
     hauler_takes: u32,
     hauler_taken: u64,
+    /// Hostile creeps standing in the room (ADR-067's guard): key, tile and body. The snapshot
+    /// lists each after the own creeps with its hits and, once, its body, as it reads a hostile in
+    /// an owned room (P7.1); nothing else in the model sees them.
+    hostiles: Vec<(u128, Tile, Vec<BodyPartRead>)>,
     /// Repairs (P3.5): calls that repaired, hits added, energy spent, and calls at full hits (billed
     /// for nothing); containers that decayed away.
     repairs: u32,
@@ -1740,6 +1747,7 @@ impl World {
             empty_takes: 0,
             hauler_takes: 0,
             hauler_taken: 0,
+            hostiles: Vec::new(),
             repairs: 0,
             repaired: 0,
             repair_energy: 0,
@@ -1932,6 +1940,23 @@ impl World {
                 {
                     self.snap.creeps.set_death(i, c.born + CREEP_LIFE_TIME + 1);
                 }
+            }
+        }
+        for (key, at, parts) in self.hostiles.clone() {
+            let row = CreepRow {
+                pos: self.pos(at),
+                my: false,
+                spawning: false,
+                fatigue: 0,
+            };
+            self.snap.creeps.push(ObjectKey(key), row).expect("hostile");
+            let index = self.snap.creeps.len() - 1;
+            let hits = BODYPART_HITS * u32::try_from(parts.len()).expect("small");
+            self.snap.creeps.set_assessed(index, hits);
+            if !self.snap.creeps.knows_body(index) {
+                self.snap
+                    .creeps
+                    .set_body(index, BodyRead::of(&parts).expect("fits"));
             }
         }
         let energy = self.room_energy();
@@ -7086,6 +7111,233 @@ fn haulers_take_whole_loads_behind_a_full_container() {
         w.hauler_taken - taken
     );
     assert_eq!(w.failed, 0);
+}
+
+/// A free tile at least `away` from every source and every mining tile, the nearest the
+/// controller: open ground off the miners' and haulers' posts.
+fn open_tile(w: &World, away: u8) -> Tile {
+    let mining: Vec<Tile> = mine_plan(w)
+        .sources
+        .iter()
+        .filter_map(|s| s.tile.map(tile_of))
+        .collect();
+    (3..47u8)
+        .flat_map(|y| (3..47u8).map(move |x| tile(x, y)))
+        .filter(|&t| {
+            !w.blocked(t)
+                && w.creeps.iter().all(|c| c.at != t)
+                && w.sources.iter().all(|s| s.at.range(t) >= away)
+                && mining.iter().all(|&m| m.range(t) >= away)
+                && w.loose.iter().all(|l| match l {
+                    Loose::Pile { at, .. }
+                    | Loose::Tomb { at, .. }
+                    | Loose::Container { at, .. } => *at != t,
+                })
+        })
+        .min_by_key(|&t| (t.range(w.controller_at), t.y(), t.x()))
+        .expect("an open tile")
+}
+
+/// Whether one of the world's haulers was given `Take` of the object `key` this tick.
+fn hauler_takes_object(w: &World, key: u128) -> bool {
+    let Some(o) = w.snap.objects.handle_of(ObjectKey(key)) else {
+        return false;
+    };
+    w.creeps.iter().any(|c| {
+        c.identity.role == Role::Hauler
+            && w.snap
+                .creeps
+                .handle_of(ObjectKey(c.key))
+                .and_then(|h| w.hauling.task(h))
+                == Some(HaulTask::Take(o))
+    })
+}
+
+/// Uses: ENERGY_DECAY. ADR-067 (the user's request): energy loose in the room off the mining
+/// tiles is fetched before it decays. A pile of `ENERGY_DECAY / 2` dropped in the open, at least
+/// 8 tiles from every source and mining tile, loses 1 a tick (V193: at most `ENERGY_DECAY`), so it
+/// would be gone in as many ticks. A gathering hauler is sent for it, the room's stats count it
+/// while it lies there, it is gone in under half that life, and no worker's take found energy a
+/// hauler had claimed.
+#[test]
+fn haulers_take_a_dropped_pile_before_it_decays() {
+    let mut w = World::new(4, SPAWN_ENERGY_CAPACITY);
+    w.run(4000);
+    let at = open_tile(&w, 8);
+    let amount = ENERGY_DECAY / 2;
+    let key = w.key();
+    w.loose.push(Loose::Pile { key, at, amount });
+    let empty = w.empty_takes;
+    let (mut sent, mut gone) = (None, None);
+    for t in 0..amount {
+        w.step();
+        if t == 0 {
+            let (_, _, stats) = w.hauling.room_states().next().expect("room");
+            assert!(
+                stats.strays >= 1 && stats.stray_energy >= amount,
+                "{stats:?}"
+            );
+        }
+        if sent.is_none() && hauler_takes_object(&w, key) {
+            sent = Some(t);
+        }
+        if !w
+            .loose
+            .iter()
+            .any(|l| matches!(l, Loose::Pile { key: k, .. } if *k == key))
+        {
+            gone = Some(t);
+            break;
+        }
+    }
+    let sent = sent.expect("a hauler was sent for the pile");
+    let gone = gone.expect("the pile was taken");
+    assert!(
+        gone < amount / 2,
+        "sent at tick {sent}, gone at tick {gone}"
+    );
+    assert_eq!(w.empty_takes, empty, "no take found its energy claimed");
+    assert_eq!(w.failed, 0);
+}
+
+/// ADR-067's guard: while a hostile creep with an ATTACK part stands in the room, the room lists no
+/// stray and no hauler is sent for a tombstone of `4 × hauling.stray_min` energy, nor until
+/// `hauling.stray_wait_ticks` after it was last seen; a hostile of MOVE parts alone holds nothing
+/// back, and a hauler empties the tombstone (which loses nothing before it vanishes, V194: the
+/// model's never does).
+#[test]
+fn no_hauler_goes_for_a_stray_while_an_armed_hostile_stands() {
+    let mut w = World::new(4, SPAWN_ENERGY_CAPACITY);
+    w.run(4000);
+    let at = open_tile(&w, 8);
+    let energy = 4 * HAULING_MMO.stray_min;
+    let key = w.key();
+    w.loose.push(Loose::Tomb {
+        key,
+        at,
+        energy,
+        decay_at: u32::MAX,
+    });
+    let post = open_tile(&w, 12);
+    let armed = w.key();
+    let part = |part| BodyPartRead { part, boost: None };
+    w.hostiles
+        .push((armed, post, vec![part(Part::Attack), part(Part::Move)]));
+    for _ in 0..CREEP_SPAWN_TIME * 10 {
+        w.step();
+        let (_, _, stats) = w.hauling.room_states().next().expect("room");
+        assert_eq!((stats.strays, stats.on_strays), (0, 0), "{stats:?}");
+        assert!(!hauler_takes_object(&w, key));
+    }
+    let scout = w.key();
+    w.hostiles = vec![(scout, post, vec![part(Part::Move)])];
+    // Last seen on the tick before: held while `now < seen + stray_wait_ticks`.
+    for _ in 1..HAULING_MMO.stray_wait_ticks {
+        w.step();
+        let (_, _, stats) = w.hauling.room_states().next().expect("room");
+        assert_eq!(stats.strays, 0, "held after the armed hostile: {stats:?}");
+        assert!(!hauler_takes_object(&w, key));
+    }
+    w.step();
+    let (_, _, stats) = w.hauling.room_states().next().expect("room");
+    assert!(stats.strays >= 1, "listed once the wait is over: {stats:?}");
+    let mut sent = hauler_takes_object(&w, key);
+    for _ in 0..CREEP_LIFE_TIME {
+        w.step();
+        sent |= hauler_takes_object(&w, key);
+        let left = w.loose.iter().find_map(|l| match l {
+            Loose::Tomb { key: k, energy, .. } if *k == key => Some(*energy),
+            _ => None,
+        });
+        if left == Some(0) {
+            break;
+        }
+    }
+    assert!(sent, "a hauler was sent once only an unarmed hostile stood");
+    assert!(
+        w.loose
+            .iter()
+            .any(|l| matches!(l, Loose::Tomb { key: k, energy: 0, .. } if *k == key)),
+        "the tombstone was emptied"
+    );
+    assert_eq!(w.failed, 0);
+}
+
+/// Uses: ENERGY_DECAY, HAULING_MMO.stray_min. ADR-067's choice for one hauler: the stray its last
+/// task took while it has energy left; else piles before tombstones and ruins, the nearest first,
+/// each still holding `stray_min` on arrival (or the hauler's free room, if less; the free room
+/// itself while the spawn queue waits for energy), skipping the unreachable list. A pile loses `ceil(amount / ENERGY_DECAY)` a tick over the steps to a tile next
+/// to it (V193); a tombstone loses nothing (V194).
+#[test]
+fn a_stray_is_chosen_by_kind_range_and_what_is_left_on_arrival() {
+    let min = HAULING_MMO.stray_min;
+    let room: RoomName = ROOM.parse().expect("room");
+    let at = place(room, tile(10, 10));
+    // left_on_arrival: next to it, nothing is lost; else a tick a step, at the larger pile's rate.
+    for range in [0u8, 1] {
+        assert_eq!(left_on_arrival(ObjectKind::Energy, min, range), min);
+    }
+    let big = 3 * ENERGY_DECAY;
+    assert_eq!(left_on_arrival(ObjectKind::Energy, big, 10), big - 9 * 3);
+    assert_eq!(left_on_arrival(ObjectKind::Energy, min, 10), min - 9);
+    assert_eq!(left_on_arrival(ObjectKind::Energy, 5, 10), 0);
+    assert_eq!(left_on_arrival(ObjectKind::Tombstone, min, 40), min);
+    assert_eq!(left_on_arrival(ObjectKind::Ruin, min, 40), min);
+
+    let mut snap = Snapshot::default();
+    snap.begin(TickContext::from_raw(1, 20, 500.0, 10_000));
+    let mut strays = Vec::new();
+    // A far pile with plenty, a near tombstone, and a near pile one short of `min` on arrival.
+    for (k, kind, t, amount) in [
+        (1u128, ObjectKind::Energy, tile(20, 10), 4 * min),
+        (2, ObjectKind::Tombstone, tile(12, 10), 4 * min),
+        (3, ObjectKind::Energy, tile(15, 10), min + 3),
+    ] {
+        let pos = place(room, t);
+        let h = snap
+            .objects
+            .push(
+                ObjectKey(k),
+                || Ok(ObjectStatic { kind, pos }),
+                ObjectRow {
+                    amount,
+                    total: 0,
+                    hits: 0,
+                },
+            )
+            .expect("object");
+        strays.push((h, pos, kind, amount));
+    }
+    let free = 10 * CARRY_CAPACITY;
+    let pick =
+        |strays: &[(ObjectHandle, Position, ObjectKind, u32)], last, free, blocked: &[Position]| {
+            pick_stray(strays, last, at, free, min, blocked).map(|k| strays[k].0)
+        };
+    let (far, tomb, near) = (strays[0], strays[1], strays[2]);
+    // (min + 3) − 4 steps is one short of `min`: the far pile, a pile before the nearer tombstone.
+    assert_eq!(pick(&strays, HaulTask::Idle, free, &[]), Some(far.0));
+    // Kept while it has energy left, whatever is nearer.
+    assert_eq!(
+        pick(&strays, HaulTask::Take(tomb.0), free, &[]),
+        Some(tomb.0)
+    );
+    // The far pile unreachable: the tombstone.
+    assert_eq!(pick(&strays, HaulTask::Idle, free, &[far.1]), Some(tomb.0));
+    // A store with room for less than what the near pile still holds takes the near pile.
+    assert_eq!(pick(&strays, HaulTask::Idle, min - 1, &[]), Some(near.0));
+    // While the spawn queue waits for energy (P5.3), `assign_tasks` passes the free room as the
+    // least: only a stray that fills the store qualifies. The far pile loses 9 steps at
+    // `ceil(4 × min / ENERGY_DECAY)` a tick, so it fills a store of twice `min` and not one of
+    // four times `min`, which the tombstone (no decay) fills.
+    let refill =
+        |free| pick_stray(&strays, HaulTask::Idle, at, free, free, &[]).map(|k| strays[k].0);
+    assert!(left_on_arrival(ObjectKind::Energy, 4 * min, 10) < 4 * min);
+    assert_eq!(refill(2 * min), Some(far.0));
+    assert_eq!(refill(4 * min), Some(tomb.0));
+    assert_eq!(refill(4 * min + 1), None);
+    // Nothing left to reserve: not kept, and not chosen.
+    strays[1].3 = 0;
+    assert_eq!(pick(&strays, HaulTask::Take(tomb.0), free, &[far.1]), None);
 }
 
 /// A hauled source whose miner is gone leaves the haulers nothing to fill with: from a tick where

@@ -307,7 +307,10 @@ only while the container stands; a room with no hauler and no store on the conta
 Haulers are own creeps named `h<room>-<serial>` (`Role::Hauler`); one request per source short of haulers while its miner is next to it
 (`BodySpec::Exact`, `PRIORITY_HAULER` 115, held back above the opening watchdog's cap). A hauler gathers until full (a whole load in one take
 from the pile on its mining tile or the container there, or the pile when the container makes up the rest; else it waits next to the
-tile, so it never picks up a full container's overflow pile a tick at a time) and delivers until empty: the spawns
+tile, so it never picks up a full container's overflow pile a tick at a time; before that, ADR-067's strays: loose energy off the
+mining tiles in a pile, tombstone, or ruin, piles first and the nearest first, each still holding `hauling.stray_min` on arrival (while
+the spawn queue waits for energy, only an empty hauler goes, and only for one that fills it), none while an armed hostile stands in the
+room or for `hauling.stray_wait_ticks` after) and delivers until empty: the spawns
 and extensions with room (Critical; last tick's fillers, then the nearest; free space reserved per tick), then the controller container
 (Standard, the `hauling work` job, one unit per room with a hauler to store this tick). `Hauling::view` gives the opening the sources
 whose haulers work this tick (`HaulView::redirect` points their `Mined::link` at the container, so the workers take there and are sized

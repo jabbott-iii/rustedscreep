@@ -947,9 +947,9 @@ impl OpeningGlue {
         text
     }
 
-    /// The hauling part of the summary (P3.3): per owned room its haulers and their tasks, this
-    /// tick's requests, the controller container, and per hauled source the plan's trip, body and
-    /// count.
+    /// The hauling part of the summary (P3.3): per owned room its haulers and their tasks, its
+    /// strays while some lie there (ADR-067), this tick's requests, the controller container, and
+    /// per hauled source the plan's trip, body and count.
     fn hauling_summary(&self, text: &mut String) {
         text.push_str(" | hauling:");
         for (room, plan, stats) in self.hauling.room_states() {
@@ -964,6 +964,14 @@ impl OpeningGlue {
                     let _ = write!(text, "{} {kind} {n}", if first { ", tasks" } else { "," });
                     first = false;
                 }
+            }
+            // ADR-067: loose energy off the mining tiles, shown only while some lies there.
+            if stats.strays > 0 {
+                let _ = write!(
+                    text,
+                    ", strays {} ({} energy, {} haulers sent)",
+                    stats.strays, stats.stray_energy, stats.on_strays
+                );
             }
             let Some(p) = plan else {
                 text.push_str(if stats.container {
