@@ -465,7 +465,11 @@ impl Factories {
                 room.seen_time = now;
                 room.stats.reads = room.stats.reads.saturating_add(1);
             } else if let Some(energy) = snap.factory.bank(room.name) {
-                room.stats.bank_reads = room.stats.bank_reads.saturating_add(1);
+                // `bank` is still last tick's: only the reads this module asked for count (the
+                // market's bank asks for the same read, ADR-048 amendment 2).
+                if room.bank {
+                    room.stats.bank_reads = room.stats.bank_reads.saturating_add(1);
+                }
                 if let Some(t) = room.seen.as_mut().and_then(|s| s.terminal.as_mut()) {
                     t.energy = energy;
                 }

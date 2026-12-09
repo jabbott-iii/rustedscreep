@@ -191,7 +191,117 @@ function internal_send_has_priority() {
   assert(!marketReads.includes(FIRST));
 }
 
+/**
+ * Commodity sales and the bank (ADR-048 amendment 2). The terminal holds reductant (a bar the factory makes) above the
+ * smallest deal and battery below it, and no credits, so no mineral slot deals. Commodity slots fall half an interval
+ * after the mineral slots (time % SCAN === SCAN / 2):
+ * - C1: the history gives three days whose median is 2 credits, so the floor is `market.commodity_pct` (PCT) of it; of
+ *   a bid just under the floor, one at it and one in the own room, the one at the floor is dealt, VOLUME units;
+ * - C2: getHistory answers `{}` (V602), so no deal ("no price history");
+ * - C3: the terminal holds less than `market.energy_keep`: the slot asks for the bank (a log line) and reads no book.
+ * Earlier commodity slots find an empty book; getHistory is called only where a book has a buy order (C1, C2). `rustedscreep.market()` after each slot shows the note,
+ * and after C3 the bank (the world has no hauled source, so no hauler takes it and no bank read follows).
+ */
+function commodities() {
+  const R = C.RESOURCE_REDUCTANT;
+  const B = C.RESOURCE_BATTERY;
+  const MIN = 100; // MarketConfig::min_amount's default
+  const PCT = 80; // MarketConfig::commodity_pct's default
+  const HELD = 2 * VOLUME + MIN / 2;
+  const world = makeWorld([{ name: HOME, level: LEVEL, spawn: true, store: { energy: 3000, [R]: HELD, [B]: MIN - 1 } }]);
+  const terminal = world.rooms[0].terminal;
+  const config = [
+    ...CONFIG_LINES,
+    'market.enabled=true',
+    `market.scan_ticks=${SCAN}`,
+    'market.scan_orders=4',
+    `market.max_amount=${VOLUME}`,
+    `market.energy_keep=${ENERGY_KEEP}`,
+    `market.commodity_pct=${PCT}`,
+  ];
+  const C1 = 25;
+  const C2 = C1 + SCAN;
+  const C3 = C2 + SCAN;
+  const LOW = ENERGY_KEEP - 100;
+  const DAYS = [3, 1, 2];
+  // The median day in milli-credits (MARKET_CREDIT_SCALE 1000, V447), and PCT of it rounded up.
+  const median = 1000 * [...DAYS].sort((a, b) => a - b)[1];
+  const floor = Math.ceil((median * PCT) / 100);
+  const credits = (milli) => `${Math.floor(milli / 1000)}.${String(milli % 1000).padStart(3, '0')}`;
+  const books = [];
+  const histories = [];
+  const deals = [];
+  let pending;
+  const bid = (id, price, roomName = REMOTE) => ({ id, resourceType: R, type: BUY_ORDER, price, roomName, amount: 2 * VOLUME, remainingAmount: 2 * VOLUME });
+  const book = (offset) => (offset === C1 || offset === C2
+    ? [bid('under-floor', (floor - 1) / 1000), bid('at-floor', floor / 1000), bid('own-room', 2 * floor / 1000, HOME)]
+    : []);
+  const exactFee = (amount) => Math.ceil(amount * (1 - Math.exp(-2 / SCALE)));
+  const result = simulate(join(ROOT, 'dist'), {
+    ticks: C3 + 8,
+    setup: (_context, w) => { w.segments[CONFIG_SEGMENT] ??= configRecord(config); },
+    scene: (offset) => {
+      if (offset === C3) terminal.store.energy = LOW;
+      const orders = book(offset);
+      const scene = sceneFor(world, offset);
+      Object.defineProperty(scene, 'market', { enumerable: true, value: {
+        get orders() { return {}; },
+        get credits() { return 0; },
+        getAllOrders(filter) {
+          books.push([offset, { ...filter }]);
+          return orders;
+        },
+        getHistory(resource) {
+          histories.push([offset, resource]);
+          return offset === C1 ? DAYS.map((avgPrice) => ({ resourceType: resource, date: '2026-12-01', transactions: 1, volume: 1, avgPrice, stddevPrice: 0 })) : {};
+        },
+        calcTransactionCost(amount, from, to) {
+          assert.deepEqual([from, to], [HOME, REMOTE]);
+          return exactFee(amount);
+        },
+        deal(id, amount, room) {
+          deals.push([offset, id, amount, room]);
+          const order = orders.find((o) => o.id === id);
+          assert(order && room === HOME);
+          pending = () => {
+            terminal.store[R] -= amount;
+            terminal.store.energy -= exactFee(amount);
+            terminal.cooldownTime = offset + C.TERMINAL_COOLDOWN;
+          };
+          return C.OK;
+        },
+      } });
+      return scene;
+    },
+    command: (w) => {
+      pending?.();
+      pending = undefined;
+      return [C1 + 2, C2 + 2, C3 + 2].includes(w.ticksRun) ? 'rustedscreep.market()' : null;
+    },
+  });
+  assert.equal(result.halts, 0);
+  assert.equal(result.globals, 1);
+  assert.deepEqual(deals, [[C1, 'at-floor', VOLUME, HOME]]);
+  assert.equal(terminal.store[R], HELD - VOLUME);
+  // Earlier commodity slots, once the record loaded, find an empty book and read no history.
+  const early = books.filter(([o]) => o < C1);
+  assert(early.every(([o]) => o % SCAN === SCAN / 2), JSON.stringify(early));
+  assert.deepEqual(books.slice(early.length), [C1, C2].map((o) => [o, { resourceType: R, type: BUY_ORDER }]));
+  assert.deepEqual(histories, [[C1, R], [C2, R]]);
+  const bank = ENERGY_KEEP + VOLUME;
+  assert(result.logs.includes(`rustedscreep market: ${HOME}'s terminal has ${LOW} energy for a trade; the haulers bring it to ${bank} while they can`),
+    result.logs.filter((l) => l.startsWith('rustedscreep market')).join('\n'));
+  assert(!result.logs.some((l) => /^rustedscreep (fault|incident)/.test(l)), result.logs.join('\n'));
+  const summaries = commandResults(result, 'rustedscreep.market()');
+  assert.equal(summaries.length, 3, summaries.join('\n'));
+  const tick = (o) => START + o;
+  assert(summaries[0].includes(`queued 1, refused 0, banks 0 since boot | commodities at tick ${tick(C1)}: ${R}, floor ${credits(floor)} (${PCT}% of the median day, ${credits(median)}, over ${DAYS.length} days), best bid ${credits(floor)}`), summaries[0]);
+  assert(summaries[1].endsWith(`| commodities at tick ${tick(C2)}: ${R}, no price history`), summaries[1]);
+  assert(summaries[2].includes(`banks 1 since boot | bank ${HOME}: ${LOW} of ${bank} energy, until tick ${tick(C3) + 2 * SCAN} | commodities at tick ${tick(C3)}: ${R}, the terminal is short of energy (${LOW} of ${bank})`), summaries[2]);
+}
+
 run(false);
 run(true);
 internal_send_has_priority();
-console.log('market-sim ok: buy to the credit floor, sell at the volume cap, gated scans and isolated refusals');
+commodities();
+console.log('market-sim ok: buy to the credit floor, sell at the volume cap, gated scans and isolated refusals; a commodity sold at its history floor, none without history, the bank asked for');

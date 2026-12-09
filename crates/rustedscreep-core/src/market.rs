@@ -1,13 +1,82 @@
 //! P9.5 market policy for the seven base minerals. An Optional tick may buy to fill a terminal
 //! or sell surplus from it. Quotes and terminal stock are sampled again for each slot.
+//!
+//! ADR-048 amendment 2 adds two things:
+//! - **Commodity sales.** Half a slot interval after each mineral slot comes a commodity slot
+//!   ([`Slot::commodity_round`]). It sells one of [`COMMODITY_RESOURCES`] that a terminal holds
+//!   (the factory's bars, chiefly), keeping none, since no job of the bot uses one. The commodity
+//!   rotates over those held ([`pick_commodity`]), so one nobody buys cannot block the others. The
+//!   lowest price is `market.commodity_pct` of the median of the days' average prices in the
+//!   market's history ([`history_floor`]); a commodity with no history is not sold.
+//! - **The energy bank** ([`Banks`]). A deal's fee is paid in the terminal's energy, and the
+//!   market keeps `market.energy_keep` of it. While a slot finds something to trade in a terminal
+//!   holding less than [`bank_target`], the source haulers bring that terminal energy, the way
+//!   they do for the factory (`economy::Hauling::set_banks`).
 
-use rustedscreep_consts::{ResourceType, RoomName, TERMINAL_COOLDOWN, extra::MARKET_CREDIT_SCALE};
+use rustedscreep_consts::{
+    Position, ResourceType, RoomName, TERMINAL_COOLDOWN, extra::MARKET_CREDIT_SCALE,
+};
 
 use crate::{
     config::MarketConfig,
     economy::{terminal_affordable, terminal_fee, terminal_range},
-    snapshot::BALANCED_RESOURCES,
+    snapshot::{BALANCED_RESOURCES, Snapshot, StructureHandle},
 };
+
+/// The commodities the market sells (ADR-048 amendment 2): every product in `COMMODITIES`
+/// (V606 to V608) but the 9 decompression outputs (energy and the 8 base minerals, which the
+/// mineral slots and the bot's own jobs use). That leaves the 8 bars and the battery (V607) and
+/// the 27 products of the regional chains (V608). The bot uses none of them: its factory only
+/// compresses (P9.3, ADR-046), so every unit held is surplus. Deposits (`silicon`, `metal`,
+/// `biomass`, `mist`, V609) are no product and are left out.
+///
+/// Uses: `COMMODITIES` (`ResourceType::commodity_recipe`, in the tests).
+pub const COMMODITY_RESOURCES: [ResourceType; 36] = {
+    use ResourceType as R;
+    [
+        R::UtriumBar,
+        R::LemergiumBar,
+        R::ZynthiumBar,
+        R::KeaniumBar,
+        R::GhodiumMelt,
+        R::Oxidant,
+        R::Reductant,
+        R::Purifier,
+        R::Battery,
+        R::Composite,
+        R::Crystal,
+        R::Liquid,
+        R::Wire,
+        R::Switch,
+        R::Transistor,
+        R::Microchip,
+        R::Circuit,
+        R::Device,
+        R::Cell,
+        R::Phlegm,
+        R::Tissue,
+        R::Muscle,
+        R::Organoid,
+        R::Organism,
+        R::Alloy,
+        R::Tube,
+        R::Fixtures,
+        R::Frame,
+        R::Hydraulics,
+        R::Machine,
+        R::Condensate,
+        R::Concentrate,
+        R::Extract,
+        R::Spirit,
+        R::Emanation,
+        R::Essence,
+    ]
+};
+
+/// Whether the market sells `kind` in its commodity slots ([`COMMODITY_RESOURCES`]).
+pub fn is_commodity(kind: ResourceType) -> bool {
+    COMMODITY_RESOURCES.contains(&kind)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -24,10 +93,18 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// The ticks between two mineral slots: `market.scan_ticks`, at least `TERMINAL_COOLDOWN`
+    /// (a terminal deals at most once a cooldown, V449).
+    ///
+    /// Uses: `TERMINAL_COOLDOWN`.
+    pub fn interval(cfg: &MarketConfig) -> u32 {
+        cfg.scan_ticks.max(TERMINAL_COOLDOWN).max(1)
+    }
+
     /// A fixed tick schedule survives global resets. Each mineral gets a buy slot and a sell
     /// slot. A disabled side leaves its slot idle. Uses: `TERMINAL_COOLDOWN`.
     pub fn at(time: u32, cfg: &MarketConfig) -> Option<Self> {
-        let interval = cfg.scan_ticks.max(TERMINAL_COOLDOWN).max(1);
+        let interval = Self::interval(cfg);
         if !cfg.enabled || !time.is_multiple_of(interval) || cfg.min_amount > cfg.max_amount {
             return None;
         }
@@ -49,6 +126,23 @@ impl Slot {
             side,
             round: (mineral / BALANCED_RESOURCES.len()) as u32,
         })
+    }
+
+    /// The commodity slot at `time`, if it is one (ADR-048 amendment 2): half an
+    /// [`Self::interval`] after each mineral slot, so the two never share a tick (the interval is
+    /// at least `TERMINAL_COOLDOWN`, 10, so the half is at least 5). Its number, `time` over the
+    /// interval, picks the commodity ([`pick_commodity`]) and the book's window
+    /// ([`Self::offset`]). None while the market is off, `market.commodity_pct` is 0, or the
+    /// smallest deal is above the largest.
+    ///
+    /// Uses: `TERMINAL_COOLDOWN`.
+    pub fn commodity_round(time: u32, cfg: &MarketConfig) -> Option<u32> {
+        let interval = Self::interval(cfg);
+        (cfg.enabled
+            && cfg.commodity_pct > 0
+            && cfg.min_amount <= cfg.max_amount
+            && time % interval == interval / 2)
+            .then_some(time / interval)
     }
 
     /// Start of the rotating window in a freshly fetched market book.
@@ -87,6 +181,208 @@ pub fn credit_balance(credits: f64) -> Option<u64> {
 
 pub fn spendable(credits_milli: u64, cfg: &MarketConfig) -> u64 {
     credits_milli.saturating_sub(u64::from(cfg.credit_floor) * u64::from(MARKET_CREDIT_SCALE))
+}
+
+/// The commodity a slot numbered `round` sells: of [`COMMODITY_RESOURCES`] that some terminal
+/// holds at least `min_amount` of (`held` gives the most any one holds), the `round`th modulo
+/// their count, in the list's order. Each held commodity comes up in turn, so one nobody buys
+/// above its floor does not hold back the others. None when no terminal holds enough of any.
+pub fn pick_commodity(
+    round: u32,
+    held: impl Fn(ResourceType) -> u32,
+    min_amount: u32,
+) -> Option<ResourceType> {
+    let enough = |k: &&ResourceType| held(**k) >= min_amount.max(1);
+    let count = COMMODITY_RESOURCES.iter().filter(enough).count();
+    let nth = (round as usize).checked_rem(count)?;
+    COMMODITY_RESOURCES.iter().filter(enough).nth(nth).copied()
+}
+
+/// A day's average price from the market's history (`avgPrice`, in credits, not divided by
+/// 1000, V602) in milli-credits, rounded up so a floor built from it never sells lower. None
+/// for a price that is not a positive finite number within the safe integer range.
+///
+/// Uses: `extra::MARKET_CREDIT_SCALE` (V447).
+pub fn history_milli(avg_price: f64) -> Option<u64> {
+    let scaled = (avg_price * f64::from(MARKET_CREDIT_SCALE)).ceil();
+    let max_safe_integer = ((1_u64 << f64::MANTISSA_DIGITS) - 1) as f64;
+    (scaled.is_finite() && scaled >= 1.0 && scaled <= max_safe_integer).then_some(scaled as u64)
+}
+
+/// A commodity's lowest sale price, in milli-credits: `pct` percent of the median of `days`
+/// (each day's average price, [`history_milli`]), rounded up, and at least 1. With an even
+/// count the higher of the two middle days is the median, the higher floor. The median needs
+/// neither the days' order nor their dates (V604: the order and whether today's partial day is
+/// in are unverified), and one odd day, such as a partial one, moves it at most one rank. None
+/// with no day, or for a floor past `u32::MAX`. Sorts `days`.
+pub fn history_floor(days: &mut [u64], pct: u32) -> Option<u32> {
+    days.sort_unstable();
+    let median = *days.get(days.len() / 2)?;
+    let floor = median.checked_mul(u64::from(pct))?.div_ceil(100).max(1);
+    u32::try_from(floor).ok()
+}
+
+/// The settings a commodity sale goes through [`lot`] and [`offer`] with: its floor as the
+/// lowest price, and nothing kept, since no job of the bot uses a commodity.
+pub fn commodity_terms(cfg: &MarketConfig, floor_milli: u32) -> MarketConfig {
+    MarketConfig {
+        sell_min_milli: floor_milli.max(1),
+        sell_keep: 0,
+        buy_target: 0,
+        ..*cfg
+    }
+}
+
+/// The energy the haulers bring a terminal to while a slot finds something to trade there
+/// ([`Banks`]): `market.energy_keep` and `market.max_amount` more. A deal's fee,
+/// `ceil(amount × (1 − e^(−range / TERMINAL_SEND_COST_SCALE)))` (V432), is never above its
+/// amount, so this pays the fee of the largest deal at any range and keeps the reserve.
+///
+/// Uses: `TERMINAL_SEND_COST_SCALE` (through `terminal_fee`, in the tests).
+pub fn bank_target(cfg: &MarketConfig) -> u32 {
+    cfg.energy_keep.saturating_add(cfg.max_amount)
+}
+
+/// A terminal the haulers fill with energy for the market ([`Banks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bank {
+    pub room: RoomName,
+    pub handle: StructureHandle,
+    pub at: Position,
+    /// Its energy, as last read. Unit: energy.
+    pub energy: u32,
+    /// Its energy when the last slot asked, and its free room then (one pool for every
+    /// resource, V401): the room left is the free room less the energy brought since.
+    pub asked_energy: u32,
+    pub asked_free: u32,
+    /// The tick the bank ends unless a slot asks again.
+    pub until: u32,
+}
+
+impl Bank {
+    /// How much more energy the terminal takes: up to [`bank_target`], within the free room it
+    /// had at the slot's read less what was brought since.
+    pub fn want(&self, cfg: &MarketConfig) -> u32 {
+        let brought = self.energy.saturating_sub(self.asked_energy);
+        bank_target(cfg)
+            .saturating_sub(self.energy)
+            .min(self.asked_free.saturating_sub(brought))
+    }
+}
+
+/// The market's energy bank (ADR-048 amendment 2): at most one terminal at a time, the one the
+/// last slot that found something to trade could not pay for. A slot asks ([`Self::ask`]); the
+/// bank then lasts two slot intervals, so the next slot of either kind can ask again. Each tick
+/// before the hauling job, [`Self::plan`] updates the terminal's energy from this tick's reads and
+/// gives the haulers the bank while the Standard tier runs and the room's sources are hauled. It
+/// ends once the terminal holds [`bank_target`], when its time is up, when the market is off, or
+/// when the terminal is gone.
+#[derive(Debug, Default)]
+pub struct Banks {
+    bank: Option<Bank>,
+    out: Vec<(RoomName, StructureHandle, Position, u32)>,
+    read: Option<RoomName>,
+    started: u32,
+}
+
+impl Banks {
+    /// A slot at `now` found something to trade in `room`'s terminal, which holds `energy` and
+    /// has `free` room, less than [`bank_target`]. Returns whether this starts a bank (none was
+    /// open, or one for another room), for the log line.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ask(
+        &mut self,
+        room: RoomName,
+        handle: StructureHandle,
+        at: Position,
+        energy: u32,
+        free: u32,
+        now: u32,
+        cfg: &MarketConfig,
+    ) -> bool {
+        let new = self.bank.is_none_or(|b| b.room != room);
+        if new {
+            self.started = self.started.saturating_add(1);
+        }
+        self.bank = Some(Bank {
+            room,
+            handle,
+            at,
+            energy,
+            asked_energy: energy,
+            asked_free: free,
+            until: now.saturating_add(Slot::interval(cfg).saturating_mul(2)),
+        });
+        new
+    }
+
+    /// The step before the hauling job at `now`: `energy` gives this tick's read of a room's
+    /// terminal energy, if any ([`terminal_energy`]), `exists` whether a terminal still stands,
+    /// and `hauled` whether a room's sources are hauled. Returns the banks for
+    /// `economy::Hauling::set_banks`: the open one while `standard` (the Standard tier runs) and
+    /// its room is hauled, else none.
+    pub fn plan(
+        &mut self,
+        now: u32,
+        energy: impl Fn(RoomName) -> Option<u32>,
+        exists: impl Fn(StructureHandle) -> bool,
+        hauled: impl Fn(RoomName) -> bool,
+        standard: bool,
+        cfg: &MarketConfig,
+    ) -> &[(RoomName, StructureHandle, Position, u32)] {
+        self.out.clear();
+        self.read = None;
+        if let Some(b) = self.bank.as_mut()
+            && let Some(e) = energy(b.room)
+        {
+            b.energy = e;
+        }
+        let Some(b) = self.bank else {
+            return &self.out;
+        };
+        let want = b.want(cfg);
+        if !cfg.enabled || now >= b.until || want == 0 || !exists(b.handle) {
+            self.bank = None;
+            return &self.out;
+        }
+        if standard && hauled(b.room) {
+            self.out.push((b.room, b.handle, b.at, want));
+            self.read = Some(b.room);
+        }
+        &self.out
+    }
+
+    /// The open bank, if any.
+    pub fn bank(&self) -> Option<&Bank> {
+        self.bank.as_ref()
+    }
+
+    /// The room whose terminal energy the next snapshot reads: the bank given to the haulers
+    /// this tick, so they stop once it is full.
+    pub fn read(&self) -> Option<RoomName> {
+        self.read
+    }
+
+    /// The banks started since the global began.
+    pub fn started(&self) -> u32 {
+        self.started
+    }
+}
+
+/// `room`'s terminal energy from this tick's snapshot, if a read took it: the factory's bank read
+/// (which the market's bank also asks for, [`Banks::read`]) or its full read, or terminal
+/// balancing's full read or energy read.
+pub fn terminal_energy(snap: &Snapshot, room: RoomName) -> Option<u32> {
+    snap.factory
+        .bank(room)
+        .or_else(|| {
+            snap.factory
+                .get(room)
+                .and_then(|r| r.terminal)
+                .map(|t| t.energy)
+        })
+        .or_else(|| snap.terminals.get(room).map(|t| t.energy))
+        .or_else(|| snap.terminals.energy(room))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,8 +475,11 @@ pub fn offer(
 
 #[cfg(test)]
 mod tests {
+    use rustedscreep_consts::{RESOURCES_ALL, RoomCoordinate, StructureType, TERMINAL_CAPACITY};
+
     use super::*;
     use crate::config::MARKET_MMO;
+    use crate::snapshot::{ObjectKey, StructureStatic, TickContext};
 
     fn terminal() -> Terminal {
         Terminal {
@@ -356,5 +655,313 @@ mod tests {
             )
             .is_none()
         );
+    }
+    /// Every product of `COMMODITIES` but energy and the base minerals, derived from the
+    /// constants: 45 products, 9 of them decompressions (V606 to V608). The list is closed under
+    /// the recipes: a listed product's components are energy, base minerals, deposits (V609), or
+    /// listed products.
+    #[test]
+    fn the_commodities_are_every_product_but_the_decompressions() {
+        let base = |k: ResourceType| {
+            k == ResourceType::Energy
+                || k == ResourceType::Ghodium
+                || BALANCED_RESOURCES.contains(&k)
+        };
+        let products: Vec<ResourceType> = RESOURCES_ALL
+            .iter()
+            .copied()
+            .filter(|k| k.commodity_recipe().is_some())
+            .collect();
+        let sold: Vec<ResourceType> = products.iter().copied().filter(|&k| !base(k)).collect();
+        assert_eq!(
+            products.len() - sold.len(),
+            1 + BALANCED_RESOURCES.len() + 1
+        );
+        assert_eq!(sold.len(), COMMODITY_RESOURCES.len());
+        for k in &sold {
+            assert!(is_commodity(*k), "{k} is a product to sell");
+        }
+        for (i, k) in COMMODITY_RESOURCES.iter().enumerate() {
+            assert!(sold.contains(k), "{k} is a product");
+            assert!(!COMMODITY_RESOURCES[..i].contains(k), "{k} is listed once");
+            let deposit = |c: ResourceType| {
+                matches!(
+                    c,
+                    ResourceType::Silicon
+                        | ResourceType::Metal
+                        | ResourceType::Biomass
+                        | ResourceType::Mist
+                )
+            };
+            let recipe = k.commodity_recipe().expect("a recipe");
+            for c in recipe.components.keys() {
+                assert!(
+                    base(*c) || deposit(*c) || is_commodity(*c),
+                    "{k} takes {c}, which is energy, a base mineral, a deposit or listed"
+                );
+            }
+        }
+        for k in [
+            ResourceType::Energy,
+            ResourceType::Hydrogen,
+            ResourceType::Power,
+            ResourceType::Ops,
+            ResourceType::Silicon,
+        ] {
+            assert!(!is_commodity(k), "{k} is not sold as a commodity");
+        }
+    }
+
+    #[test]
+    fn commodity_slots_fall_between_the_mineral_slots() {
+        let cfg = MARKET_MMO;
+        let interval = Slot::interval(&cfg);
+        assert_eq!(interval, cfg.scan_ticks.max(TERMINAL_COOLDOWN));
+        let start = 7 * interval;
+        let mut rounds = Vec::new();
+        for t in start..start + 4 * interval {
+            let round = Slot::commodity_round(t, &cfg);
+            assert_eq!(round.is_some(), t % interval == interval / 2, "tick {t}");
+            assert!(round.is_none() || Slot::at(t, &cfg).is_none(), "tick {t}");
+            rounds.extend(round);
+        }
+        assert_eq!(rounds, (7..11).collect::<Vec<u32>>());
+        let t = start + interval / 2;
+        for off in [
+            MarketConfig {
+                enabled: false,
+                ..cfg
+            },
+            MarketConfig {
+                commodity_pct: 0,
+                ..cfg
+            },
+            MarketConfig {
+                min_amount: cfg.max_amount + 1,
+                ..cfg
+            },
+        ] {
+            assert_eq!(Slot::commodity_round(t, &off), None);
+        }
+        // At the shortest interval the two kinds of slot still never share a tick.
+        let fast = MarketConfig {
+            scan_ticks: TERMINAL_COOLDOWN,
+            ..cfg
+        };
+        for t in 0..4 * TERMINAL_COOLDOWN {
+            assert!(Slot::commodity_round(t, &fast).is_none() || Slot::at(t, &fast).is_none());
+        }
+        assert!(Slot::commodity_round(TERMINAL_COOLDOWN / 2, &fast).is_some());
+    }
+
+    #[test]
+    fn each_held_commodity_comes_up_in_turn() {
+        let min = MARKET_MMO.min_amount;
+        let held = |k| match k {
+            ResourceType::Reductant => 15 * MARKET_MMO.max_amount,
+            ResourceType::Oxidant => min - 1,
+            ResourceType::Battery => min,
+            _ => 0,
+        };
+        // In the list's order (reductant before battery); oxidant has too little.
+        assert_eq!(pick_commodity(0, held, min), Some(ResourceType::Reductant));
+        assert_eq!(pick_commodity(1, held, min), Some(ResourceType::Battery));
+        assert_eq!(pick_commodity(2, held, min), Some(ResourceType::Reductant));
+        assert_eq!(
+            pick_commodity(u32::MAX, held, min),
+            Some(ResourceType::Battery)
+        );
+        assert_eq!(pick_commodity(0, |_| 0, min), None);
+        assert_eq!(
+            pick_commodity(0, |_| 0, 0),
+            None,
+            "a minimum of 0 still needs a unit"
+        );
+    }
+
+    #[test]
+    fn the_floor_is_a_share_of_the_median_day() {
+        let scale = u64::from(MARKET_CREDIT_SCALE);
+        let pct = MARKET_MMO.commodity_pct;
+        let share = |m: u64| u32::try_from((m * u64::from(pct)).div_ceil(100)).expect("small");
+        // An odd count: the middle day, whatever the order.
+        for mut days in [
+            [3 * scale, scale, 2 * scale],
+            [scale, 2 * scale, 3 * scale],
+            [2 * scale, 3 * scale, scale],
+        ] {
+            assert_eq!(history_floor(&mut days, pct), Some(share(2 * scale)));
+        }
+        // An even count: the higher middle day.
+        let mut even = [4 * scale, scale, 3 * scale, 2 * scale];
+        assert_eq!(history_floor(&mut even, pct), Some(share(3 * scale)));
+        // One odd day, high or low, leaves it.
+        let mut spike = [scale, scale, 1_000 * scale, scale, scale];
+        assert_eq!(history_floor(&mut spike, pct), Some(share(scale)));
+        let mut dip = [scale, scale, 1, scale, scale];
+        assert_eq!(history_floor(&mut dip, pct), Some(share(scale)));
+        assert_eq!(history_floor(&mut [], pct), None);
+        // Rounded up, and at least a milli-credit.
+        let mut odd = [scale + 1];
+        assert_eq!(history_floor(&mut odd, pct), Some(share(scale + 1)));
+        assert!(u64::from(share(scale + 1)) * 100 >= (scale + 1) * u64::from(pct));
+        assert_eq!(history_floor(&mut [1], 1), Some(1));
+        assert_eq!(history_floor(&mut [u64::from(u32::MAX) + 1], 100), None);
+        // A day's price in milli-credits, rounded up; the docs' sample day of L (V601).
+        assert_eq!(history_milli(1.0), Some(scale));
+        assert_eq!(
+            history_milli(3.63),
+            Some((3.63 * scale as f64).ceil() as u64)
+        );
+        assert_eq!(history_milli(1.0 / (10.0 * scale as f64)), Some(1));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert_eq!(history_milli(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_commodity_sells_all_it_holds_above_its_floor() {
+        let c = &MARKET_MMO;
+        let floor = 2 * c.sell_min_milli + 1;
+        let terms = commodity_terms(c, floor);
+        let mut t = terminal();
+        t.stock = c.min_amount;
+        assert_eq!(lot(Side::Sell, t, 0, &terms), c.min_amount, "nothing kept");
+        t.stock = 15 * c.max_amount;
+        assert_eq!(lot(Side::Sell, t, 0, &terms), c.max_amount, "up to the cap");
+        let sell = |price| {
+            offer(
+                Side::Sell,
+                t,
+                c.max_amount,
+                quote(price, c.max_amount),
+                0,
+                &terms,
+            )
+        };
+        assert_eq!(sell(floor).expect("at the floor").amount, c.max_amount);
+        assert!(sell(floor - 1).is_none());
+        assert_eq!((terms.sell_keep, terms.buy_target), (0, 0));
+        assert_eq!(commodity_terms(c, 0).sell_min_milli, 1, "never a free sale");
+    }
+
+    #[test]
+    fn the_bank_target_pays_the_largest_deals_fee_at_any_range() {
+        let c = &MARKET_MMO;
+        assert_eq!(bank_target(c), c.energy_keep + c.max_amount);
+        for range in [0, 1, 10, 30, 100, 255, u32::MAX / 2] {
+            let fee = terminal_fee(c.max_amount, range);
+            assert!(fee <= c.max_amount, "range {range}: fee {fee}");
+            assert!(c.energy_keep + fee <= bank_target(c));
+            for amount in (1..=c.max_amount).step_by(37) {
+                assert!(
+                    terminal_fee(amount, range) <= amount,
+                    "range {range}, amount {amount}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bank_fills_its_terminal_and_ends() {
+        let c = MARKET_MMO;
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::from_raw(1, 20, 500.0, 10_000));
+        let at = Position::new(
+            RoomCoordinate::new(20).expect("x"),
+            RoomCoordinate::new(20).expect("y"),
+            "E1N1".parse().expect("room"),
+        );
+        let h = snap
+            .structures
+            .push(ObjectKey(1), || {
+                Ok(StructureStatic {
+                    kind: StructureType::Terminal,
+                    pos: at,
+                })
+            })
+            .expect("terminal");
+        let room = at.room_name();
+        let other: RoomName = "E2N1".parse().expect("room");
+        let target = bank_target(&c);
+        let low = c.energy_keep / 2;
+        let now = 1_000;
+        let until = now + 2 * Slot::interval(&c);
+        let mut banks = Banks::default();
+        let plan = |banks: &mut Banks, t, energy: Option<u32>, exists, hauled, standard, cfg| {
+            banks
+                .plan(t, |_| energy, |_| exists, |_| hauled, standard, cfg)
+                .to_vec()
+        };
+
+        assert!(banks.ask(room, h, at, low, TERMINAL_CAPACITY, now, &c));
+        assert!(
+            !banks.ask(room, h, at, low, TERMINAL_CAPACITY, now, &c),
+            "the same bank"
+        );
+        assert_eq!(banks.started(), 1);
+        // Given to the haulers while the Standard tier runs and the room is hauled, and read.
+        assert_eq!(
+            plan(&mut banks, now, None, true, true, true, &c),
+            [(room, h, at, target - low)]
+        );
+        assert_eq!(banks.read(), Some(room));
+        // Not hauled, or the Standard tier off: none given, nothing read, still open.
+        assert!(plan(&mut banks, now, None, true, false, true, &c).is_empty());
+        assert_eq!(banks.read(), None);
+        assert!(plan(&mut banks, now, None, true, true, false, &c).is_empty());
+        assert!(banks.bank().is_some());
+        // A read shows what was brought; full, it ends.
+        let near = target - c.min_amount;
+        assert_eq!(
+            plan(&mut banks, now + 1, Some(near), true, true, true, &c),
+            [(room, h, at, c.min_amount)]
+        );
+        assert!(plan(&mut banks, now + 2, Some(target), true, true, true, &c).is_empty());
+        assert!(banks.bank().is_none());
+
+        // The free room at the ask, less what was brought since, bounds the want.
+        let free = c.min_amount;
+        banks.ask(room, h, at, low, free, now, &c);
+        assert_eq!(
+            plan(&mut banks, now, None, true, true, true, &c),
+            [(room, h, at, free)]
+        );
+        let half = free / 2;
+        assert_eq!(
+            plan(&mut banks, now, Some(low + half), true, true, true, &c),
+            [(room, h, at, free - half)]
+        );
+        assert!(plan(&mut banks, now, Some(low + free), true, true, true, &c).is_empty());
+        assert!(banks.bank().is_none(), "no room left");
+
+        // Two intervals after the last ask.
+        banks.ask(room, h, at, low, TERMINAL_CAPACITY, now, &c);
+        assert!(!plan(&mut banks, until - 1, None, true, true, true, &c).is_empty());
+        assert!(plan(&mut banks, until, None, true, true, true, &c).is_empty());
+        assert!(banks.bank().is_none());
+        banks.ask(room, h, at, low, TERMINAL_CAPACITY, now, &c);
+        banks.ask(room, h, at, low, TERMINAL_CAPACITY, until - 1, &c);
+        assert!(
+            !plan(&mut banks, until, None, true, true, true, &c).is_empty(),
+            "asked again"
+        );
+
+        // The terminal gone, or the market off.
+        assert!(plan(&mut banks, now, None, false, true, true, &c).is_empty());
+        assert!(banks.bank().is_none());
+        banks.ask(room, h, at, low, TERMINAL_CAPACITY, now, &c);
+        let off = MarketConfig {
+            enabled: false,
+            ..c
+        };
+        assert!(plan(&mut banks, now, None, true, true, true, &off).is_empty());
+        assert!(banks.bank().is_none());
+
+        // Another room's ask starts another bank.
+        let started = banks.started();
+        assert!(banks.ask(room, h, at, low, TERMINAL_CAPACITY, now, &c));
+        assert!(banks.ask(other, h, at, low, TERMINAL_CAPACITY, now, &c));
+        assert_eq!(banks.started(), started + 2);
     }
 }

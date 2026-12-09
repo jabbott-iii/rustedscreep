@@ -477,6 +477,18 @@ impl JsWorld {
         self.bank_rooms.dedup();
     }
 
+    /// Adds `room` to the rooms whose terminal's energy alone the next snapshot reads: the
+    /// market's bank (ADR-048 amendment 2, `market::Banks::read`). Call after
+    /// [`Self::set_factory_reads`], which sets the list.
+    pub fn add_bank_read(&mut self, room: RoomName) {
+        if let Err(i) = self
+            .bank_rooms
+            .binary_search_by_key(&room.packed_repr(), |n| n.packed_repr())
+        {
+            self.bank_rooms.insert(i, room);
+        }
+    }
+
     /// Sets the owned rooms whose terminal the next snapshot reads for balancing (P9.4, ADR-047,
     /// `Terminals::reads`), and those whose terminal's energy alone it reads.
     pub fn set_terminal_reads(&mut self, rooms: &[RoomName], energy: &[RoomName]) {

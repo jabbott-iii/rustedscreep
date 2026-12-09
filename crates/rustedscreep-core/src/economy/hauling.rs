@@ -33,7 +33,8 @@
 //! tick; last tick's fillers first), else, once they are full, the towers with at least
 //! `hauling.tower_refill_min` room (P7.2), else the terminal while the room's factory wants energy
 //! (P9.3, ADR-046's "the haulers fill the terminal": [`Hauling::set_banks`], up to
-//! `factory.energy_keep`), else the controller container while it has room, else, with a load the
+//! `factory.energy_keep`; the same banks carry a send's or a deal's fee, ADR-047 and ADR-048
+//! amendment 2), else the controller container while it has room, else, with a load the
 //! controller container gave for no one, the power spawn while it processes and the container
 //! stands with no room for the load (P9.6, ADR-049's "only the energy the upgraders cannot
 //! spend": [`Hauling::set_overflows`], a Standard task with the amount claimed, kept while the

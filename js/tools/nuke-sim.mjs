@@ -155,6 +155,9 @@ const BASE_CONFIG = [
   'labs.enabled=false',
   'factory.enabled=false',
   'terminals.enabled=false',
+  // The market reads the terminal on its own slots (ADR-048 amendment 2's commodity slot every `market.scan_ticks`, at
+  // its half), and the runs count the terminal's reads; market-sim checks those reads.
+  'market.enabled=false',
   'power.enabled=false',
 ];
 const OFFENSE_ON = ['offense.enabled=true', 'offense.income_pct=100'];

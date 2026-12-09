@@ -425,12 +425,15 @@ pub fn game_loop() {
                     let (hauling, _) = opening.haul_parts();
                     // P10.6: and the boosts' energy for a sortie's labs (ADR-058).
                     let sortie_banks = offense.sortie_banks();
+                    // ADR-048 amendment 2: and the market's, for a deal's fee.
+                    let market_banks = market.banks(snapshot, hauling, standard, &cfg.market);
                     let mut extra = Vec::new();
-                    let other: &[_] = if sortie_banks.is_empty() {
+                    let other: &[_] = if sortie_banks.is_empty() && market_banks.is_empty() {
                         factory.banks()
                     } else {
                         extra.extend_from_slice(factory.banks());
                         extra.extend_from_slice(sortie_banks);
+                        extra.extend_from_slice(market_banks);
                         &extra
                     };
                     let banks = terminals.banks(hauling, other, standard, &cfg.terminals);
@@ -732,6 +735,8 @@ pub fn game_loop() {
                 // P9.3: the rooms the next snapshot reads for their factory, or for their
                 // terminal's energy alone.
                 factory.set_reads(js, &cfg.factory);
+                // ADR-048 amendment 2: and the market bank's terminal, for its energy alone.
+                market.set_reads(js);
                 // P9.4: the terminals the next snapshot reads for balancing, or for a fee.
                 terminals.set_reads(js, &cfg.terminals);
                 // P9.6: the rooms the next snapshot reads for their power.

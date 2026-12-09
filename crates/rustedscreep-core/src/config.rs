@@ -1336,7 +1336,8 @@ pub const TERMINALS_MMO: TerminalsConfig = TerminalsConfig {
     read_ticks: 100,
 };
 
-/// Market policy (P9.5). The optional job deals on public orders for base minerals.
+/// Market policy (P9.5). The optional job deals on public orders for base minerals, and sells
+/// the commodities the bot has no use for (ADR-048 amendment 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarketConfig {
     /// Enable autonomous deals on external base mineral orders.
@@ -1361,6 +1362,9 @@ pub struct MarketConfig {
     pub buy_target: u32,
     /// Minimum local stock after selling a base mineral.
     pub sell_keep: u32,
+    /// Lowest sale price of a commodity, as a percent of the median of its daily average prices
+    /// over the market's history (`getHistory`, 14 days, V601). Zero disables commodity sales.
+    pub commodity_pct: u32,
 }
 
 /// The MMO's market settings: on by default (ADR-048 amendment 1, the user's choice of
@@ -1377,6 +1381,7 @@ pub const MARKET_MMO: MarketConfig = MarketConfig {
     energy_keep: 1_000,
     buy_target: LAB_MINERAL_CAPACITY,
     sell_keep: 30_000,
+    commodity_pct: 80,
 };
 
 /// Power processing (ROADMAP P9.6, ADR-049): in each owned room with an own power spawn and an own
@@ -2073,7 +2078,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 278;
+pub const FIELD_COUNT: usize = 279;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2738,6 +2743,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         TERMINAL_CAPACITY,
         true
     ),
+    number!(market, "MarketConfig", commodity_pct, 0, 1_000, true),
     flag!(power, "PowerConfig", enabled, true),
     number!(power, "PowerConfig", build_min, 1, TERMINAL_CAPACITY, true),
     number!(
@@ -3475,6 +3481,7 @@ mod tests {
             energy_keep: _,
             buy_target: _,
             sell_keep: _,
+            commodity_pct: _,
         } = MARKET_MMO;
         let PowerConfig {
             enabled: _,
@@ -3867,6 +3874,7 @@ mod tests {
                     "energy_keep",
                     "buy_target",
                     "sell_keep",
+                    "commodity_pct",
                 ],
             ),
             (
