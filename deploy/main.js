@@ -284,6 +284,28 @@ function boostsSummary() {
 }
 
 /**
+ * Exported to JS as `breakerSummary`, for the `rustedscreep.breaker()` console command (P11.1,
+ * ADR-061): one line with the best target, its home, and the siege breaker's plan for it from the
+ * atlas's counts (body, boosts, ETK, survival, cost) or why none holds.
+ * @returns {string}
+ */
+function breakerSummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.breakerSummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `claimsSummary`, for the `rustedscreep.claims()` console command: one line with
  * the candidates' counts, why rooms were left out, the plan running, the best room, and the first
  * candidates with their terms (P8.2, ADR-041).
@@ -1047,6 +1069,28 @@ function targetsSummary() {
 }
 
 /**
+ * Exported to JS as `telemetrySummary`, for the `rustedscreep.telemetry()` console command (P11.6,
+ * ADR-066): the breakers' telemetry record's state and totals, then each sortie's report, newest
+ * first.
+ * @returns {string}
+ */
+function telemetrySummary() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.telemetrySummary();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        __wbg_call_guard();
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Exported to JS as `terminalsSummary`, for the `rustedscreep.terminals()` console command: one
  * line with the settings and the next plan, then each member's last read, the send it waits to
  * make and its counters (P9.4, ADR-047).
@@ -1125,7 +1169,7 @@ function __wbg_get_imports() {
         __wbg__wbg_cb_unref_09736879a3f67559: function(arg0) {
             arg0._wbg_cb_unref();
         },
-        __wbg_activateSafeMode_2d8b0f97393c8960: function() { return handleError(function (arg0) {
+        __wbg_activateSafeMode_3374443fdec18dc0: function() { return handleError(function (arg0) {
             const ret = arg0.activateSafeMode();
             return ret;
         }, arguments); },
@@ -1133,11 +1177,11 @@ function __wbg_get_imports() {
             const ret = arg0.amount;
             return ret;
         },
-        __wbg_attack_718f4482a5ad7921: function() { return handleError(function (arg0, arg1) {
+        __wbg_attack_09f411b0ea590489: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.attack(arg1);
             return ret;
         }, arguments); },
-        __wbg_attack_771f6157371b81ef: function() { return handleError(function (arg0, arg1) {
+        __wbg_attack_35f6bd1f92ea58b9: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.attack(arg1);
             return ret;
         }, arguments); },
@@ -1145,7 +1189,7 @@ function __wbg_get_imports() {
             const ret = arg0.body;
             return ret;
         },
-        __wbg_boostCreep_b50708454f46ebdb: function() { return handleError(function (arg0, arg1) {
+        __wbg_boostCreep_16244b3ffc22ad1a: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.boostCreep(arg1);
             return ret;
         }, arguments); },
@@ -1157,11 +1201,11 @@ function __wbg_get_imports() {
             const ret = Game.cpu.bucket;
             return ret;
         },
-        __wbg_build_5a86f33d001e3538: function() { return handleError(function (arg0, arg1) {
+        __wbg_build_6321dbd0e1d72cfa: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.build(arg1);
             return ret;
         }, arguments); },
-        __wbg_calcTransactionCost_3f453f0623b5bfba: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_calcTransactionCost_851bc3fd78e05bd6: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.calcTransactionCost(arg1 >>> 0, arg2, arg3);
             return ret;
         }, arguments); },
@@ -1177,7 +1221,7 @@ function __wbg_get_imports() {
             const ret = arg0.call(arg1, arg2, arg3);
             return ret;
         }, arguments); },
-        __wbg_claimController_c2fb18ec5950abed: function() { return handleError(function (arg0, arg1) {
+        __wbg_claimController_dc3b83e4160bf6f6: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.claimController(arg1);
             return ret;
         }, arguments); },
@@ -1209,11 +1253,11 @@ function __wbg_get_imports() {
             const ret = arg0.cooldown;
             return ret;
         },
-        __wbg_cooldown_of_49c0e4b8ded914f9: function(arg0) {
+        __wbg_cooldown_of_53f03d2580e33a3f: function(arg0) {
             const ret = arg0.cooldown;
             return ret;
         },
-        __wbg_createConstructionSite_42a040083aebe316: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_createConstructionSite_f3871fb9194cc7db: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.createConstructionSite(arg1, arg2, __wbindgen_enum_StructureType[arg3]);
             return ret;
         }, arguments); },
@@ -1225,7 +1269,7 @@ function __wbg_get_imports() {
             const ret = Game.creeps;
             return ret;
         },
-        __wbg_deal_be1b1737326c0c72: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_deal_28fcccaf47476c06: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.deal(arg1, arg2 >>> 0, arg3);
             return ret;
         }, arguments); },
@@ -1233,23 +1277,27 @@ function __wbg_get_imports() {
             const ret = Reflect.deleteProperty(arg0, arg1);
             return ret;
         }, arguments); },
-        __wbg_delete_time_value_daae43e9d3a7ebb5: function(arg0) {
+        __wbg_delete_time_value_c4523fdc51b9305c: function(arg0) {
             const ret = arg0.deleteTime;
             return ret;
         },
-        __wbg_density_value_09e962c57fe84da6: function(arg0) {
+        __wbg_density_value_9d6c95ae4af904fc: function(arg0) {
             const ret = arg0.density;
             return ret;
         },
-        __wbg_destroy_c79477a7058f2e5c: function() { return handleError(function (arg0) {
+        __wbg_destroy_7ecd2252ecb3153a: function() { return handleError(function (arg0) {
             const ret = arg0.destroy();
             return ret;
         }, arguments); },
-        __wbg_drop_2117aa4480fb3f7d: function() { return handleError(function (arg0, arg1, arg2) {
+        __wbg_dismantle_9a307cf64efd77d3: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.dismantle(arg1);
+            return ret;
+        }, arguments); },
+        __wbg_drop_5d92cc27b18b96f7: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.drop(__wbindgen_enum_ResourceType[arg1], arg2 === Number.MAX_SAFE_INTEGER ? undefined : arg2);
             return ret;
         }, arguments); },
-        __wbg_enableRoom_649497a47eb78258: function() { return handleError(function (arg0, arg1) {
+        __wbg_enableRoom_a2182671a8308f7b: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.enableRoom(arg1);
             return ret;
         }, arguments); },
@@ -1285,11 +1333,11 @@ function __wbg_get_imports() {
             const ret = arg0.fatigue;
             return ret;
         },
-        __wbg_find_6531a7369afdae09: function(arg0, arg1) {
+        __wbg_find_05aa00607016d8a3: function(arg0, arg1) {
             const ret = arg0.find(arg1);
             return ret;
         },
-        __wbg_find_bb0244b6161efd15: function(arg0, arg1, arg2) {
+        __wbg_find_4b01c82f3a3cb6f6: function(arg0, arg1, arg2) {
             const ret = arg0.find(arg1, arg2);
             return ret;
         },
@@ -1297,7 +1345,7 @@ function __wbg_get_imports() {
             const ret = Creep.prototype.getActiveBodyparts.call(arg0, __wbindgen_enum_Part[arg1]);
             return ret;
         },
-        __wbg_getAllOrders_0fd3253fe442a162: function() { return handleError(function (arg0, arg1) {
+        __wbg_getAllOrders_1d736903aa366676: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.getAllOrders(arg1);
             return ret;
         }, arguments); },
@@ -1305,43 +1353,43 @@ function __wbg_get_imports() {
             const ret = arg0.getCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
+        __wbg_getFreeCapacity_8e336d10a3fe78fe: function() { return handleError(function (arg0) {
+            const ret = arg0.getFreeCapacity();
+            return ret;
+        }, arguments); },
         __wbg_getFreeCapacity_a033aac3fd423cb8: function(arg0, arg1) {
             const ret = arg0.getFreeCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >> 0;
         },
-        __wbg_getFreeCapacity_e0b3edf5bb2b7fa3: function() { return handleError(function (arg0) {
-            const ret = arg0.getFreeCapacity();
-            return ret;
-        }, arguments); },
         __wbg_getObjectById_6ea41838c80a7662: function(arg0) {
             const ret = Game.getObjectById(arg0);
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
-        __wbg_getOwnPropertyDescriptor_3a5a5757a1ebc308: function() { return handleError(function (arg0, arg1) {
+        __wbg_getOwnPropertyDescriptor_1950db5062555f8e: function() { return handleError(function (arg0, arg1) {
             const ret = Object.getOwnPropertyDescriptor(arg0, arg1);
             return ret;
         }, arguments); },
-        __wbg_getOwnPropertyNames_17a0c593e960f6f3: function() { return handleError(function (arg0) {
+        __wbg_getOwnPropertyNames_ec0fed9a725a5164: function() { return handleError(function (arg0) {
             const ret = Object.getOwnPropertyNames(arg0);
             return ret;
         }, arguments); },
-        __wbg_getRawBuffer_195f4148d30ef151: function() { return handleError(function (arg0) {
+        __wbg_getRawBuffer_246fa021580c04a7: function() { return handleError(function (arg0) {
             const ret = arg0.getRawBuffer();
             return ret;
         }, arguments); },
-        __wbg_getRawBuffer_fe49ada5926118ec: function() { return handleError(function (arg0) {
+        __wbg_getRawBuffer_50577a2d68bd1e52: function() { return handleError(function (arg0) {
             const ret = arg0.getRawBuffer();
             return ret;
         }, arguments); },
-        __wbg_getRoomStatus_85aa0bdab6980593: function() { return handleError(function (arg0) {
+        __wbg_getRoomStatus_690273bff8a321e9: function() { return handleError(function (arg0) {
             const ret = Game.map.getRoomStatus(arg0);
             return ret;
         }, arguments); },
-        __wbg_getRoomTerrain_88585d21dfb98eff: function() { return handleError(function (arg0) {
+        __wbg_getRoomTerrain_7165ecbfb89ffccc: function() { return handleError(function (arg0) {
             const ret = Game.map.getRoomTerrain(arg0);
             return ret;
         }, arguments); },
-        __wbg_getTerrain_6f901cc94969eb1f: function() { return handleError(function (arg0) {
+        __wbg_getTerrain_46cb4616d6276f3d: function() { return handleError(function (arg0) {
             const ret = arg0.getTerrain();
             return ret;
         }, arguments); },
@@ -1349,7 +1397,7 @@ function __wbg_get_imports() {
             const ret = arg0.getUsedCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
-        __wbg_getUsedCapacity_a5bdfae8bae0e9dc: function() { return handleError(function (arg0, arg1) {
+        __wbg_getUsedCapacity_e276fd4e821d5d1b: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.getUsedCapacity(__wbindgen_enum_ResourceType[arg1]);
             return ret;
         }, arguments); },
@@ -1377,19 +1425,19 @@ function __wbg_get_imports() {
             const ret = arg0[arg1 >>> 0];
             return ret;
         },
-        __wbg_gpl_value_655baee91383f042: function() {
+        __wbg_gpl_value_f15352fa6567bc70: function() {
             const ret = Game.gpl;
             return ret;
         },
-        __wbg_harvest_17d3aea7d5ff6b27: function() { return handleError(function (arg0, arg1) {
+        __wbg_harvest_f0a87ba35cbd08d0: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.harvest(arg1);
             return ret;
         }, arguments); },
-        __wbg_heal_2f2e402e3281a087: function() { return handleError(function (arg0, arg1) {
+        __wbg_heal_73caa2e9732e9e5a: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.heal(arg1);
             return ret;
         }, arguments); },
-        __wbg_heal_d2bc1a58d75e2495: function() { return handleError(function (arg0, arg1) {
+        __wbg_heal_a237beba9e8625f8: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.heal(arg1);
             return ret;
         }, arguments); },
@@ -1405,15 +1453,15 @@ function __wbg_get_imports() {
             const ret = arg0.hitsMax;
             return ret;
         },
-        __wbg_hits_max_of_5eadca559685f0c4: function(arg0) {
+        __wbg_hits_max_of_bdc06658429b0838: function(arg0) {
             const ret = arg0.hitsMax;
             return ret;
         },
-        __wbg_hits_max_value_cac2891262ceda34: function(arg0) {
+        __wbg_hits_max_value_fd86fdcda6423152: function(arg0) {
             const ret = arg0.hitsMax;
             return ret;
         },
-        __wbg_hits_of_4b4d347020308fd6: function(arg0) {
+        __wbg_hits_of_c02d9e2c90a13128: function(arg0) {
             const ret = arg0.hits;
             return ret;
         },
@@ -1425,7 +1473,7 @@ function __wbg_get_imports() {
             const ret = arg0.id;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
-        __wbg_id_value_79b68e0ce3be3c73: function(arg0) {
+        __wbg_id_value_ee0668c4be4108d7: function(arg0) {
             const ret = arg0.id;
             return ret;
         },
@@ -1441,7 +1489,7 @@ function __wbg_get_imports() {
             const ret = arg0.isPowerEnabled;
             return ret;
         },
-        __wbg_is_public_value_6e13bdae71ccf1e6: function(arg0) {
+        __wbg_is_public_value_bdb5fd7859362ded: function(arg0) {
             const ret = arg0.isPublic;
             return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
         },
@@ -1453,15 +1501,15 @@ function __wbg_get_imports() {
             const ret = Object.keys(arg0);
             return ret;
         },
-        __wbg_keys_ebebf2dd9d489a7e: function() { return handleError(function (arg0) {
+        __wbg_keys_cb9575d4b580d7dc: function() { return handleError(function (arg0) {
             const ret = Object.keys(arg0);
             return ret;
         }, arguments); },
-        __wbg_launchNuke_c3796717475c93fa: function() { return handleError(function (arg0, arg1) {
+        __wbg_launchNuke_4a6c5d939d5b8152: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.launchNuke(arg1);
             return ret;
         }, arguments); },
-        __wbg_launch_room_value_404e23ee09d15e73: function(arg0) {
+        __wbg_launch_room_value_ea2fec8a4d566309: function(arg0) {
             const ret = arg0.launchRoomName;
             return ret;
         },
@@ -1481,11 +1529,11 @@ function __wbg_get_imports() {
             const ret = arg0.level;
             return ret;
         },
-        __wbg_level_of_12fd0e07c1d77d2e: function(arg0) {
+        __wbg_level_of_47881a3111bc0ba3: function(arg0) {
             const ret = arg0.level;
             return ret;
         },
-        __wbg_level_value_1731743d50924248: function(arg0) {
+        __wbg_level_value_3f2fec6cdda9dcfe: function(arg0) {
             const ret = arg0.level;
             return ret;
         },
@@ -1493,7 +1541,7 @@ function __wbg_get_imports() {
             const ret = Game.cpu.limit;
             return ret;
         },
-        __wbg_log_d37c9bc0bff17576: function(arg0, arg1) {
+        __wbg_log_b8d183506762f3e0: function(arg0, arg1) {
             console.log(getStringFromWasm0(arg0, arg1));
         },
         __wbg_max_ops_d19592e3ba612469: function(arg0, arg1) {
@@ -1506,15 +1554,15 @@ function __wbg_get_imports() {
             const ret = arg0.mineralAmount;
             return ret;
         },
-        __wbg_mineral_type_value_b2a53d82b31d6f85: function(arg0) {
+        __wbg_mineral_type_value_a9fb1dc2a1576245: function(arg0) {
             const ret = arg0.mineralType;
             return ret;
         },
-        __wbg_move_a08b29fe96a5d874: function() { return handleError(function (arg0, arg1) {
+        __wbg_move_bb3a28856019fc21: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.move(arg1);
             return ret;
         }, arguments); },
-        __wbg_move_ce2edb7b0b7cbb12: function() { return handleError(function (arg0, arg1) {
+        __wbg_move_cd48050889b714da: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.move(arg1);
             return ret;
         }, arguments); },
@@ -1522,11 +1570,11 @@ function __wbg_get_imports() {
             const ret = arg0.my;
             return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
         },
-        __wbg_my_value_0d570eed41450015: function(arg0) {
+        __wbg_my_value_488d5d6ccd8a743c: function(arg0) {
             const ret = arg0.my;
             return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
         },
-        __wbg_name_value_4bf59167cdbf348e: function(arg0) {
+        __wbg_name_value_75b7887b9e6c88ef: function(arg0) {
             const ret = arg0.name;
             return ret;
         },
@@ -1546,14 +1594,14 @@ function __wbg_get_imports() {
             const ret = new Uint8Array(getArrayU8FromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg_notify_b0fdf1c28cd8b667: function() { return handleError(function (arg0, arg1) {
+        __wbg_notify_d72f6a6d5ffca947: function() { return handleError(function (arg0, arg1) {
             Game.notify(getStringFromWasm0(arg0, arg1));
         }, arguments); },
-        __wbg_observeRoom_aa7114f61b900a69: function() { return handleError(function (arg0, arg1) {
+        __wbg_observeRoom_4e72e082c921f159: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.observeRoom(arg1);
             return ret;
         }, arguments); },
-        __wbg_operator_level_47afd3c8e9845b15: function(arg0) {
+        __wbg_operator_level_4f8c98dcef337751: function(arg0) {
             const ret = arg0.level;
             return ret;
         },
@@ -1565,15 +1613,15 @@ function __wbg_get_imports() {
             const ret = Reflect.ownKeys(arg0);
             return ret;
         }, arguments); },
-        __wbg_owner_checked_ad457e3794b21441: function() { return handleError(function (arg0) {
+        __wbg_owner_checked_3598ed1ddcb3e8e6: function() { return handleError(function (arg0) {
             const ret = arg0.owner;
             return ret;
         }, arguments); },
-        __wbg_owner_value_5b5a740859070f68: function(arg0) {
+        __wbg_owner_value_2c73d02c542ffd03: function(arg0) {
             const ret = arg0.owner;
             return ret;
         },
-        __wbg_owner_value_7d2f433d09468f52: function(arg0) {
+        __wbg_owner_value_9151ef1dae6c04d0: function(arg0) {
             const ret = arg0.owner;
             return ret;
         },
@@ -1581,7 +1629,7 @@ function __wbg_get_imports() {
             const ret = arg0.__packedPos;
             return ret;
         },
-        __wbg_packed_pos_272b8eb5eff3b13b: function(arg0) {
+        __wbg_packed_pos_3775f07bcc49fd5c: function(arg0) {
             const ret = arg0.__packedPos;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
@@ -1593,26 +1641,26 @@ function __wbg_get_imports() {
             const ret = arg0.path;
             return ret;
         },
-        __wbg_pickup_effef9519f3c3c7d: function() { return handleError(function (arg0, arg1) {
+        __wbg_pickup_21c7ff7fda9ee459: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.pickup(arg1);
             return ret;
         }, arguments); },
         __wbg_plain_cost_161242c6d041507b: function(arg0, arg1) {
             arg0.plainCost = arg1;
         },
-        __wbg_power_creeps_value_355ce73de8b8ce31: function() {
+        __wbg_power_creeps_value_afd56e20d38325c3: function() {
             const ret = Game.powerCreeps;
             return ret;
         },
-        __wbg_powers_value_504c16d0227bc4b1: function(arg0) {
+        __wbg_powers_value_09da5b474fb53060: function(arg0) {
             const ret = arg0.powers;
             return ret;
         },
-        __wbg_processPower_51e39ddc43ef5486: function() { return handleError(function (arg0) {
+        __wbg_processPower_923e73a1434ac184: function() { return handleError(function (arg0) {
             const ret = arg0.processPower();
             return ret;
         }, arguments); },
-        __wbg_produce_51c944aec1ec28c3: function() { return handleError(function (arg0, arg1) {
+        __wbg_produce_8889b3100bb1e991: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.produce(__wbindgen_enum_ResourceType[arg1]);
             return ret;
         }, arguments); },
@@ -1631,7 +1679,7 @@ function __wbg_get_imports() {
         __wbg_prototypesetcall_13162965d1fe7aa3: function(arg0, arg1, arg2) {
             Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
         },
-        __wbg_pull_d97b426d6b5ad5d7: function() { return handleError(function (arg0, arg1) {
+        __wbg_pull_4bb40e35241aa6f8: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.pull(arg1);
             return ret;
         }, arguments); },
@@ -1639,31 +1687,31 @@ function __wbg_get_imports() {
             const ret = arg0.push(arg1);
             return ret;
         },
-        __wbg_rangedAttack_78f9ab4b94be98d7: function() { return handleError(function (arg0, arg1) {
+        __wbg_rangedAttack_0d3db738eb3a7a9a: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.rangedAttack(arg1);
             return ret;
         }, arguments); },
-        __wbg_rangedHeal_eb3a00962fb020cc: function() { return handleError(function (arg0, arg1) {
+        __wbg_rangedHeal_a5c3b86c7660b477: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.rangedHeal(arg1);
             return ret;
         }, arguments); },
-        __wbg_recycleCreep_0bffa966e7f81862: function() { return handleError(function (arg0, arg1) {
+        __wbg_recycleCreep_e752f873f7b0f17d: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.recycleCreep(arg1);
             return ret;
         }, arguments); },
-        __wbg_renew_e30c6ef7243efadf: function() { return handleError(function (arg0, arg1) {
+        __wbg_renew_df5a17ce5a0f9b7c: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.renew(arg1);
             return ret;
         }, arguments); },
-        __wbg_repair_f7ba31b7ee0ca146: function() { return handleError(function (arg0, arg1) {
+        __wbg_repair_0f65678d82b927ae: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.repair(arg1);
             return ret;
         }, arguments); },
-        __wbg_reservation_value_b9e7081c5acd8433: function(arg0) {
+        __wbg_reservation_value_3ab2ef3e1379a6fd: function(arg0) {
             const ret = arg0.reservation;
             return ret;
         },
-        __wbg_reserveController_4ac1df0d784de33e: function() { return handleError(function (arg0, arg1) {
+        __wbg_reserveController_c1a0c83917e8d8ff: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.reserveController(arg1);
             return ret;
         }, arguments); },
@@ -1674,7 +1722,7 @@ function __wbg_get_imports() {
         __wbg_room_callback_9a0c29bd82ef4976: function(arg0, arg1) {
             arg0.roomCallback = arg1;
         },
-        __wbg_room_value_691ab820702c2cb7: function(arg0) {
+        __wbg_room_value_008db5721d1b2a8f: function(arg0) {
             const ret = arg0.room;
             return ret;
         },
@@ -1682,7 +1730,7 @@ function __wbg_get_imports() {
             const ret = Game.rooms;
             return ret;
         },
-        __wbg_runReaction_007f0c17f37a011a: function() { return handleError(function (arg0, arg1, arg2) {
+        __wbg_runReaction_aee5522a9fa267be: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.runReaction(arg1, arg2);
             return ret;
         }, arguments); },
@@ -1698,34 +1746,34 @@ function __wbg_get_imports() {
             const ret = arg0.safeModeCooldown;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
-        __wbg_say_576bba1bc1eefbc2: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_say_d94595b806d602f7: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.say(getStringFromWasm0(arg1, arg2), arg3 !== 0);
             return ret;
         }, arguments); },
-        __wbg_search_866389dc642268b1: function() { return handleError(function (arg0, arg1, arg2) {
+        __wbg_search_cea99c8f70709b2a: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = PathFinder.search(arg0, arg1, arg2);
             return ret;
         }, arguments); },
-        __wbg_segments_5ca117c1aa86a9a6: function() { return handleError(function () {
+        __wbg_segments_cafc0f336b846687: function() { return handleError(function () {
             const ret = RawMemory.segments;
             return ret;
         }, arguments); },
-        __wbg_send_08088243f4f2f1a9: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_send_638a60beca9ffd2c: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.send(__wbindgen_enum_ResourceType[arg1], arg2 >>> 0, arg3);
             return ret;
         }, arguments); },
-        __wbg_send_0d6928fbe431bb95: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_send_9c53bdf1a2adcc2d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.send(__wbindgen_enum_ResourceType[arg1], arg2 >>> 0, arg3);
             return ret;
         }, arguments); },
-        __wbg_setActiveSegments_79267fae4b5b6fe9: function() { return handleError(function (arg0) {
+        __wbg_setActiveSegments_6e3b4bfe18604717: function() { return handleError(function (arg0) {
             RawMemory.setActiveSegments(arg0);
         }, arguments); },
         __wbg_set_2793479888329cb6: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = Reflect.set(arg0, arg1, arg2);
             return ret;
         }, arguments); },
-        __wbg_set_a2f2575eb59fc9af: function() { return handleError(function (arg0, arg1) {
+        __wbg_set_bbfc85c15c6b5310: function() { return handleError(function (arg0, arg1) {
             RawMemory.set(getStringFromWasm0(arg0, arg1));
         }, arguments); },
         __wbg_set_bits_14e2245e9f55d663: function(arg0, arg1) {
@@ -1734,33 +1782,33 @@ function __wbg_get_imports() {
         __wbg_set_packed_dc4761bfc068bd46: function(arg0, arg1) {
             arg0.__packedPos = arg1 >>> 0;
         },
-        __wbg_set_pos_0242bafae46ade05: function(arg0, arg1) {
+        __wbg_set_pos_04eca19f69abbe1c: function(arg0, arg1) {
             arg0.pos = arg1;
         },
-        __wbg_set_range_38aca89a65a1a1de: function(arg0, arg1) {
+        __wbg_set_range_f06ea2bd2bd06489: function(arg0, arg1) {
             arg0.range = arg1 >>> 0;
         },
-        __wbg_shard_value_29d3706da78338fd: function(arg0) {
+        __wbg_shard_value_93549a264fb7b533: function(arg0) {
             const ret = arg0.shard;
             return ret;
         },
-        __wbg_signController_b0400be3679de84a: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_signController_5d3f10fa67b8eafb: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.signController(arg1, getStringFromWasm0(arg2, arg3));
             return ret;
         }, arguments); },
-        __wbg_sign_text_e827113780d545f4: function(arg0) {
+        __wbg_sign_text_210bec8195493793: function(arg0) {
             const ret = arg0.text;
             return ret;
         },
-        __wbg_sign_username_95d455a1ee0c5c71: function(arg0) {
+        __wbg_sign_username_b2c109d1e003e3b7: function(arg0) {
             const ret = arg0.username;
             return ret;
         },
-        __wbg_sign_value_b38c2f6adc426c1b: function(arg0) {
+        __wbg_sign_value_1dc4d042835ea375: function(arg0) {
             const ret = arg0.sign;
             return ret;
         },
-        __wbg_spawnCreep_115fb91e4a4a16ad: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
+        __wbg_spawnCreep_2c9c0fc086f6d1fb: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             const v0 = [];
             let p0 = arg1;
             p0 = p0 >>> 0;
@@ -1772,7 +1820,7 @@ function __wbg_get_imports() {
             const ret = arg0.spawnCreep(v0, getStringFromWasm0(arg3, arg4));
             return ret;
         }, arguments); },
-        __wbg_spawn_cooldown_value_5254b688848b5455: function(arg0) {
+        __wbg_spawn_cooldown_value_305c2e3cd32d1130: function(arg0) {
             const ret = arg0.spawnCooldownTime;
             return ret;
         },
@@ -1799,7 +1847,7 @@ function __wbg_get_imports() {
             const ret = typeof globalThis === 'undefined' ? undefined : globalThis;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
-        __wbg_static_accessor_GLOBAL_THIS_2b9a0b79f3f7b8ee: function() {
+        __wbg_static_accessor_GLOBAL_THIS_4cc3783478d81678: function() {
             const ret = typeof globalThis === 'undefined' ? undefined : globalThis;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
@@ -1823,7 +1871,7 @@ function __wbg_get_imports() {
             const ret = arg0.store;
             return ret;
         },
-        __wbg_store_of_788d6b4f5985190e: function(arg0) {
+        __wbg_store_of_181c0e0333c4928a: function(arg0) {
             const ret = arg0.store;
             return ret;
         },
@@ -1839,11 +1887,11 @@ function __wbg_get_imports() {
             const ret = arg0.structureType;
             return (__wbindgen_enum_StructureType.indexOf(ret) + 1 || 22) - 1;
         },
-        __wbg_structures_object_25bbcb126ca3b768: function() {
+        __wbg_structures_object_ffe8c3e246515013: function() {
             const ret = Game.structures;
             return ret;
         },
-        __wbg_suicide_575f66139131ee84: function() { return handleError(function (arg0) {
+        __wbg_suicide_550411c5bad12a7d: function() { return handleError(function (arg0) {
             const ret = arg0.suicide();
             return ret;
         }, arguments); },
@@ -1858,7 +1906,7 @@ function __wbg_get_imports() {
             const ret = arg0.ticksToDowngrade;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
-        __wbg_ticks_to_end_value_b97f876577dff9d7: function(arg0) {
+        __wbg_ticks_to_end_value_35395eac388f4457: function(arg0) {
             const ret = arg0.ticksToEnd;
             return ret;
         },
@@ -1866,7 +1914,7 @@ function __wbg_get_imports() {
             const ret = arg0.ticksToLive;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
-        __wbg_ticks_to_live_value_2f7feedacf0e842c: function(arg0) {
+        __wbg_ticks_to_live_value_c01a2ab0f36bfdeb: function(arg0) {
             const ret = arg0.ticksToLive;
             return ret;
         },
@@ -1882,15 +1930,15 @@ function __wbg_get_imports() {
             const ret = arg0.timeToLand;
             return ret;
         },
-        __wbg_transferEnergy_62cd7a46deefacfe: function() { return handleError(function (arg0, arg1, arg2) {
+        __wbg_transferEnergy_7a0ae81fe941bb25: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.transferEnergy(arg1, arg2 >>> 0);
             return ret;
         }, arguments); },
-        __wbg_transfer_f77d375a9acac89d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_transfer_e0a8cde745c2cdb3: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.transfer(arg1, __wbindgen_enum_ResourceType[arg2], arg3 === Number.MAX_SAFE_INTEGER ? undefined : arg3);
             return ret;
         }, arguments); },
-        __wbg_upgradeController_9442c6806e4ed067: function() { return handleError(function (arg0, arg1) {
+        __wbg_upgradeController_00665f5855c54a05: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.upgradeController(arg1);
             return ret;
         }, arguments); },
@@ -1898,15 +1946,15 @@ function __wbg_get_imports() {
             const ret = arg0.upgradeBlocked;
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >>> 0;
         },
-        __wbg_usePower_b568830db31ea0cc: function() { return handleError(function (arg0, arg1, arg2) {
+        __wbg_usePower_dc9f57c39a2bebcf: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.usePower(arg1 >>> 0, arg2);
             return ret;
         }, arguments); },
-        __wbg_username_value_2c7fa6f0f922f6d8: function(arg0) {
+        __wbg_username_value_bcc2a61d2a3d9890: function(arg0) {
             const ret = arg0.username;
             return ret;
         },
-        __wbg_username_value_e6765b3332f8437c: function(arg0) {
+        __wbg_username_value_fb816907504f00b8: function(arg0) {
             const ret = arg0.username;
             return ret;
         },
@@ -1914,12 +1962,12 @@ function __wbg_get_imports() {
             const ret = Object.values(arg0);
             return ret;
         },
-        __wbg_withdraw_d6e104fe798cc1cb: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_withdraw_3e2c82ebb662b686: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.withdraw(arg1, __wbindgen_enum_ResourceType[arg2], arg3 === Number.MAX_SAFE_INTEGER ? undefined : arg3);
             return ret;
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("string")], shim_idx: 21, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("string")], shim_idx: 23, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_66fc74bf8055cade___convert__closures_____invoke___wasm_bindgen_66fc74bf8055cade___JsValue__wasm_bindgen_66fc74bf8055cade___JsValue__true_);
             return ret;
         },
@@ -3154,6 +3202,10 @@ class Loader {
     boosts() {
         return this.summary('boostsSummary', 'boosts summary');
     }
+    /** Console command `rustedscreep.breaker()`: the wasm's siege breaker plan for the best target (body, boosts, ETK, survival; P11.1, ADR-061). */
+    breaker() {
+        return this.summary('breakerSummary', 'breaker summary');
+    }
     /** Console command `rustedscreep.sorties()`: the wasm's sorties, each with its phase, members, strike, verdict and record (P10.6, ADR-058). */
     sorties() {
         return this.summary('sortiesSummary', 'sorties summary');
@@ -3161,6 +3213,10 @@ class Loader {
     /** Console command `rustedscreep.nukes()`: the wasm's nukers and nukes in flight (P10.7, ADR-059). */
     nukes() {
         return this.summary('nukesSummary', 'nukes summary');
+    }
+    /** Console command `rustedscreep.telemetry()`: the siege breakers' sortie reports, cost against damage and the plan next to the fight (P11.6, ADR-066). */
+    telemetry() {
+        return this.summary('telemetrySummary', 'telemetry summary');
     }
     /**
      * Console command `rustedscreep.allies(op, name)`: with no argument the ally list; `"add"` or `"remove"` and a
@@ -3236,7 +3292,7 @@ class Loader {
 // recovers from traps and aborted ticks (ADR-003). The state machine is in loader.ts; this file wires it
 // to the Screeps runtime. No game logic. The polyfill import must stay first: once strings cross the
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
-const BUILD = ({"id":"0a213cd4bd20-044ed9a9","wasmCrc32":"044ed9a9","features":[],"wasmParts":[514332,514328],"inflatedBytes":2145390});
+const BUILD = ({"id":"a355461725f2-dirty-7c1e205c","wasmCrc32":"7c1e205c","features":[],"wasmParts":[541260,541260],"inflatedBytes":2264538});
 const CONFIG = ({"bootBucketMin":480,"bootSplitTicks":true,"recoveryMode":"halt","backoffWindowTicks":1000,"backoffIncidents":3,"backoffBaseTicks":100,"backoffMaxTicks":3200,"notifyGroupMinutes":60,"trapTestMax":20});
 /** The open-source driver keeps the first 500 characters of a notification; the docs say 1000 (V96). */
 const NOTIFY_MAX = 500;
@@ -3339,8 +3395,10 @@ const glue = {
     offenseSummary: offenseSummary,
     targetsSummary: targetsSummary,
     boostsSummary: boostsSummary,
+    breakerSummary: breakerSummary,
     sortiesSummary: sortiesSummary,
     nukesSummary: nukesSummary,
+    telemetrySummary: telemetrySummary,
     allies: allies,
 };
 const loader = new Loader(env, glue, CONFIG, BUILD);
@@ -3377,7 +3435,8 @@ function routeConsole() {
 // `rustedscreep.sign()`, `rustedscreep.scout()`, `rustedscreep.claims()`, `rustedscreep.minerals()`,
 // `rustedscreep.labs()`, `rustedscreep.factory()`, `rustedscreep.terminals()`, `rustedscreep.market()`,
 // `rustedscreep.power()`, `rustedscreep.operators()`, `rustedscreep.pixels()`, `rustedscreep.offense()`,
-// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.sorties()`, `rustedscreep.nukes()`,
+// `rustedscreep.targets()`, `rustedscreep.boosts()`, `rustedscreep.breaker()`, `rustedscreep.sorties()`,
+// `rustedscreep.nukes()`, `rustedscreep.telemetry()`,
 // `rustedscreep.allies()` or
 // `rustedscreep.allies("add", "name")`
 // (also "remove", "clear").
@@ -3417,8 +3476,10 @@ g.rustedscreep = {
     offense: () => loader.offense(),
     targets: () => loader.targets(),
     boosts: () => loader.boosts(),
+    breaker: () => loader.breaker(),
     sorties: () => loader.sorties(),
     nukes: () => loader.nukes(),
+    telemetry: () => loader.telemetry(),
     allies: (op, name) => loader.allies(op, name),
 };
 function loop() {
