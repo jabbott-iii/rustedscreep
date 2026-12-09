@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rustedscreep_consts::{
-    CREEP_LIFE_TIME, OBSERVER_RANGE, Part, Position, ROOM_AREA, ROOM_SIZE, ResourceType,
-    RoomCoordinate, RoomName, SAFE_MODE_DURATION, StructureType,
+    CONTAINER_HITS, CREEP_LIFE_TIME, EXTENSION_HITS, OBSERVER_RANGE, Part, Position, ROOM_AREA,
+    ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, SAFE_MODE_DURATION, StructureType,
 };
 
 use super::*;
@@ -18,8 +18,8 @@ use crate::persist::MAX_PAYLOAD;
 use crate::scheduler::Commit;
 use crate::signing::RecordLoad;
 use crate::snapshot::{
-    Controller, CreepRow, IntelRead, MineralRead, ObjectKey, Reservation, RoomEnergy, RoomStatus,
-    Snapshot, SortieRead, StructureStatic, TickContext,
+    Controller, CreepRow, IntelRead, MineralRead, ObjectKey, ObjectKind, ObjectRow, ObjectStatic,
+    Reservation, RoomEnergy, RoomStatus, Snapshot, SortieRead, StructureStatic, TickContext,
 };
 use crate::spawning::{Body, BodySpec, Identity, Role, Spawner};
 
@@ -176,6 +176,8 @@ fn sample_atlas() -> Atlas {
         e.safe_charges = (i % 3) as u8;
         e.safe_blocked_until = if i % 2 == 0 { 7000 + i as u32 } else { 0 };
         e.downgrade_at = 80_000 + i as u32;
+        // ADR-054 amendment 2: no count, nothing left, and the largest count kept.
+        e.strikes = [None, Some(0), Some(MAX_STRIKES)][i % 3];
         assert!(a.put(e).is_none());
     }
     a
@@ -296,7 +298,10 @@ fn the_record_refuses_bad_names_and_user_indexes() {
     bad.extend_from_slice(&[5, b'a', b'l', b'i', b'c', b'e', 0]);
     assert_eq!(Atlas::decode(&bad), Err(RecordError::Name));
     // A schema this build does not know.
-    assert_eq!(Atlas::decode_schema(&good, 3), Err(RecordError::Schema(3)));
+    assert_eq!(
+        Atlas::decode_schema(&good, SCHEMA + 1),
+        Err(RecordError::Schema(SCHEMA + 1))
+    );
 }
 
 /// `out`, an encoding of `a` (which names no player), in schema 1: each entry without ADR-054's
@@ -323,10 +328,69 @@ fn sample_v1() -> Atlas {
             safe_charges: 0,
             safe_blocked_until: 0,
             downgrade_at: 0,
+            strikes: None,
             ..e
         });
     }
     a
+}
+
+/// `out`, an encoding of `a`, in schema 2: each entry without ADR-054 amendment 2's strike count.
+fn to_schema_2(a: &Atlas, out: &[u8]) -> Vec<u8> {
+    let mut v2 = out[..2].to_vec();
+    let mut at = 2;
+    for e in a.entries() {
+        let n = e.source_count();
+        v2.extend_from_slice(&out[at..at + entry_len_v2(n)]);
+        at += entry_len(n);
+    }
+    v2.extend_from_slice(&out[at..]);
+    v2
+}
+
+/// ADR-054 amendment 2: a schema 2 record loads with no strike counts, and is written again in
+/// schema 3; a count past [`MAX_STRIKES`] is kept as it.
+#[test]
+fn a_schema_2_record_loads_without_strike_counts() {
+    let sample = sample_atlas();
+    let mut want = Atlas::default();
+    for &e in sample.entries() {
+        let user = e
+            .user
+            .and_then(|u| sample.user_name(u))
+            .and_then(|n| want.intern(n));
+        want.put(RoomIntel {
+            strikes: None,
+            user,
+            ..e
+        });
+    }
+    let mut v3 = Vec::new();
+    want.encode(&mut v3, MAX_PAYLOAD);
+    let v2 = to_schema_2(&want, &v3);
+    assert_eq!(v2.len() + want.len(), v3.len(), "one byte an entry");
+    assert_eq!(Atlas::decode_schema(&v2, SCHEMA_2), Ok(want.clone()));
+    assert!(Atlas::decode(&v2).is_err(), "read as schema 3, it is short");
+    let mut s = Scouting::default();
+    assert_eq!(s.loaded_schema(RecordLoad::Payload(&v2), SCHEMA_2), Ok(()));
+    assert_eq!(s.atlas(), &want);
+    assert!(s.is_dirty(), "written again in the new layout");
+
+    let r = sample_atlas().entries().first().expect("an entry").room;
+    let mut a = want;
+    assert!(a.note_strikes(r, u8::MAX));
+    assert_eq!(a.get(r).expect("kept").strikes, Some(MAX_STRIKES));
+    assert!(
+        !a.note_strikes(r, MAX_STRIKES),
+        "the same count changes nothing"
+    );
+    assert!(
+        !a.note_strikes(r, 1),
+        "a new count of the same class is no change"
+    );
+    assert_eq!(a.get(r).expect("kept").strikes, Some(1), "but it is kept");
+    assert!(a.note_strikes(r, 0));
+    assert!(!a.note_strikes(room("W9S9"), 0), "no entry");
 }
 
 #[test]
@@ -371,10 +435,15 @@ fn a_loaded_record_makes_the_unnamed_held_rooms_due_once() {
     let mut named = owned;
     named.room = room("E1N3");
     named.user = a.intern("carol");
+    named.strikes = Some(4);
+    // ADR-054 amendment 2: named, but with no strike count (a schema 2 entry): not made due.
+    let mut uncounted = named;
+    uncounted.room = room("E2N3");
+    uncounted.strikes = None;
     let mut neutral = RoomIntel::new(room("E3N1"), fresh);
     neutral.known = true;
     neutral.controller = Controller::Neutral;
-    for e in [owned, reserved, named, neutral] {
+    for e in [owned, reserved, named, uncounted, neutral] {
         a.put(e);
     }
     let mut out = Vec::new();
@@ -383,15 +452,15 @@ fn a_loaded_record_makes_the_unnamed_held_rooms_due_once() {
     w.scouting
         .loaded_schema(RecordLoad::Payload(&out), SCHEMA)
         .expect("loads");
-    for r in ["E1N1", "E3N3", "E1N3", "E3N1"] {
+    for r in ["E1N1", "E3N3", "E1N3", "E2N3", "E3N1"] {
         assert!(!w.scouting.atlas().due(room(r), now, refresh), "{r} fresh");
     }
     w.tick();
     let due = |w: &World, r: &str| w.scouting.atlas().due(room(r), w.time, refresh);
     assert!(due(&w, "E1N1") && due(&w, "E3N3"), "unnamed and held");
     assert!(
-        !due(&w, "E1N3") && !due(&w, "E3N1"),
-        "named, or held by none"
+        !due(&w, "E1N3") && !due(&w, "E2N3") && !due(&w, "E3N1"),
+        "named (with a strike count or none: its `seen` is its downgrade read's tick), or held by none"
     );
     // Once only: a room made due and seen again unnamed stays as read.
     let seen_at = w.scouting.atlas().get(room("E1N1")).expect("kept").seen;
@@ -713,6 +782,8 @@ struct World {
     users: Vec<&'static str>,
     /// Rooms a sortie's member stands in this tick, another player's, and what it read there.
     sorties: Vec<(RoomName, SortieRead)>,
+    /// Structures in those rooms this tick: kind, place and hits (ADR-054 amendment 2).
+    structures: Vec<(ObjectKind, Position, u32)>,
     snap: Snapshot,
     movement: Movement,
     spawner: Spawner,
@@ -738,6 +809,7 @@ impl World {
             claimed: Vec::new(),
             users: Vec::new(),
             sorties: Vec::new(),
+            structures: Vec::new(),
             snap: Snapshot::default(),
             movement,
             spawner: Spawner::default(),
@@ -870,6 +942,22 @@ impl World {
             let row = self.snap.rooms.push(r, Controller::Foreign { level: 5 });
             self.snap.rooms.set_sortie(row, read);
         }
+        // Keyed by tile: an object's kind is kept with its key, so a key stands for one structure.
+        for &(kind, pos, hits) in &self.structures {
+            let tile = u128::from(pos.x().u8()) * 50 + u128::from(pos.y().u8());
+            self.snap
+                .objects
+                .push(
+                    ObjectKey(9_000 + tile),
+                    || Ok(ObjectStatic { kind, pos }),
+                    ObjectRow {
+                        amount: 0,
+                        total: hits,
+                        hits,
+                    },
+                )
+                .expect("structure");
+        }
         self.snap.finish();
     }
 
@@ -914,6 +1002,7 @@ impl World {
         self.work();
         self.seen.clear();
         self.sorties.clear();
+        self.structures.clear();
         self.time += 1;
     }
 
@@ -1336,6 +1425,142 @@ fn the_revision_moves_on_a_new_fact_and_not_on_a_refresh() {
     assert!(w.scouting.is_dirty(), "the new tick is saved");
 }
 
+/// ADR-054 amendment 2, the user's report (2026-12-09): a sortie that cleared its target found
+/// nothing there, but the ranking kept the room's level's value and launched at it again. A whole
+/// read now puts what a sortie could strike in the atlas: the room's objectives (not its ramparts,
+/// walls, roads or controller, and only with hits read); a read that is not whole counts nothing.
+#[test]
+fn a_sorties_whole_read_counts_what_is_left_to_strike() {
+    let mut w = World::new();
+    let r = room("E3N2");
+    let seen = w.time - 9_000;
+    let mut e = RoomIntel::new(r, seen);
+    e.known = true;
+    e.controller = Controller::Foreign { level: 5 };
+    w.scouting.atlas.put(e);
+    w.tick();
+    let whole = SortieRead {
+        read: true,
+        whole: true,
+        holder: Some(0),
+        ..SortieRead::default()
+    };
+    let at = |x, y| pos(r, x, y);
+    let standing = |w: &mut World| {
+        w.structures = vec![
+            (
+                ObjectKind::Hostile(StructureType::Extension),
+                at(20, 20),
+                EXTENSION_HITS,
+            ),
+            (ObjectKind::Container, at(21, 20), CONTAINER_HITS),
+            (ObjectKind::Hostile(StructureType::Rampart), at(22, 20), 1),
+            (
+                ObjectKind::Hostile(StructureType::Controller),
+                at(23, 20),
+                1,
+            ),
+            (ObjectKind::Wall, at(24, 20), 1),
+        ];
+    };
+    let strikes = |w: &World| w.scouting.atlas().get(r).expect("entry").strikes;
+    // Partly read: the count stays unknown.
+    standing(&mut w);
+    w.sorties.push((
+        r,
+        SortieRead {
+            whole: false,
+            ..whole
+        },
+    ));
+    w.tick();
+    assert_eq!(strikes(&w), None, "not a whole read");
+    // Whole: the extension and the container. Of the kinds the combat-math audit named, the
+    // keeper's lair and the invader core have no build cost (`construction_cost` is none), and
+    // the spawn's hits were not read, so none of them counts.
+    let start = w.scouting.revision();
+    standing(&mut w);
+    for (kind, x) in [
+        (StructureType::KeeperLair, 24),
+        (StructureType::InvaderCore, 25),
+    ] {
+        assert_eq!(kind.construction_cost(), None);
+        w.structures.push((ObjectKind::Hostile(kind), at(x, 21), 1));
+    }
+    w.structures
+        .push((ObjectKind::Hostile(StructureType::Spawn), at(26, 21), 0));
+    w.sorties.push((r, whole));
+    w.tick();
+    assert_eq!(strikes(&w), Some(2));
+    assert_ne!(w.scouting.revision(), start, "the ranking is due again");
+    assert_eq!(
+        w.scouting.atlas().get(r).expect("entry").seen,
+        seen,
+        "only what can be struck was counted"
+    );
+    // Cleared: only the barriers and the controller are left.
+    w.structures = vec![
+        (ObjectKind::Hostile(StructureType::Rampart), at(22, 20), 1),
+        (
+            ObjectKind::Hostile(StructureType::Controller),
+            at(23, 20),
+            1,
+        ),
+    ];
+    w.sorties.push((r, whole));
+    w.tick();
+    assert_eq!(strikes(&w), Some(0));
+    // A read with no holder (the controller lost, as E8N57's downgrading one will be) counts
+    // nothing, but marks the room not held, so the ranking leaves it out (`NotHeld`) rather than
+    // sending sorties that abort on their read (the combat-math audit).
+    standing(&mut w);
+    let start = w.scouting.revision();
+    w.sorties.push((
+        r,
+        SortieRead {
+            holder: None,
+            ..whole
+        },
+    ));
+    w.tick();
+    assert_eq!(strikes(&w), Some(0));
+    let e = *w.scouting.atlas().get(r).expect("entry");
+    assert_eq!(e.controller, Controller::Neutral);
+    assert!(!e.held_by_other(w.time));
+    assert_eq!(e.seen, seen, "only the controller was read");
+    assert_ne!(w.scouting.revision(), start, "the ranking is due again");
+    // Already not held: nothing changes.
+    let start = w.scouting.revision();
+    w.sorties.push((
+        r,
+        SortieRead {
+            holder: None,
+            ..whole
+        },
+    ));
+    w.tick();
+    assert_eq!(w.scouting.revision(), start);
+}
+
+/// The combat-math audit: a sortie's read with no holder ends another's reservation too, and
+/// leaves a room with no entry out.
+#[test]
+fn a_reservation_a_sortie_finds_ended_is_dropped() {
+    let mut a = Atlas::default();
+    let r = room("E3N2");
+    let mut e = RoomIntel::new(r, 1);
+    e.known = true;
+    e.controller = Controller::Neutral;
+    e.reserved = Reserved::Other { until: 5_000 };
+    a.put(e);
+    assert!(a.note_unheld(r));
+    let e = a.get(r).expect("kept");
+    assert_eq!(e.reserved, Reserved::None);
+    assert!(!e.held_by_other(1));
+    assert!(!a.note_unheld(r), "nothing left to drop");
+    assert!(!a.note_unheld(room("W9S9")), "no entry");
+}
+
 #[test]
 fn a_sorties_read_of_safe_mode_is_kept_in_the_atlas_until_it_ends() {
     // ADR-058, from the live run: a sortie aborted on its target owner's safe mode, but the atlas,
@@ -1379,7 +1604,9 @@ fn a_sorties_read_of_safe_mode_is_kept_in_the_atlas_until_it_ends() {
         now + ticks
     );
     assert_eq!(w.scouting.revision(), first, "the same end");
-    // A read with no holder (its owner could not be read, V503) says nothing of the safe mode.
+    // A read with no holder (the controller lost, or its owner could not be read, V503) says
+    // nothing of the safe mode; it marks the room not held (ADR-054 amendment 2), put back here
+    // for the rest of the test.
     w.sorties.push((
         r,
         SortieRead {
@@ -1389,11 +1616,14 @@ fn a_sorties_read_of_safe_mode_is_kept_in_the_atlas_until_it_ends() {
         },
     ));
     w.tick();
-    assert_eq!(
-        w.scouting.atlas().get(r).expect("entry").safe_until,
-        now + ticks
-    );
-    assert_eq!(w.scouting.revision(), first, "no holder read");
+    let e = *w.scouting.atlas().get(r).expect("entry");
+    assert_eq!(e.safe_until, now + ticks);
+    assert_eq!(e.controller, Controller::Neutral, "no holder read");
+    w.scouting.atlas.put(RoomIntel {
+        controller: Controller::Foreign { level: 5 },
+        ..e
+    });
+    let first = w.scouting.revision();
     // A read with no safe mode before its end (a nuke's landing ends one, V332) ends it in the
     // atlas.
     w.sorties.push((

@@ -302,6 +302,12 @@ pub struct IntelRead {
     pub safe_blocked: u32,
     /// Another owner's `ticksToDowngrade` (V337), 0 when it has none. Unit: ticks.
     pub downgrade: u32,
+    /// What a sortie could strike there (ADR-054 amendment 2): the structures of other users but
+    /// their ramparts, an owned controller, keepers' lairs and invader cores (`FIND_HOSTILE_STRUCTURES`
+    /// holds those, V550), plus the room's containers, which have no owner. Counted only in a
+    /// room another player owns or reserves (0 elsewhere: no other room is a target). Capped at
+    /// [`crate::expansion::MAX_STRIKES`]. Unit: structures.
+    pub strikes: u8,
 }
 
 impl IntelRead {

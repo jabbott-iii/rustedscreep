@@ -69,7 +69,7 @@
 // 1. segment 94 is in no `setActiveSegments` call of a global up to the loop on which that global's config record
 //    (segment 97) loaded, and in one after it; the bot writes segment 94 (a frame starting `rs1b`) at least once in
 //    the first global, never on two loops less than `scout.save_ticks` (5) apart, and not at all in the second global;
-//    the first global's last write decodes (persist/frame.rs, expansion/atlas.rs) to kind 5, schema 2 (ADR-054),
+//    the first global's last write decodes (persist/frame.rs, expansion/atlas.rs) to kind 5, schema 3 (ADR-054 and its amendment 2),
 //    written at that loop's Game.time, a good CRC-32, and exactly the three rooms' entries in packed-name order, each
 //    as the world and the loops of its read (or W1N2's mark) give it, W2N2's naming its reservation's holder, the one
 //    name the record's names hold (`Invader`); the second global logs exactly one line `rustedscreep scout: atlas
@@ -980,6 +980,8 @@ function decodeAtlas(payload) {
     // Schema 2 (ADR-054): the holder's name as an index into the names after the entries, then another owner's
     // ramparts, safe-mode charges, the tick its cooldown or blocked upgrade ends, and its downgrade tick.
     Object.assign(e, { user: u16(), ramparts: u8(), charges: u8(), blockedEnd: u32(), downgrade: u32() });
+    // Schema 3 (ADR-054 amendment 2): what a sortie could strike there, 255 when not counted.
+    e.strikes = u8();
     entries.push(e);
   }
   const users = [];
@@ -1003,6 +1005,9 @@ function readEntry(room, seen) {
     mineral: m ? { [C.RESOURCE_HYDROGEN]: 1, [C.RESOURCE_OXYGEN]: 2 }[m.type] : 0, mineralAt: m ? tile(m) : 65535, density: m ? m.density : 0,
     towers: 0, spawns: 0, lairs: 0, core: CORE[room] ? CORE[room].level : 255, hostiles: 0,
     user: room === CORNER ? 0 : 65535, ramparts: 0, charges: 0, blockedEnd: 0, downgrade: 0,
+    // Nothing to strike in W2N2: no structure of another player's (its invader core is not struck) and no container;
+    // no count elsewhere (0: no other player holds the room).
+    strikes: 0,
   };
 }
 
@@ -1011,7 +1016,7 @@ function unreachableEntry(room, seen) {
   return {
     room: packedRoom(room), seen, flags: 2, status: 0, owner: 0, level: 0, controller: 65535, reserve: 0, reserveEnd: 0, safeEnd: 0,
     sources: [], mineral: 0, mineralAt: 65535, density: 0, towers: 0, spawns: 0, lairs: 0, core: 255, hostiles: 0,
-    user: 65535, ramparts: 0, charges: 0, blockedEnd: 0, downgrade: 0,
+    user: 65535, ramparts: 0, charges: 0, blockedEnd: 0, downgrade: 0, strikes: 255,
   };
 }
 
@@ -1020,6 +1025,9 @@ function intelKeys(room) {
   return [
     'status', `${C.FIND_MINERALS}`, ...HOSTILE_TYPES.map((t) => `${C.FIND_HOSTILE_STRUCTURES}:${t}`),
     ...(room === HOME ? [] : [`${C.FIND_SOURCES}`, 'reservation']),
+    // ADR-054 amendment 2's strike count, only in a room another player holds (W2N2, reserved by its invader core):
+    // every hostile structure and the containers, and, with a hostile structure there but no other owner, the ramparts.
+    ...(room === CORNER ? [`${C.FIND_HOSTILE_STRUCTURES}`, `${C.FIND_STRUCTURES}:container`, `${C.FIND_HOSTILE_STRUCTURES}:rampart`] : []),
     ...(MINERAL[room] ? ['mineralType', 'density'] : []),
     ...(CORE[room] ? ['level'] : []),
   ];
@@ -1087,8 +1095,8 @@ function checkSegment(problems, world, state, g, [from, to], loadedAt) {
 /** Checks a write's frame and its atlas against `want` (entries in packed-name order). */
 function checkRecord(problems, write, want, label) {
   const f = write ? decodeFrame(write.value) : null;
-  if (!f || f.kind !== 5 || f.schema !== 2 || f.written !== T0 + write.offset || !f.crcOk) {
-    problems.push(`${label}: the frame ${JSON.stringify(f && { ...f, payload: undefined })}, expected kind 5 (persist::kind::ATLAS), schema 2, written at ${write ? T0 + write.offset : '?'}, a good CRC-32`);
+  if (!f || f.kind !== 5 || f.schema !== 3 || f.written !== T0 + write.offset || !f.crcOk) {
+    problems.push(`${label}: the frame ${JSON.stringify(f && { ...f, payload: undefined })}, expected kind 5 (persist::kind::ATLAS), schema 3, written at ${write ? T0 + write.offset : '?'}, a good CRC-32`);
     return;
   }
   const atlas = decodeAtlas(f.payload);

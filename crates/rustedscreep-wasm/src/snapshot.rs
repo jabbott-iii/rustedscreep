@@ -1171,7 +1171,10 @@ fn push_hostile_structure(snapshot: &mut Snapshot, js: &mut JsWorld, object: Roo
 /// the room's count, already read. For another owner's controller (ADR-054), 8 more: its `owner`
 /// and the owner's `username` (V503), `safeModeAvailable`, `safeModeCooldown`, `upgradeBlocked`
 /// and `ticksToDowngrade` (V522, V337), and the hostile structures through the rampart filter with
-/// its `length`; its `reservation` is not read, since an owned controller has none (V265).
+/// its `length`; its `reservation` is not read, since an owned controller has none (V265). For the
+/// strike count (ADR-054 amendment 2), 4 or 6 more: the unfiltered `FIND_HOSTILE_STRUCTURES` and
+/// `FIND_STRUCTURES` through the container filter, each with its `length`, and, when the room has
+/// hostile structures but no other owner, the rampart filter with its `length`.
 /// Returns the read and the name of the other player who owns or reserves the room.
 fn push_intel(
     snapshot: &Snapshot,
@@ -1199,7 +1202,10 @@ fn push_intel(
     };
     let finder = room.unchecked_ref::<Findable>();
     let hostile = find::HOSTILE_STRUCTURES.find_code();
-    let count = |list: Array| u8::try_from(list.length()).unwrap_or(u8::MAX);
+    let cap = |n: u32| u8::try_from(n).unwrap_or(u8::MAX);
+    let count = |list: Array| cap(list.length());
+    // The ramparts of other users, uncapped, for the strike count below.
+    let mut rampart_n = 0;
     if let Some(c) = controller {
         read.controller_at = position_of(c.unchecked_ref::<RoomObject>()).ok();
         // An owned controller has no reservation (V265), so its getter is not read.
@@ -1212,7 +1218,8 @@ fn push_intel(
                 .max(c.upgrade_blocked().unwrap_or(0));
             read.downgrade = c.ticks_to_downgrade().unwrap_or(0);
             user = owner_name(c);
-            read.ramparts = count(finder.find_filtered(hostile, js.rampart_filter()));
+            rampart_n = finder.find_filtered(hostile, js.rampart_filter()).length();
+            read.ramparts = cap(rampart_n);
         } else {
             let (_, reservation, holder) = reservation_of(snapshot, js, c);
             read.reservation = reservation;
@@ -1252,9 +1259,33 @@ fn push_intel(
     }
     read.towers = count(finder.find_filtered(hostile, js.tower_filter()));
     read.spawns = count(finder.find_filtered(hostile, js.spawn_filter()));
-    read.lairs = count(finder.find_filtered(hostile, js.lair_filter()));
+    let lair_n = finder.find_filtered(hostile, js.lair_filter()).length();
+    read.lairs = cap(lair_n);
     let cores = finder.find_filtered(hostile, js.core_filter());
-    if cores.length() > 0 {
+    let core_n = cores.length();
+    // ADR-054 amendment 2: what a sortie could strike ([`IntelRead::strikes`]), only in a room
+    // another player owns or reserves (no other room is a target, so the hot-path review left
+    // the calls out there). The hostile list holds another player's ramparts and owned
+    // controller and the NPCs' lairs and cores (V550), none of which a sortie strikes;
+    // containers have no owner, so they are counted apart.
+    let foreign = matches!(kind, Controller::Foreign { .. });
+    if foreign || matches!(read.reservation, Reservation::Other { .. }) {
+        let all = finder.find_array(hostile).length();
+        if all > 0 && !foreign {
+            rampart_n = finder.find_filtered(hostile, js.rampart_filter()).length();
+        }
+        let others = all.saturating_sub(
+            rampart_n
+                .saturating_add(u32::from(foreign))
+                .saturating_add(lair_n)
+                .saturating_add(core_n),
+        );
+        let containers = finder
+            .find_filtered(find::STRUCTURES.find_code(), js.container_filter())
+            .length();
+        read.strikes = cap(others.saturating_add(containers));
+    }
+    if core_n > 0 {
         let core: JsValue = cores.get(0);
         read.core = Some(
             core.unchecked_ref::<CoreInfo>()

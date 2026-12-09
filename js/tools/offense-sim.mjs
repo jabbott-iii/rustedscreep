@@ -22,11 +22,13 @@
 // in the record, a `Game.map.getRoomStatus` that says `normal`, and segment 94 seeded with an atlas of the first
 // layout (schema 1, no players' names): W2N1 owned by Bob at RCL 3 and W1N2 reserved by Carol, both seen just before the run. Both rooms are
 // visible: W2N1's controller (`owner` Bob, `safeModeAvailable` 2, a full `ticksToDowngrade`) with a spawn and two
-// ramparts of Bob's, W1N2's reserved by Carol. It checks:
+// ramparts of Bob's (FIND_HOSTILE_STRUCTURES holds the owned controller too, V550), W1N2's reserved by Carol with a
+// container at its first source (each room has something to strike, ADR-054 amendment 2). It checks:
 // 1. segment 93 (the ally list) is in no `setActiveSegments` call before the config record's load, and in one after;
 // 2. one line `rustedscreep scout: atlas loaded from segment 94 (2 rooms, written at W; its first layout, written again
 //    with the players' names)`;
-// 3. the atlas is written again in schema 2, its names `Bob` then `Carol` (the entries' room order);
+// 3. the atlas is written again in schema 3 (ADR-054 amendment 2), its names `Bob` then `Carol` (the entries' room
+//    order);
 // 4. W2N1's controller getters `owner`, `safeModeAvailable`, `safeModeCooldown`, `upgradeBlocked` and
 //    `ticksToDowngrade` are each read once, and W2N1's hostile structures through the rampart filter once (the
 //    unnamed rooms were made due once, then read once);
@@ -241,13 +243,14 @@ function atlasV1() {
   return Buffer.concat(parts);
 }
 
-/** The schema 2 atlas's names (after the entries): skips each entry, then reads the names. */
+/** The schema 3 atlas's names (after the entries): skips each entry (schema 1's 31 bytes and 2 a source, schema 2's
+ * 12 more, and schema 3's strike count), then reads the names. */
 function atlasNames(payload) {
   let i = 2;
   const n = payload.readUInt16LE(0);
   for (let k = 0; k < n; k++) {
     const sources = payload.readUInt8(i + 21);
-    i += 31 + 2 * sources + 12;
+    i += 31 + 2 * sources + 12 + 1;
   }
   const names = [];
   const m = payload.readUInt16LE(i);
@@ -281,7 +284,9 @@ function playerRooms(reads) {
     { owner: bob, safeModeAvailable: 2, safeModeCooldown: undefined, upgradeBlocked: undefined, ticksToDowngrade: C.CONTROLLER_DOWNGRADE[LEVEL] },
     reads,
   );
+  // FIND_HOSTILE_STRUCTURES holds another player's owned controller (V550).
   const hostile = [
+    controller,
     { id: '5bbcaa9099f9b0a0f7f4c110', structureType: 'spawn', my: false, owner: bob, pos: posOf(OWNED, 30, 30) },
     ...Array.from({ length: RAMPARTS }, (_, k) => ({ id: `5bbcaa9099f9b0a0f7f4c12${k}`, structureType: 'rampart', my: false, owner: bob, pos: posOf(OWNED, 30 + k, 31) })),
   ];
@@ -297,11 +302,18 @@ function playerRooms(reads) {
     },
     getTerrain: () => ({ getRawBuffer: () => new Uint8Array(2500) }),
   };
+  // Carol's container at her first source, which has no owner (FIND_STRUCTURES only, V550).
+  const first = SOURCES_E[RESERVED][0];
+  const containers = [{ id: '5bbcaa9099f9b0a0f7f4c210', structureType: 'container', pos: posOf(RESERVED, first.x + 1, first.y) }];
   const reserved = {
     name: RESERVED,
     controller: { id: '5bbcaa9099f9b0a0f7f4c200', structureType: 'controller', level: 0, pos: posOf(RESERVED, 25, 25), reservation: { username: CAROL, ticksToEnd: RESERVE_END - T0 } },
     energyAvailable: 0, energyCapacityAvailable: 0,
-    find: (type) => (type === FIND_SOURCES ? sourcesOf(RESERVED) : []),
+    find: (type, opts) => {
+      if (type === FIND_SOURCES) return sourcesOf(RESERVED);
+      if (type === C.FIND_STRUCTURES) return findFiltered(containers, opts);
+      return [];
+    },
     getTerrain: () => ({ getRawBuffer: () => new Uint8Array(2500) }),
   };
   return { [OWNED]: owned, [RESERVED]: reserved };
@@ -364,9 +376,9 @@ assert(alliesActive.length >= 1 && alliesActive.every((o) => o > configActive[0]
 // 2. The first layout's load line.
 const loadedLines = eOwn.filter((l) => l.startsWith('rustedscreep scout: atlas loaded'));
 assert.deepEqual(loadedLines, [`rustedscreep scout: atlas loaded from segment ${ATLAS_SEGMENT} (2 rooms, written at ${SEEN}; its first layout, written again with the players' names)`], 'run E: the atlas load line');
-// 3. The atlas written again in schema 2, with the players' names.
+// 3. The atlas written again in schema 3, with the players' names.
 const atlasFrame = unframe(e.segments[ATLAS_SEGMENT]);
-assert(atlasFrame && atlasFrame.kind === 5 && atlasFrame.schema === 2 && atlasFrame.crcOk, `run E: the atlas frame ${JSON.stringify(atlasFrame && { ...atlasFrame, payload: undefined })}`);
+assert(atlasFrame && atlasFrame.kind === 5 && atlasFrame.schema === 3 && atlasFrame.crcOk, `run E: the atlas frame ${JSON.stringify(atlasFrame && { ...atlasFrame, payload: undefined })}`);
 assert.deepEqual(atlasNames(atlasFrame.payload), { names: [BOB, CAROL], rest: 0 }, 'run E: the atlas names');
 // 4. Each new getter once: the unnamed rooms were made due once, and read once.
 assert.deepEqual(

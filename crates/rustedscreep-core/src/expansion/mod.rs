@@ -60,8 +60,8 @@ mod claimer_tests;
 mod tests;
 
 pub use atlas::{
-    Atlas, Deposit, MAX_SOURCES, Mineral, RecordError, Reserved, RoomIntel, SCHEMA, SCHEMA_1,
-    UserId, entry_len, entry_len_v1,
+    Atlas, Deposit, MAX_SOURCES, MAX_STRIKES, Mineral, RecordError, Reserved, RoomIntel, SCHEMA,
+    SCHEMA_1, SCHEMA_2, UserId, entry_len, entry_len_v1, entry_len_v2,
 };
 pub use claim::{Candidate, ClaimEvent, ClaimHome, ClaimStats, Claims, Fit, Skip, Terms};
 pub use claimer::{
@@ -404,7 +404,11 @@ impl Scouting {
     }
 
     /// Makes due every room another player holds whose name the atlas lacks, so the next sight of
-    /// it names its holder for offense (ADR-054). Returns how many it made due.
+    /// it names its holder for offense (ADR-054). A named room with no strike count (a schema 2
+    /// or 1 record, ADR-054 amendment 2) is not made due: making a room due lowers its `seen`,
+    /// which `offense::targets::safe_mode_ready` takes as the tick its downgrade timer was read
+    /// (the hot-path review). Its count comes with a sortie's whole read or its next read.
+    /// Returns how many it made due.
     fn expire_unnamed(&mut self, cfg: &ScoutConfig) -> usize {
         let now = self.time;
         let rooms: Vec<RoomName> = self
@@ -615,16 +619,30 @@ impl Scouting {
     ///
     /// It runs before [`Self::record_reads`] when the atlas has loaded, whether scouting runs or
     /// not (the hot-path review); a read of the same room this tick gives the same end.
+    ///
+    /// A whole read also gives the room's strike count (ADR-054 amendment 2,
+    /// [`crate::offense::sorties::strike_count`]): a sortie that cleared its target leaves a count
+    /// of 0, so the ranking leaves the room out rather than launching at it again, until a later
+    /// read counts something there to strike. No JS call either: the whole read holds every
+    /// structure.
     fn record_sortie_reads(&mut self, snap: &Snapshot) {
         let rooms = &snap.rooms;
         let now = self.time;
         let mut changed = false;
         for (&name, read) in rooms.names().iter().zip(rooms.sortie_reads()) {
-            if read.read
-                && read.holder.is_some()
-                && self.atlas.note_safe_mode(name, read.safe_mode, now)
-            {
-                changed = true;
+            if !read.read {
+                continue;
+            }
+            // No other player holds it any more: the ranking leaves it out (`NotHeld`) rather
+            // than sending sorties that abort on their read (the combat-math audit).
+            if read.holder.is_none() {
+                changed |= self.atlas.note_unheld(name);
+                continue;
+            }
+            changed |= self.atlas.note_safe_mode(name, read.safe_mode, now);
+            if read.whole {
+                let n = crate::offense::sorties::strike_count(snap, name);
+                changed |= self.atlas.note_strikes(name, n);
             }
         }
         if changed {

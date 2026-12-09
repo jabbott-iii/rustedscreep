@@ -10,6 +10,11 @@
 //! - It was read, and the explorer did not find it unreachable on its last try.
 //! - Another player holds it: owns its controller, or reserves it past now (V268, V503).
 //! - No invader core stands there (an NPC's, not a player's).
+//! - Something is left to strike there ([`RoomIntel::strikes`], ADR-054 amendment 2): the last
+//!   count of the structures a sortie strikes is not 0. Without this, a room a sortie cleared kept
+//!   the value its level allows while its controller decayed, and each launch went back to it to
+//!   find nothing (the user's report, 2026-12-09). A room with no count yet (an entry read before
+//!   the count existed) is valued by its level, as before.
 //! - The atlas has the holder's name ([`RoomIntel::user`]): without it the ally check cannot run.
 //! - The holder is not on the ally list ([`Allies::spares`], whatever the letter case).
 //! - The room is not in a protected area ([`open_to`]): its status is normal, or novice while a
@@ -151,6 +156,8 @@ pub enum Skip {
     NotHeld,
     /// An invader core stands there.
     Invader,
+    /// Nothing a sortie strikes stands there (ADR-054 amendment 2).
+    Empty,
     /// The holder's name was not read.
     Unnamed,
     /// The holder is on the ally list.
@@ -167,11 +174,12 @@ pub enum Skip {
 }
 
 impl Skip {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Unknown,
         Self::Unreachable,
         Self::NotHeld,
         Self::Invader,
+        Self::Empty,
         Self::Unnamed,
         Self::Ally,
         Self::Protected,
@@ -186,6 +194,7 @@ impl Skip {
             Self::Unreachable => "unreachable",
             Self::NotHeld => "not held",
             Self::Invader => "invader",
+            Self::Empty => "nothing to strike",
             Self::Unnamed => "unnamed",
             Self::Ally => "ally",
             Self::Protected => "protected",
@@ -350,6 +359,9 @@ pub fn judge(
     };
     if e.core.is_some() {
         return Err(Skip::Invader);
+    }
+    if e.strikes == Some(0) {
+        return Err(Skip::Empty);
     }
     let (user, name) = e
         .user

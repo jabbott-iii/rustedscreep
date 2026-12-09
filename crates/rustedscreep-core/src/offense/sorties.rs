@@ -2170,39 +2170,63 @@ fn atlas_verdict(
 /// The room's structures from the snapshot's objects (another player's, walls, containers).
 pub(crate) fn room_buildings(snap: &Snapshot, room: RoomName, out: &mut Vec<Building>) {
     out.clear();
+    out.extend((0..snap.objects.len()).filter_map(|i| building_of(snap, i, room)));
+}
+
+/// What a sortie could strike in `room` (ADR-054 amendment 2): the objectives ([`objectives`],
+/// [`Building::objective`]) among its structures in the snapshot. Only a whole read of the room
+/// holds every structure's hits, so only such a read's count is the room's. Capped at `u8::MAX`.
+/// Unit: structures.
+pub(crate) fn strike_count(snap: &Snapshot, room: RoomName) -> u8 {
+    let n = (0..snap.objects.len())
+        .filter_map(|i| building_of(snap, i, room))
+        .filter(Building::objective)
+        .count();
+    u8::try_from(n).unwrap_or(u8::MAX)
+}
+
+/// Object row `i` as a structure of `room` ([`room_buildings`]); `None` for an object of
+/// another kind or room. The room is checked before the other columns are read (the hot-path
+/// review).
+fn building_of(snap: &Snapshot, i: usize, room: RoomName) -> Option<Building> {
     let o = &snap.objects;
-    for (i, (&kind, &pos)) in o.kinds().iter().zip(o.positions()).enumerate() {
-        if pos.room_name() != room {
-            continue;
-        }
-        let Some(&handle) = o.handles().get(i) else {
-            continue;
-        };
-        let hits = o.hits().get(i).copied().unwrap_or(0);
-        let total = o.totals().get(i).copied().unwrap_or(0);
-        let amount = o.amounts().get(i).copied().unwrap_or(0);
-        let tile = Tile::of(pos);
-        match kind {
-            ObjectKind::Hostile(k) => out.push(Building {
-                handle,
-                kind: k,
-                tile,
-                hits,
-                hits_max: total.max(hits),
-                energy: amount,
-            }),
-            ObjectKind::Wall => out.push(Building {
-                handle,
-                kind: StructureType::Wall,
-                tile,
-                hits,
-                hits_max: total.max(hits),
-                energy: 0,
-            }),
-            ObjectKind::Container => out.push(Building::of_container(handle, tile, hits)),
-            _ => {}
-        }
+    let kind = *o.kinds().get(i)?;
+    if !matches!(
+        kind,
+        ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
+    ) {
+        return None;
     }
+    let pos = *o.positions().get(i)?;
+    if pos.room_name() != room {
+        return None;
+    }
+    let handle = *o.handles().get(i)?;
+    let hits = o.hits().get(i).copied().unwrap_or(0);
+    let total = o.totals().get(i).copied().unwrap_or(0);
+    let amount = o.amounts().get(i).copied().unwrap_or(0);
+    let tile = Tile::of(pos);
+    let b = match kind {
+        ObjectKind::Hostile(k) => Building {
+            handle,
+            kind: k,
+            tile,
+            hits,
+            hits_max: total.max(hits),
+            energy: amount,
+        },
+        ObjectKind::Wall => Building {
+            handle,
+            kind: StructureType::Wall,
+            tile,
+            hits,
+            hits_max: total.max(hits),
+            energy: 0,
+        },
+        ObjectKind::Container => Building::of_container(handle, tile, hits),
+        _ => return None,
+    };
+    Some(b)
 }
 
 /// The hostile creeps in `room` whose bodies the snapshot holds.

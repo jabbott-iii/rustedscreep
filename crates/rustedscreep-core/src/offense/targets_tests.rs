@@ -17,7 +17,7 @@ use super::targets::{
     rampart_cost, rank_key, reserved_value, safe_mode_ready, sortie_end, tower_cost,
 };
 use crate::config::{OFFENSE_MMO, OffenseConfig};
-use crate::expansion::{Atlas, Reserved, RoomIntel};
+use crate::expansion::{Atlas, MAX_STRIKES, Reserved, RoomIntel};
 use crate::movement::Tile;
 use crate::signing::RecordLoad;
 use crate::snapshot::{Controller, RoomStatus};
@@ -205,6 +205,35 @@ fn an_owned_rooms_value_is_its_levels_economy_structures() {
     }
 }
 
+/// ADR-054 amendment 2: a count of what a sortie could strike leaves out a room with nothing
+/// left, and changes nothing else: with any count but 0, or with none (an entry of the atlas's
+/// older layout), the room's value is still every economy structure its level allows.
+#[test]
+fn a_room_with_nothing_to_strike_is_left_out() {
+    let c = cfg();
+    let mut atlas = Atlas::default();
+    let level = 5;
+    let e = owned(&mut atlas, "E6N5", level, "bob");
+    assert_eq!(e.strikes, None, "an entry with no count");
+    let judged = |strikes| {
+        judge(
+            &RoomIntel { strikes, ..e },
+            &atlas,
+            &homes(),
+            &allies(&[]),
+            NOW,
+            &c,
+        )
+    };
+    let before = judged(None).expect("valued by its level");
+    assert_eq!(before.value, owned_value(level));
+    for n in [1, MAX_STRIKES] {
+        assert_eq!(judged(Some(n)).expect("something to strike"), before);
+    }
+    assert_eq!(judged(Some(0)), Err(Skip::Empty));
+    assert_eq!(Skip::Empty.as_str(), "nothing to strike");
+}
+
 /// Uses: `CONSTRUCTION_COST`, `SOURCE_ENERGY_CAPACITY`, `CREEP_LIFE_TIME`, `ENERGY_REGEN_TIME`,
 /// `TOWER_POWER_ATTACK`, `HEAL_POWER`, `BODYPART_COST`, `DISMANTLE_POWER`, `RAMPART_HITS_MAX`.
 #[test]
@@ -305,11 +334,14 @@ fn every_check_skips_in_its_order() {
         judge(e, atlas, homes, &friends, NOW, &c).map(|t| t.room)
     };
     assert_eq!(judge_one(&base, &atlas, &h), Ok(room("E6N5")));
+    // Each check before `Empty` comes with a count of 0 too, so each is shown to win over it (the
+    // combat-math audit).
     let cases: Vec<(RoomIntel, Skip)> = vec![
         (
             RoomIntel {
                 known: false,
                 unreachable: true,
+                strikes: Some(0),
                 ..base
             },
             Skip::Unknown,
@@ -318,6 +350,7 @@ fn every_check_skips_in_its_order() {
             RoomIntel {
                 unreachable: true,
                 safe_until: NOW + 1,
+                strikes: Some(0),
                 ..base
             },
             Skip::Unreachable,
@@ -325,6 +358,7 @@ fn every_check_skips_in_its_order() {
         (
             RoomIntel {
                 controller: Controller::Neutral,
+                strikes: Some(0),
                 ..base
             },
             Skip::NotHeld,
@@ -332,6 +366,7 @@ fn every_check_skips_in_its_order() {
         (
             RoomIntel {
                 controller: Controller::Mine { level: 4 },
+                strikes: Some(0),
                 ..base
             },
             Skip::NotHeld,
@@ -340,6 +375,7 @@ fn every_check_skips_in_its_order() {
             RoomIntel {
                 controller: Controller::Neutral,
                 reserved: Reserved::Other { until: NOW },
+                strikes: Some(0),
                 ..base
             },
             Skip::NotHeld,
@@ -348,6 +384,7 @@ fn every_check_skips_in_its_order() {
             RoomIntel {
                 controller: Controller::Neutral,
                 reserved: Reserved::Mine { until: NOW + 100 },
+                strikes: Some(0),
                 ..base
             },
             Skip::NotHeld,
@@ -355,10 +392,19 @@ fn every_check_skips_in_its_order() {
         (
             RoomIntel {
                 core: Some(0),
-                user: None,
+                strikes: Some(0),
                 ..base
             },
             Skip::Invader,
+        ),
+        // ADR-054 amendment 2: a room a sortie cleared, whose controller still has its level.
+        (
+            RoomIntel {
+                strikes: Some(0),
+                user: None,
+                ..base
+            },
+            Skip::Empty,
         ),
         (
             RoomIntel {
@@ -755,6 +801,12 @@ fn every_ranked_target_passes_the_checks() {
                 e.ramparts = ((v >> 46) % 30) as u8;
                 e.hostiles = ((v >> 50) % 5) as u8;
                 e.sources = [Some(tile(10, 10)), None, None, None];
+                // ADR-054 amendment 2: no count (an older entry), nothing left, or something.
+                e.strikes = match (v >> 60) % 4 {
+                    0 => None,
+                    1 => Some(0),
+                    k => Some(k as u8),
+                };
                 atlas.put(e);
             }
         }
@@ -773,6 +825,7 @@ fn every_ranked_target_passes_the_checks() {
             assert_eq!(e.status, RoomStatus::Normal);
             assert!(NOW >= e.safe_until, "no active safe mode");
             assert!(e.known && !e.unreachable && e.core.is_none());
+            assert_ne!(e.strikes, Some(0), "something to strike");
             assert!(e.held_by_other(NOW));
             assert!(target.distance <= c.max_distance);
             assert!(target.cost >= 1 && target.score == target.value * 100 / target.cost);

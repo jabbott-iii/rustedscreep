@@ -4,7 +4,7 @@
 //!
 //! One frame (`persist::frame`, owner [`crate::persist::kind::ATLAS`], schema [`SCHEMA`]) in the
 //! segment `PersistConfig::atlas_segment`, written when an entry changes, at most once per
-//! `scout.save_ticks`. The payload of schema 2 (ADR-054), little-endian:
+//! `scout.save_ticks`. The payload of schema 3 (ADR-054 amendment 2), little-endian:
 //!
 //! ```text
 //! payload    = count:u16 entry*count users:u16 user*users  (entries in room order, no room twice)
@@ -12,6 +12,7 @@
 //!              reserve:u8 reserve_end:u32 safe_end:u32 n:u8 source:u16*n
 //!              mineral:u8 mineral_at:u16 density:u8 towers:u8 spawns:u8 lairs:u8 core:u8
 //!              hostiles:u8 user:u16 ramparts:u8 charges:u8 safe_blocked_end:u32 downgrade:u32
+//!              strikes:u8
 //! user       = len:u8 byte*len                  (a player's name in UTF-8, 1 to 255 bytes)
 //! room       = RoomName::packed_repr (V255)     controller, source, mineral_at = Tile::index,
 //! flags      = bit 0 known, bit 1 unreachable                or NO_TILE for none
@@ -20,13 +21,16 @@
 //! mineral    = Mineral's code, 0 for none         downgrade = a game tick, 0 for none
 //! n <= MAX_SOURCES                              core = a level, NO_CORE for none
 //! user (in an entry) = an index into the users that follow the entries, NO_USER for none
+//! strikes    = a count up to MAX_STRIKES, NO_STRIKES when not read (RoomIntel::strikes)
 //! ```
 //!
-//! Schema 1 (ADR-039) is the same without the users and without the five fields after
-//! `hostiles`. It still loads ([`Atlas::decode_schema`]): its entries have no user name, so offense
-//! never targets them until a read names their owner ([`RoomIntel::user`]).
+//! Schema 2 (ADR-054) is the same without `strikes`, and schema 1 (ADR-039) also without the users
+//! and without the five fields after `hostiles`. Both still load ([`Atlas::decode_schema`]): a
+//! schema 2 or 1 entry has no strike count, so offense values it by its level as before until a
+//! read counts its structures, and a schema 1 entry has no user name, so offense never targets it
+//! until a read names its owner ([`RoomIntel::user`]).
 //!
-//! An entry with two sources takes 47 bytes ([`entry_len`]), and each player's name its length and
+//! An entry with two sources takes 48 bytes ([`entry_len`]), and each player's name its length and
 //! one byte more, once for the whole atlas. Of the 441 rooms within 10 of one home, about 318 can
 //! have a controller, about 15 KB; all 441 with the most sources an entry keeps would still take
 //! under a third of one segment's payload ([`crate::persist::MAX_PAYLOAD`]), and under half with a
@@ -42,8 +46,12 @@ use rustedscreep_consts::{ResourceType, RoomName};
 use crate::movement::Tile;
 use crate::snapshot::{Controller, INTEL_SOURCES, IntelRead, Reservation, RoomStatus};
 
-/// The payload layout's version (the frame's `schema`): 2 since ADR-054 added the players' names.
-pub const SCHEMA: u16 = 2;
+/// The payload layout's version (the frame's `schema`): 3 since ADR-054 amendment 2 added the
+/// strike counts.
+pub const SCHEMA: u16 = 3;
+
+/// The second layout (ADR-054, the players' names), which still loads.
+pub const SCHEMA_2: u16 = 2;
 
 /// The first layout (ADR-039), which still loads.
 pub const SCHEMA_1: u16 = 1;
@@ -59,6 +67,12 @@ const NO_CORE: u8 = u8::MAX;
 
 /// A user index when the entry names no player.
 const NO_USER: u16 = u16::MAX;
+
+/// The strikes byte when the entry has no count ([`RoomIntel::strikes`]).
+const NO_STRIKES: u8 = u8::MAX;
+
+/// The largest strike count an entry keeps: a larger count is kept as this. Unit: structures.
+pub const MAX_STRIKES: u8 = NO_STRIKES - 1;
 
 /// The flags: the entry holds a read.
 const KNOWN: u8 = 1;
@@ -252,6 +266,11 @@ pub struct RoomIntel {
     /// The tick another owner's controller downgrades unless it is upgraded, as read at `seen`
     /// (`ticksToDowngrade`, V337); 0 when not read. Unit: game tick.
     pub downgrade_at: u32,
+    /// What a sortie could strike there, as last counted (ADR-054 amendment 2): a read's count
+    /// ([`IntelRead::strikes`]) or a sortie's whole read of the room since ([`Atlas::note_strikes`]).
+    /// `None` when no read since the atlas's schema 3 counted it: offense then values the room by
+    /// its level, as before. Unit: structures, at most [`MAX_STRIKES`].
+    pub strikes: Option<u8>,
 }
 
 impl RoomIntel {
@@ -279,6 +298,7 @@ impl RoomIntel {
             safe_charges: 0,
             safe_blocked_until: 0,
             downgrade_at: 0,
+            strikes: None,
         }
     }
 
@@ -338,6 +358,7 @@ impl RoomIntel {
             safe_charges: read.safe_charges,
             safe_blocked_until: at(read.safe_blocked),
             downgrade_at: at(read.downgrade),
+            strikes: Some(read.strikes.min(MAX_STRIKES)),
         }
     }
 
@@ -515,6 +536,26 @@ impl Atlas {
         true
     }
 
+    /// Puts the strike count a sortie's whole read of `room` gave (ADR-054 amendment 2) in the
+    /// room's entry. Only what can be struck was counted, so the entry's other facts and its `seen`
+    /// stay. Returns whether the count's class changed: none, 0, or more. That is all the ranking
+    /// reads (`offense::targets` leaves out a count of 0), and a siege changes the count with each
+    /// fall, so a new count in the same class is kept without asking for a new ranking or a write
+    /// (the hot-path review). A room with no entry is left out.
+    pub fn note_strikes(&mut self, room: RoomName, strikes: u8) -> bool {
+        let Ok(i) = self.find(room) else {
+            return false;
+        };
+        let Some(e) = self.entries.get_mut(i) else {
+            return false;
+        };
+        let class = |n: Option<u8>| n.map(|n| n > 0);
+        let n = Some(strikes.min(MAX_STRIKES));
+        let changed = class(e.strikes) != class(n);
+        e.strikes = n;
+        changed
+    }
+
     /// Puts the safe mode a sortie's read of `room` showed at `now` (`ticks` left of its owner's,
     /// 0 for none) in the room's entry (ADR-058, from the live run). Only the controller was read,
     /// so the entry's other facts and its `seen` stay. Returns whether the entry changed: not when
@@ -538,6 +579,32 @@ impl Atlas {
         }
         e.safe_until = until;
         true
+    }
+
+    /// Puts in `room`'s entry that a sortie's read found no other player holding its controller
+    /// (ADR-054 amendment 2, from the combat-math audit): no owner, and no reservation but the
+    /// bot's own. Another owner becomes [`Controller::Neutral`] (its level is 0 now) and another's
+    /// reservation ends. Without this, the sortie aborts on its read (`Bar::Lost`) while the atlas
+    /// still says the room is held, so the ranking sends the next one. Only the controller was
+    /// read, so the entry's other facts and its `seen` stay; the next scouting read records the
+    /// rest. Returns whether the entry changed; a room with no entry is left out.
+    pub fn note_unheld(&mut self, room: RoomName) -> bool {
+        let Ok(i) = self.find(room) else {
+            return false;
+        };
+        let Some(e) = self.entries.get_mut(i) else {
+            return false;
+        };
+        let mut changed = false;
+        if matches!(e.controller, Controller::Foreign { .. }) {
+            e.controller = Controller::Neutral;
+            changed = true;
+        }
+        if matches!(e.reserved, Reserved::Other { .. }) {
+            e.reserved = Reserved::None;
+            changed = true;
+        }
+        changed
     }
 
     /// Keeps only the entries `keep` says to. Returns how many it dropped.
@@ -636,10 +703,11 @@ impl Atlas {
         Self::decode_schema(payload, SCHEMA)
     }
 
-    /// Parses a payload of `schema`: [`SCHEMA`], or [`SCHEMA_1`], whose entries name no player.
+    /// Parses a payload of `schema`: [`SCHEMA`], [`SCHEMA_2`], whose entries have no strike count,
+    /// or [`SCHEMA_1`], whose entries also name no player.
     pub fn decode_schema(payload: &[u8], schema: u16) -> Result<Self, RecordError> {
         let v2 = match schema {
-            SCHEMA => true,
+            SCHEMA | SCHEMA_2 => true,
             SCHEMA_1 => false,
             other => return Err(RecordError::Schema(other)),
         };
@@ -650,7 +718,7 @@ impl Atlas {
         let mut entries: Vec<RoomIntel> = Vec::with_capacity(usize::from(count).min(fits));
         let mut users: Vec<u16> = Vec::new();
         for _ in 0..count {
-            let (e, user) = read_entry(&mut r, v2)?;
+            let (e, user) = read_entry(&mut r, schema)?;
             if entries
                 .last()
                 .is_some_and(|p| p.room.packed_repr() >= e.room.packed_repr())
@@ -692,6 +760,11 @@ impl Atlas {
 
 /// An entry's length with `sources` source tiles. Unit: bytes.
 pub const fn entry_len(sources: usize) -> usize {
+    entry_len_v2(sources) + 1
+}
+
+/// A schema 2 entry's length with `sources` source tiles. Unit: bytes.
+pub const fn entry_len_v2(sources: usize) -> usize {
     entry_len_v1(sources) + 12
 }
 
@@ -780,11 +853,13 @@ fn write_entry(out: &mut Vec<u8>, e: &RoomIntel, user: u16) {
     out.push(e.safe_charges);
     out.extend_from_slice(&e.safe_blocked_until.to_le_bytes());
     out.extend_from_slice(&e.downgrade_at.to_le_bytes());
+    out.push(e.strikes.map_or(NO_STRIKES, |n| n.min(MAX_STRIKES)));
 }
 
-/// Reads one entry, of schema 2 when `v2`, with its user index ([`NO_USER`] for none, and for
-/// every schema 1 entry).
-fn read_entry(r: &mut Reader<'_>, v2: bool) -> Result<(RoomIntel, u16), RecordError> {
+/// Reads one entry of `schema` ([`SCHEMA`], [`SCHEMA_2`] or [`SCHEMA_1`]), with its user index
+/// ([`NO_USER`] for none, and for every schema 1 entry).
+fn read_entry(r: &mut Reader<'_>, schema: u16) -> Result<(RoomIntel, u16), RecordError> {
+    let v2 = schema != SCHEMA_1;
     let room = RoomName::from_packed(r.u16()?);
     let seen = r.u32()?;
     let flags = r.u8()?;
@@ -830,6 +905,14 @@ fn read_entry(r: &mut Reader<'_>, v2: bool) -> Result<(RoomIntel, u16), RecordEr
     } else {
         (NO_USER, 0, 0, 0, 0)
     };
+    let strikes = if schema == SCHEMA {
+        match r.u8()? {
+            NO_STRIKES => None,
+            n => Some(n),
+        }
+    } else {
+        None
+    };
     let e = RoomIntel {
         room,
         seen,
@@ -852,6 +935,7 @@ fn read_entry(r: &mut Reader<'_>, v2: bool) -> Result<(RoomIntel, u16), RecordEr
         safe_charges,
         safe_blocked_until,
         downgrade_at,
+        strikes,
     };
     Ok((e, user))
 }
