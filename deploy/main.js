@@ -1361,6 +1361,10 @@ function __wbg_get_imports() {
             const ret = arg0.getFreeCapacity(__wbindgen_enum_ResourceType[arg1]);
             return isLikeNone(ret) ? Number.MAX_SAFE_INTEGER : (ret) >> 0;
         },
+        __wbg_getHistory_36d9d465c0d9e4dc: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.getHistory(arg1);
+            return ret;
+        }, arguments); },
         __wbg_getObjectById_6ea41838c80a7662: function(arg0) {
             const ret = Game.getObjectById(arg0);
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
@@ -1967,7 +1971,7 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("string")], shim_idx: 23, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("string")], shim_idx: 25, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_66fc74bf8055cade___convert__closures_____invoke___wasm_bindgen_66fc74bf8055cade___JsValue__wasm_bindgen_66fc74bf8055cade___JsValue__true_);
             return ret;
         },
@@ -3292,7 +3296,7 @@ class Loader {
 // recovers from traps and aborted ticks (ADR-003). The state machine is in loader.ts; this file wires it
 // to the Screeps runtime. No game logic. The polyfill import must stay first: once strings cross the
 // boundary, the glue constructs TextDecoder and TextEncoder while it loads (V90).
-const BUILD = ({"id":"a355461725f2-dirty-7c1e205c","wasmCrc32":"7c1e205c","features":[],"wasmParts":[541260,541260],"inflatedBytes":2264538});
+const BUILD = ({"id":"db1cd9a78ca9-03dae933","wasmCrc32":"03dae933","features":[],"wasmParts":[546968,546964],"inflatedBytes":2284025});
 const CONFIG = ({"bootBucketMin":480,"bootSplitTicks":true,"recoveryMode":"halt","backoffWindowTicks":1000,"backoffIncidents":3,"backoffBaseTicks":100,"backoffMaxTicks":3200,"notifyGroupMinutes":60,"trapTestMax":20});
 /** The open-source driver keeps the first 500 characters of a notification; the docs say 1000 (V96). */
 const NOTIFY_MAX = 500;
