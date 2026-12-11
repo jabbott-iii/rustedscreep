@@ -12,13 +12,22 @@
 //!   market keeps `market.energy_keep` of it. While a slot finds something to trade in a terminal
 //!   holding less than [`bank_target`], the source haulers bring that terminal energy, the way
 //!   they do for the factory (`economy::Hauling::set_banks`).
+//!
+//! ADR-048 amendment 3 (the user's "uncap the price of buying base minerals that the terminal is
+//! missing"): **the labs' need is bought at any price.** While a terminal holds less of a base
+//! mineral than the labs need before they start a chain ([`need_target`]: `labs.batch_min`, 500),
+//! its buy slot takes the cheapest sell order of the whole book for what is missing
+//! ([`needed_lot`]), however far above `market.buy_max_milli` its price is. Above that stock the
+//! price limit holds as before. Only the credit floor (`market.credit_floor`) bounds what such a
+//! purchase spends. A book read cut short by the CPU budget buys only within the price limit
+//! ([`Best`]), so an unread cheaper order can never make the bot overpay.
 
 use rustedscreep_consts::{
     Position, ResourceType, RoomName, TERMINAL_COOLDOWN, extra::MARKET_CREDIT_SCALE,
 };
 
 use crate::{
-    config::MarketConfig,
+    config::{LabsConfig, MarketConfig},
     economy::{terminal_affordable, terminal_fee, terminal_range},
     snapshot::{BALANCED_RESOURCES, Snapshot, StructureHandle},
 };
@@ -393,6 +402,32 @@ pub struct Terminal {
     pub energy: u32,
 }
 
+/// The stock of each base mineral a terminal is bought up to at any price (ADR-048 amendment 3):
+/// `labs.batch_min`, the least of each base mineral in a target's chain before the labs start it
+/// (`economy::labs::pick`), but never above `market.buy_target`, while `market.buy_needed` and
+/// `labs.enabled` are on; else 0, so every purchase keeps to `market.buy_max_milli`.
+pub fn need_target(market: &MarketConfig, labs: &LabsConfig) -> u32 {
+    if market.buy_needed && labs.enabled {
+        labs.batch_min.min(market.buy_target)
+    } else {
+        0
+    }
+}
+
+/// The units a purchase at any price may bring a terminal holding less than `need` of the slot's
+/// mineral ([`need_target`]): what it lacks, at least `market.min_amount` (a smaller deal is never
+/// made, so a terminal a little short would otherwise stay short), within its free room and
+/// `market.max_amount`. 0 when it holds `need` or more.
+pub fn needed_lot(t: Terminal, need: u32, cfg: &MarketConfig) -> u32 {
+    if t.stock >= need {
+        return 0;
+    }
+    need.saturating_sub(t.stock)
+        .max(cfg.min_amount)
+        .min(t.free)
+        .min(cfg.max_amount)
+}
+
 /// Local bounds after protecting the terminal's mineral stocks and initial free capacity.
 /// The engine clips an incoming deal against free capacity before deducting its fee (V449).
 pub fn lot(side: Side, t: Terminal, other_mineral_keep: u32, cfg: &MarketConfig) -> u32 {
@@ -440,11 +475,15 @@ impl Deal {
 /// Clip a deal against local stock or space, both order volume fields, the volume cap, energy,
 /// price and the credit floor. Quoted prices use integer engine money units (V447–V453). The unwrapped fee
 /// is conservative away from rounding boundaries. The boundary checks the selected fee again.
+/// A purchase within `market.buy_max_milli` takes up to `local_limit` ([`lot`]) or `needed`
+/// ([`needed_lot`]), whichever is more; one above it takes up to `needed` only, at any price
+/// (ADR-048 amendment 3), so with `needed` 0 it is refused.
 /// Uses: `TERMINAL_SEND_COST_SCALE` through `terminal_fee` and `terminal_affordable`.
 pub fn offer(
     side: Side,
     t: Terminal,
     local_limit: u32,
+    needed: u32,
     q: Quote,
     spendable_milli: u64,
     cfg: &MarketConfig,
@@ -452,14 +491,16 @@ pub fn offer(
     if q.price_milli == 0 || t.room == q.room {
         return None;
     }
-    let mut amount = local_limit.min(q.amount).min(cfg.max_amount);
-    match side {
-        Side::Buy if q.price_milli <= cfg.buy_max_milli => {
-            let funded = spendable_milli / u64::from(q.price_milli);
-            amount = amount.min(u32::try_from(funded).unwrap_or(u32::MAX));
-        }
-        Side::Sell if cfg.sell_min_milli > 0 && q.price_milli >= cfg.sell_min_milli => {}
-        _ => return None,
+    let local = match side {
+        Side::Buy if q.price_milli <= cfg.buy_max_milli => local_limit.max(needed),
+        Side::Buy => needed,
+        Side::Sell if cfg.sell_min_milli > 0 && q.price_milli >= cfg.sell_min_milli => local_limit,
+        Side::Sell => return None,
+    };
+    let mut amount = local.min(q.amount).min(cfg.max_amount);
+    if side == Side::Buy {
+        let funded = spendable_milli / u64::from(q.price_milli);
+        amount = amount.min(u32::try_from(funded).unwrap_or(u32::MAX));
     }
     let range = terminal_range(t.room, q.room);
     amount = amount.min(terminal_affordable(
@@ -473,12 +514,65 @@ pub fn offer(
     })
 }
 
+/// The deal a slot makes from a book read one quote at a time (ADR-048 amendment 3): the
+/// preferred of every quote read ([`Deal::preferred_to`]), and apart from it the preferred of
+/// those that need no whole read: a sale, or a purchase within `market.buy_max_milli`. A purchase
+/// above that limit has no price bound, so it is made only from a book read whole: an unread
+/// order could be cheaper. `T` is what the caller keeps with each deal (the order's id).
+#[derive(Clone, Debug)]
+pub struct Best<T> {
+    any: Option<(Deal, T)>,
+    capped: Option<(Deal, T)>,
+}
+
+impl<T> Default for Best<T> {
+    fn default() -> Self {
+        Self {
+            any: None,
+            capped: None,
+        }
+    }
+}
+
+impl<T: Clone> Best<T> {
+    /// Weighs one quote's deal on `side`.
+    pub fn offer(&mut self, deal: Deal, item: T, side: Side, cfg: &MarketConfig) {
+        let better = |slot: &Option<(Deal, T)>| {
+            slot.as_ref()
+                .is_none_or(|(best, _)| deal.preferred_to(*best, side))
+        };
+        if (side == Side::Sell || deal.price_milli <= cfg.buy_max_milli) && better(&self.capped) {
+            self.capped = Some((deal, item.clone()));
+        }
+        if better(&self.any) {
+            self.any = Some((deal, item));
+        }
+    }
+
+    /// The deal to make: the preferred of all when the whole book was read, else the preferred
+    /// of those that need no whole read.
+    pub fn take(self, whole: bool) -> Option<(Deal, T)> {
+        if whole { self.any } else { self.capped }
+    }
+
+    /// Whether a quote at `price_milli` on `side` can be passed over unread: it is strictly worse
+    /// than the preferred deal so far, which ranks on price first ([`Deal::preferred_to`]). It can
+    /// replace neither kept deal: the preferred of all is never priced worse than the preferred
+    /// within the limit, so a quote worse than the first is worse than the second too.
+    pub fn beaten(&self, price_milli: u32, side: Side) -> bool {
+        self.any.as_ref().is_some_and(|(best, _)| match side {
+            Side::Buy => price_milli > best.price_milli,
+            Side::Sell => price_milli < best.price_milli,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rustedscreep_consts::{RESOURCES_ALL, RoomCoordinate, StructureType, TERMINAL_CAPACITY};
 
     use super::*;
-    use crate::config::MARKET_MMO;
+    use crate::config::{LABS_MMO, MARKET_MMO};
     use crate::snapshot::{ObjectKey, StructureStatic, TickContext};
 
     fn terminal() -> Terminal {
@@ -554,6 +648,7 @@ mod tests {
                     side,
                     terminal(),
                     c.max_amount,
+                    0,
                     quote(good, c.max_amount),
                     u64::MAX,
                     c
@@ -565,6 +660,7 @@ mod tests {
                     side,
                     terminal(),
                     c.max_amount,
+                    0,
                     quote(bad, c.max_amount),
                     u64::MAX,
                     c
@@ -579,7 +675,8 @@ mod tests {
         let cfg = &MARKET_MMO;
         let t = terminal();
         let mut q = quote(cfg.buy_max_milli, cfg.max_amount);
-        let buy = |q| offer(Side::Buy, t, cfg.max_amount, q, u64::MAX, cfg).expect("viable offer");
+        let buy =
+            |q| offer(Side::Buy, t, cfg.max_amount, 0, q, u64::MAX, cfg).expect("viable offer");
         let large = buy(q);
         q.amount = cfg.min_amount;
         let small = buy(q);
@@ -598,6 +695,7 @@ mod tests {
                 Side::Buy,
                 t,
                 lot(Side::Buy, t, 0, c),
+                0,
                 quote(price, offered),
                 spendable(credit, c),
                 c,
@@ -638,7 +736,7 @@ mod tests {
         let rg = terminal_range(t.room, q.room);
         let fee = terminal_fee(c.min_amount, rg);
         t.energy = c.energy_keep + fee - 1;
-        let sell = |t| offer(Side::Sell, t, c.max_amount, q, 0, c);
+        let sell = |t| offer(Side::Sell, t, c.max_amount, 0, q, 0, c);
         assert!(sell(t).is_none());
         t.energy += 1;
         let deal = sell(t).expect("fee funded");
@@ -649,6 +747,7 @@ mod tests {
                 Side::Sell,
                 t,
                 c.max_amount,
+                0,
                 Quote { room: t.room, ..q },
                 0,
                 c
@@ -834,6 +933,7 @@ mod tests {
                 Side::Sell,
                 t,
                 c.max_amount,
+                0,
                 quote(price, c.max_amount),
                 0,
                 &terms,
@@ -843,6 +943,133 @@ mod tests {
         assert!(sell(floor - 1).is_none());
         assert_eq!((terms.sell_keep, terms.buy_target), (0, 0));
         assert_eq!(commodity_terms(c, 0).sell_min_milli, 1, "never a free sale");
+    }
+
+    /// ADR-048 amendment 3: a terminal short of the labs' need (`labs.batch_min`) buys what it
+    /// lacks at any price, within the credit floor; at the need the price limit holds again.
+    #[test]
+    fn the_labs_need_is_bought_at_any_price() {
+        let c = &MARKET_MMO;
+        let labs = &LABS_MMO;
+        let need = need_target(c, labs);
+        assert_eq!(need, labs.batch_min);
+        let low_target = MarketConfig {
+            buy_target: labs.batch_min - 1,
+            ..*c
+        };
+        assert_eq!(need_target(&low_target, labs), low_target.buy_target);
+        let unneeded = MarketConfig {
+            buy_needed: false,
+            ..*c
+        };
+        assert_eq!(need_target(&unneeded, labs), 0);
+        let no_labs = LabsConfig {
+            enabled: false,
+            ..*labs
+        };
+        assert_eq!(need_target(c, &no_labs), 0);
+
+        let dear = c.buy_max_milli.saturating_mul(1_000);
+        let buy = |t: Terminal, price, credit| {
+            offer(
+                Side::Buy,
+                t,
+                lot(Side::Buy, t, 0, c),
+                needed_lot(t, need, c),
+                quote(price, c.max_amount),
+                credit,
+                c,
+            )
+        };
+        let mut t = terminal();
+        assert_eq!(needed_lot(t, need, c), need.min(c.max_amount));
+        assert_eq!(
+            buy(t, dear, u64::MAX)
+                .expect("the need at any price")
+                .amount,
+            need.min(c.max_amount)
+        );
+        assert_eq!(
+            buy(t, c.buy_max_milli, u64::MAX)
+                .expect("within the limit")
+                .amount,
+            lot(Side::Buy, t, 0, c),
+            "toward the fill target"
+        );
+        t.stock = need - 1;
+        assert_eq!(needed_lot(t, need, c), c.min_amount, "the smallest deal");
+        t.free = c.min_amount - 1;
+        assert_eq!(needed_lot(t, need, c), t.free, "within the free room");
+        t = terminal();
+        t.stock = need;
+        assert_eq!(needed_lot(t, need, c), 0);
+        assert!(buy(t, dear, u64::MAX).is_none(), "the limit again");
+        assert!(buy(t, c.buy_max_milli, u64::MAX).is_some());
+
+        // The credit floor bounds a dear purchase.
+        t.stock = 0;
+        let floor = u64::from(c.credit_floor) * u64::from(MARKET_CREDIT_SCALE);
+        let cost = u64::from(c.min_amount) * u64::from(dear);
+        assert_eq!(
+            buy(t, dear, spendable(floor + cost, c))
+                .expect("funded")
+                .amount,
+            c.min_amount
+        );
+        assert!(buy(t, dear, spendable(floor + cost - 1, c)).is_none());
+        assert!(
+            offer(
+                Side::Buy,
+                t,
+                lot(Side::Buy, t, 0, c),
+                0,
+                quote(dear, c.max_amount),
+                u64::MAX,
+                c
+            )
+            .is_none(),
+            "no need, no dear purchase"
+        );
+    }
+
+    /// ADR-048 amendment 3: a purchase above the price limit is made only from a book read whole,
+    /// since an order the read did not reach could be cheaper; a sale or a purchase within the
+    /// limit is made from any read.
+    #[test]
+    fn a_dear_purchase_needs_the_whole_book() {
+        let c = &MARKET_MMO;
+        let deal = |price_milli| Deal {
+            amount: c.min_amount,
+            price_milli,
+            fee: 0,
+        };
+        let dear = c.buy_max_milli + 1;
+        let id = |b: &Best<u32>, whole| b.clone().take(whole).map(|(_, i)| i);
+        let mut b = Best::default();
+        assert_eq!(id(&b, true), None);
+        b.offer(deal(dear), 1, Side::Buy, c);
+        b.offer(deal(dear + 1), 2, Side::Buy, c);
+        assert_eq!(id(&b, true), Some(1), "the cheapest, however dear");
+        assert_eq!(
+            id(&b, false),
+            None,
+            "a partial read buys within the limit only"
+        );
+        b.offer(deal(c.buy_max_milli), 3, Side::Buy, c);
+        assert_eq!((id(&b, true), id(&b, false)), (Some(3), Some(3)));
+
+        let mut s = Best::default();
+        s.offer(deal(c.sell_min_milli), 4, Side::Sell, c);
+        s.offer(deal(c.sell_min_milli + 1), 5, Side::Sell, c);
+        assert_eq!((id(&s, true), id(&s, false)), (Some(5), Some(5)));
+
+        // A quote priced worse than the best so far is passed over unread; one that ties may
+        // still win on fee or volume.
+        assert!(!Best::<u32>::default().beaten(dear, Side::Buy));
+        let p = c.buy_max_milli;
+        assert!(b.beaten(p + 1, Side::Buy) && !b.beaten(p, Side::Buy));
+        let q = c.sell_min_milli + 1;
+        assert!(s.beaten(q - 1, Side::Sell) && !s.beaten(q, Side::Sell));
     }
 
     #[test]

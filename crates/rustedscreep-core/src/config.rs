@@ -1344,13 +1344,15 @@ pub struct MarketConfig {
     pub enabled: bool,
     /// Ticks between market slots. The schedule comes from the game tick.
     pub scan_ticks: u32,
-    /// Maximum quotes inspected from one filtered book per slot.
+    /// Maximum quotes inspected from one filtered book per slot, but for a purchase
+    /// [`Self::buy_needed`] allows past the price limit, which reads the whole book.
     pub scan_orders: u32,
     /// Minimum number of units in a deal.
     pub min_amount: u32,
     /// Maximum number of units in a deal and per market slot.
     pub max_amount: u32,
-    /// Highest purchase price in thousandths of a credit per unit. Zero disables buying.
+    /// Highest purchase price in thousandths of a credit per unit, but for the stock
+    /// [`Self::buy_needed`] buys at any price. Zero disables buying, that stock included.
     pub buy_max_milli: u32,
     /// Lowest sale price in thousandths of a credit per unit. Zero disables selling.
     pub sell_min_milli: u32,
@@ -1360,6 +1362,15 @@ pub struct MarketConfig {
     pub energy_keep: u32,
     /// Maximum terminal stock to fill toward when buying each base mineral.
     pub buy_target: u32,
+    /// Buys a base mineral at any price, past [`Self::buy_max_milli`], while a terminal holds less
+    /// than [`LabsConfig::batch_min`] of it (never above [`Self::buy_target`]): the least of each
+    /// base mineral in a chain before the labs start one (`economy::labs::pick`), so a mineral no
+    /// room mines never keeps the labs from starting (ADR-048 amendment 3, the user's "uncap the
+    /// price of buying base minerals that the terminal is missing"). Only while the labs are on ([`LabsConfig::enabled`]) and
+    /// buying is ([`Self::buy_max_milli`] and [`Self::buy_target`] above 0). Such a purchase reads
+    /// the whole sell book, not [`Self::scan_orders`] of it, and takes its cheapest order however
+    /// dear; [`Self::credit_floor`] still holds. Off, every purchase keeps to `buy_max_milli`.
+    pub buy_needed: bool,
     /// Minimum local stock after selling a base mineral.
     pub sell_keep: u32,
     /// Lowest sale price of a commodity, as a percent of the median of its daily average prices
@@ -1380,6 +1391,7 @@ pub const MARKET_MMO: MarketConfig = MarketConfig {
     credit_floor: 1_000,
     energy_keep: 1_000,
     buy_target: LAB_MINERAL_CAPACITY,
+    buy_needed: true,
     sell_keep: 30_000,
     commodity_pct: 80,
 };
@@ -2078,7 +2090,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 279;
+pub const FIELD_COUNT: usize = 280;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2735,6 +2747,7 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
         TERMINAL_CAPACITY,
         true
     ),
+    flag!(market, "MarketConfig", buy_needed, true),
     number!(
         market,
         "MarketConfig",
@@ -3480,6 +3493,7 @@ mod tests {
             credit_floor: _,
             energy_keep: _,
             buy_target: _,
+            buy_needed: _,
             sell_keep: _,
             commodity_pct: _,
         } = MARKET_MMO;
@@ -3873,6 +3887,7 @@ mod tests {
                     "credit_floor",
                     "energy_keep",
                     "buy_target",
+                    "buy_needed",
                     "sell_keep",
                     "commodity_pct",
                 ],

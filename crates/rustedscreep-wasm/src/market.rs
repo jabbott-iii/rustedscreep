@@ -5,6 +5,11 @@
 //! store keys, one held commodity, and its floor from `Game.market.getHistory`, V601 to V605),
 //! and the bank: a slot that finds something to trade in a terminal short of energy asks the
 //! haulers to bring it some ([`Market::banks`], `rustedscreep_core::market::Banks`).
+//!
+//! ADR-048 amendment 3: a buy slot whose terminal holds less of its mineral than the labs need
+//! (`rustedscreep_core::market::need_target`) reads the whole sell book instead of
+//! `market.scan_orders` of it, and may buy what is missing at any price; a read the CPU budget
+//! cuts short buys only within `market.buy_max_milli` (`rustedscreep_core::market::Best`).
 
 use std::cmp::Reverse;
 use std::fmt::Write as _;
@@ -16,9 +21,9 @@ use rustedscreep_core::{
     economy::Hauling,
     intents::{ActLog, IntentBuffer, Outcome, error_name},
     market::{
-        Banks, Deal, Quote, Side, Slot, Terminal, bank_target, commodity_terms, credit_balance,
-        history_floor, history_milli, is_commodity, lot, milli, offer, pick_commodity, spendable,
-        terminal_energy,
+        Banks, Best, Deal, Quote, Side, Slot, Terminal, bank_target, commodity_terms,
+        credit_balance, history_floor, history_milli, is_commodity, lot, milli, need_target,
+        needed_lot, offer, pick_commodity, spendable, terminal_energy,
     },
     scheduler::{Clock, Fault, FaultRecord, Job, JobState, Scheduler, TickCpu, Tier},
     snapshot::{Controller, Snapshot, StructureHandle, balanced_resource, parse_room_name},
@@ -86,6 +91,8 @@ struct Book {
     side: JsValue,
     terminal: Terminal,
     limit: u32,
+    /// What a purchase may buy at any price (`market::needed_lot`); 0 for a sale.
+    needed: u32,
     budget: u64,
     slot: Slot,
     /// The settings the deal goes through: the market's, or a commodity's
@@ -98,6 +105,8 @@ struct Book {
 struct Found {
     t: Terminal,
     limit: u32,
+    /// What a purchase may buy at any price (`market::needed_lot`); 0 for a sale.
+    needed: u32,
     row: usize,
 }
 
@@ -158,6 +167,7 @@ struct Note {
     best: Option<u32>,
 }
 
+#[derive(Clone)]
 struct Candidate {
     id: JsString,
     remote: RoomName,
@@ -255,22 +265,38 @@ impl Market {
         let Some(book) = book else { return };
         self.scanned = self.scanned.saturating_add(1);
         let len = book.orders.length();
-        let count = cfg.market.scan_orders.min(len);
+        // A purchase the labs need may go past the price limit, so it reads the whole book for
+        // the cheapest order (ADR-048 amendment 3).
+        let whole = book.needed > 0;
+        let count = if whole {
+            len
+        } else {
+            cfg.market.scan_orders.min(len)
+        };
         if count == 0 {
             return;
         }
         let slot = book.slot;
-        let start = slot.offset(len, count);
-        let mut best: Option<Candidate> = None;
+        let start = if whole { 0 } else { slot.offset(len, count) };
+        let mut best = Best::default();
         let mut bid = None;
-        tick.run_units(&QUOTES, &mut self.quotes, count, |i, _| {
+        let mut read = 0u32;
+        let mut queued = None;
+        tick.run_units(&QUOTES, &mut self.quotes, count, |i, commit| {
             let index = ((u64::from(start) + u64::from(i)) % u64::from(len)) as u32;
-            if let Some(candidate) = read_candidate(&book, index, snap, &mut bid)
-                && best
-                    .as_ref()
-                    .is_none_or(|b| candidate.deal.preferred_to(b.deal, slot.side))
+            if let Some(candidate) = read_candidate(&book, index, snap, &mut bid, &best) {
+                best.offer(candidate.deal, candidate, slot.side, &book.terms);
+            }
+            read += 1;
+            // The read is complete: the fee check runs in its last unit, so a read that ends at
+            // the Optional cap still makes its deal (the hot-path review).
+            if read == count
+                && let Some((_, candidate)) = core::mem::take(&mut best).take(true)
             {
-                best = Some(candidate);
+                queued = check_fee(&book, candidate)?;
+                if queued.is_some() {
+                    commit.intents(1);
+                }
             }
             Ok(())
         });
@@ -279,11 +305,19 @@ impl Market {
         {
             note.best = bid;
         }
-        let Some(candidate) = best else { return };
-        let mut selected = Some((book, candidate));
+        self.queued = queued;
+        if read == count {
+            return;
+        }
+        // A read the CPU budget cut short: only a deal within the price limit, since an order it
+        // did not reach could be cheaper (ADR-048 amendment 3), checked in a unit of its own.
+        let Some((_, candidate)) = best.take(false) else {
+            return;
+        };
+        let mut selected = Some(candidate);
         tick.run_units(&MARKET, &mut self.probe, 1, |_, commit| {
-            if let Some((book, candidate)) = selected.take() {
-                self.queued = check_fee(book, candidate)?;
+            if let Some(candidate) = selected.take() {
+                self.queued = check_fee(&book, candidate)?;
             }
             if self.queued.is_some() {
                 commit.intents(1);
@@ -485,6 +519,7 @@ fn read_book(
     let Some(Found {
         t: terminal,
         limit,
+        needed,
         row,
     }) = find_terminal(slot, snap, js, buffer, cfg)?
     else {
@@ -512,7 +547,7 @@ fn read_book(
     // hot-path review).
     let mut asked = terminal;
     if slot.side == Side::Buy {
-        asked.free = asked.free.saturating_sub(limit);
+        asked.free = asked.free.saturating_sub(limit.max(needed));
     }
     *ask = ask_for(snap, row, asked, &cfg.market);
     if terminal.energy <= cfg.market.energy_keep {
@@ -538,6 +573,7 @@ fn read_book(
         side,
         terminal,
         limit,
+        needed,
         budget,
         slot,
         terms: cfg.market,
@@ -687,6 +723,7 @@ fn read_commodities(
         side,
         terminal: t,
         limit,
+        needed: 0,
         budget: 0,
         slot: Slot {
             kind: h.kind,
@@ -805,6 +842,11 @@ fn find_terminal(
         return Ok(None);
     };
     let buying = slot.side == Side::Buy;
+    let need = if buying {
+        need_target(&cfg.market, &cfg.labs)
+    } else {
+        0
+    };
     let mut fault = None;
     let terminal = st
         .kinds()
@@ -835,17 +877,26 @@ fn find_terminal(
                 }
             };
             let limit = lot(slot.side, t, keep, &cfg.market);
-            if limit < cfg.market.min_amount
+            let needed = needed_lot(t, need, &cfg.market);
+            if limit.max(needed) < cfg.market.min_amount
                 || buffer.changes_market_stock(*st.handles().get(row)?, buying)
             {
                 return None;
             }
-            Some(Found { t, limit, row })
+            Some(Found {
+                t,
+                limit,
+                needed,
+                row,
+            })
         })
+        // A terminal short of the labs' need first, so one that is not cannot take its slot (the
+        // hot-path review): it asks for the bank if it lacks energy for the fee.
         .max_by_key(|f| {
             (
+                f.needed > 0,
                 f.t.energy > cfg.market.energy_keep,
-                f.limit,
+                f.limit.max(f.needed),
                 f.t.energy,
                 Reverse(f.t.room.packed_repr()),
             )
@@ -895,19 +946,25 @@ fn read_terminal(
 }
 
 /// Quote `index` of the book as a deal, if it makes one. `bid` keeps the highest price of a buy
-/// order seen (for the commodity note).
+/// order seen (for the commodity note). The price is read first: an order priced worse than
+/// `best`'s deal cannot be taken, so its other fields are not read (`market::Best::beaten`; such
+/// an order is also below the highest bid, so `bid` is unchanged).
 fn read_candidate(
     book: &Book,
     index: u32,
     snap: &Snapshot,
     bid: &mut Option<u32>,
+    best: &Best<Candidate>,
 ) -> Option<Candidate> {
     let raw = Reflect::get_u32(&book.orders, index).ok()?;
-    if get(&raw, "resourceType").ok()? != book.resource || get(&raw, "type").ok()? != book.side {
-        return None;
-    }
     let price = get(&raw, "price").ok()?.as_f64().and_then(milli)?;
     let price_milli = u32::try_from(price).ok()?;
+    if best.beaten(price_milli, book.slot.side)
+        || get(&raw, "resourceType").ok()? != book.resource
+        || get(&raw, "type").ok()? != book.side
+    {
+        return None;
+    }
     let amount = units(get(&raw, "amount").ok()?)?.min(units(get(&raw, "remainingAmount").ok()?)?);
     let name = get(&raw, "roomName").ok()?.as_string()?;
     let room = parse_room_name(name.as_bytes())?;
@@ -926,6 +983,7 @@ fn read_candidate(
         book.slot.side,
         book.terminal,
         book.limit,
+        book.needed,
         Quote {
             room,
             price_milli,
@@ -942,7 +1000,7 @@ fn read_candidate(
     })
 }
 
-fn check_fee(book: Book, candidate: Candidate) -> Result<Option<Order>, Fault> {
+fn check_fee(book: &Book, candidate: Candidate) -> Result<Option<Order>, Fault> {
     let slot = book.slot;
     let cfg = &book.terms;
     let room = book.terminal.room;
@@ -962,7 +1020,7 @@ fn check_fee(book: Book, candidate: Candidate) -> Result<Option<Order>, Fault> {
     }
     deal.fee = fee;
     Ok(Some(Order {
-        market: book.market,
+        market: JsValue::clone(&book.market).unchecked_into(),
         id,
         room,
         slot,

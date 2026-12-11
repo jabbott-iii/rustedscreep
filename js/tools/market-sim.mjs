@@ -300,8 +300,93 @@ function commodities() {
   assert(summaries[2].includes(`banks 1 since boot | bank ${HOME}: ${LOW} of ${bank} energy, until tick ${tick(C3) + 2 * SCAN} | commodities at tick ${tick(C3)}: ${R}, the terminal is short of energy (${LOW} of ${bank})`), summaries[2]);
 }
 
+/**
+ * The labs' need bought at any price (ADR-048 amendment 3). With the labs on, a terminal holding less of a base mineral
+ * than `labs.batch_min` (NEED) buys what it lacks from the cheapest sell order of the whole book, however far above
+ * `market.buy_max_milli` (2 credits) its price is. Every H order here is above it, and `market.scan_orders` is 2:
+ * - N1, H's buy slot with no H held: the window of 2 would see only an order in the own room and the dearest one, so
+ *   buying the cheapest, at index 0, shows the whole book was read; NEED units, the credits down by their price;
+ * - N2, H's next buy slot, NEED held: the price limit holds again, so no deal from the same book.
+ */
+function needed() {
+  const NEED = 10 * C.CARRY_CAPACITY; // LabsConfig::batch_min's default
+  const DEAR = 50;
+  const world = makeWorld([{ name: HOME, level: LEVEL, spawn: true, store: { energy: 3000 } }]);
+  const terminal = world.rooms[0].terminal;
+  const config = [
+    // The record's first line for a key counts, so CONFIG_LINES's `labs.enabled=false` is left out.
+    ...CONFIG_LINES.filter((line) => !line.startsWith('labs.enabled=')),
+    'labs.enabled=true',
+    'market.enabled=true',
+    `market.scan_ticks=${SCAN}`,
+    'market.scan_orders=2',
+    `market.max_amount=${VOLUME}`,
+    `market.credit_floor=${FLOOR}`,
+    `market.energy_keep=${ENERGY_KEEP}`,
+  ];
+  const N1 = FIRST;
+  const N2 = FIRST + 14 * SCAN;
+  let credits = FLOOR + NEED * DEAR + 1;
+  const books = [];
+  const deals = [];
+  let pending;
+  const ask = (id, price, roomName = REMOTE) => ({ id, resourceType: H, type: SELL_ORDER, price, roomName, amount: 2 * VOLUME, remainingAmount: 2 * VOLUME });
+  // The window starts at index 2 for N1's round and at 0 for N2's (`Slot::offset`).
+  const rows = [ask('cheapest', DEAR), ask('dearer', DEAR + 30), ask('own-room', 0.5, HOME), ask('dearest', DEAR + 40)];
+  const exactFee = (amount) => Math.ceil(amount * (1 - Math.exp(-2 / SCALE)));
+  const result = simulate(join(ROOT, 'dist'), {
+    ticks: N2 + 4,
+    setup: (_context, w) => { w.segments[CONFIG_SEGMENT] ??= configRecord(config); },
+    scene: (offset) => {
+      const orders = offset === N1 || offset === N2 ? rows : [];
+      const scene = sceneFor(world, offset);
+      Object.defineProperty(scene, 'market', { enumerable: true, value: {
+        get orders() { return {}; },
+        get credits() { return credits; },
+        getAllOrders(filter) {
+          books.push([offset, { ...filter }]);
+          return orders;
+        },
+        calcTransactionCost(amount, from, to) {
+          assert.deepEqual([from, to], [HOME, REMOTE]);
+          return exactFee(amount);
+        },
+        deal(id, amount, room) {
+          deals.push([offset, id, amount, room]);
+          const order = orders.find((o) => o.id === id);
+          assert(order && room === HOME);
+          pending = () => {
+            terminal.store[H] = (terminal.store[H] ?? 0) + amount;
+            terminal.store.energy -= exactFee(amount);
+            terminal.cooldownTime = offset + C.TERMINAL_COOLDOWN;
+            credits -= amount * order.price;
+          };
+          return C.OK;
+        },
+      } });
+      return scene;
+    },
+    command: () => {
+      pending?.();
+      pending = undefined;
+      return null;
+    },
+  });
+  assert.equal(result.halts, 0);
+  assert.equal(result.globals, 1);
+  assert.deepEqual(deals, [[N1, 'cheapest', NEED, HOME]]);
+  assert.equal(terminal.store[H], NEED);
+  assert.equal(credits, FLOOR + 1);
+  const hBooks = books.filter(([, f]) => f.resourceType === H);
+  assert.deepEqual(hBooks, [N1, N2].map((o) => [o, { resourceType: H, type: SELL_ORDER }]));
+  assert(result.logs.some((l) => l.includes(`Buy ${NEED} ${H} in ${HOME} at ${DEAR * 1000} milli-credits/unit, fee ${exactFee(NEED)} (queued)`)),
+    result.logs.filter((l) => l.startsWith('rustedscreep market')).join('\n'));
+  assert(!result.logs.some((l) => /^rustedscreep (fault|incident)/.test(l)), result.logs.join('\n'));
+}
+
 run(false);
 run(true);
 internal_send_has_priority();
 commodities();
-console.log('market-sim ok: buy to the credit floor, sell at the volume cap, gated scans and isolated refusals; a commodity sold at its history floor, none without history, the bank asked for');
+needed();
+console.log('market-sim ok: buy to the credit floor, sell at the volume cap, gated scans and isolated refusals; a commodity sold at its history floor, none without history, the bank asked for; the labs\' need bought at any price from the whole book, the limit again once held');

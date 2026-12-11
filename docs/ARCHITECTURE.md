@@ -554,6 +554,13 @@ Standard tier runs, and the next snapshot reads that terminal's energy (the fact
 until it is full. The bank lasts two slot intervals after the last slot that asked. See V601 to
 V612.
 
+The labs' need at any price (ADR-048 amendment 3). While a terminal holds less of a base mineral
+than `labs.batch_min` (500, the least of each base mineral in a chain before the labs start it),
+that mineral's buy slot reads the whole sell book and buys what is missing from the cheapest
+order, with no price limit; only the credit floor bounds it. Above that stock the price limit
+holds again. A read the CPU budget cuts short buys only within the limit. `market.buy_needed`
+turns this off.
+
 ## 3. Cache and invalidation table
 _P1 onward._
 

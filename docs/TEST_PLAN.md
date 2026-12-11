@@ -100,6 +100,15 @@ _Per module._ The list of suites, what each asserts, and how expected values der
   only while the Standard tier runs and the room is hauled, follows the reads to its target, is
   bounded by the free room less what was brought, ends at its time, when the terminal is gone or
   the market is off, and a second ask extends it (`a_bank_fills_its_terminal_and_ends`).
+- The labs' need bought at any price (ADR-048 amendment 3, `market.rs`; expectations from
+  `LABS_MMO.batch_min`, `MARKET_MMO`'s limits and `MARKET_CREDIT_SCALE`): the need is
+  `labs.batch_min`, and 0 with `market.buy_needed` or the labs off; a terminal holding none buys
+  the need above the price limit and a full lot within it, one short by less than the smallest
+  deal buys the smallest deal within its free room, one at the need buys above the limit no more,
+  the credit floor bounds a dear purchase to the milli-credit, and nothing needed refuses an order
+  above the limit (`the_labs_need_is_bought_at_any_price`); a read cut short buys within the limit
+  only, while a whole read takes the cheapest order however dear, and a sale comes from any read
+  (`a_dear_purchase_needs_the_whole_book`).
 - `rustedscreep-core::scheduler`'s base load (P8.4): the tick record's `optional` is the CPU of the Optional job calls with what they committed, from the slicer's own readings (one to start and one per batch, no more), `base()` the rest, a Critical job after the Optional one counted in it, and a broken clock an infinite base; on a global's first loop all of it is base. an Optional call with a bad clock reading stays in the base load. `CpuLoad` leaves out a global's first loop, a repeated record, a broken clock and a tick with the Standard tier off, gives no mean before `length` loops and then their plain mean, moves monotonically toward a new steady load within `(1 - 1/length)^(5 length)` of the step after 5 lengths, and reads a zero length as 1.
 - `rustedscreep-core::scheduler::pixels` (P9.8, ADR-051, `scheduler/pixels_tests.rs`; an engine model of the bucket at the free tier's 20 CPU limit, V37 and V38: a call with the tick's start bucket at or above `PIXEL_CPU_COST` is accepted and charged at the tick's end, and each tier's work uses 1 or 2 CPU):
   - **The gate.** At every bucket from 0 to `CPU_BUCKET_MAX`, a call is planned exactly when the bucket is at or above `pixels.bucket_min`, for the default and for `extra::PIXEL_CPU_COST_UPGRADED` (`nothing_below_the_configured_bucket`).
@@ -362,6 +371,10 @@ _P1 (build pipeline, loader, snapshot, scheduler, profiler, persistence, and con
   `market.energy_keep` asks for the bank (its log line) and reads no book, the history is read
   only where the book has a bid, and `rustedscreep.market()` after each slot shows the floor, the
   best bid, the reason for no deal, and the open bank.
+  The labs' need run (ADR-048 amendment 3) turns the labs on, holds no H, and offers only H orders
+  above the price limit with `market.scan_orders` at 2: the cheapest order, outside the window, is
+  bought for exactly `labs.batch_min` units with the credits down by its price, and on H's next buy
+  slot, with that much held, no order above the limit is taken.
 
 ## 7. Native scenario tests (core)
 _P2 onward._ Pure-Rust scenario tests in `rustedscreep-core` that stand in for in-game scenarios on the core track: zero-creep recovery
@@ -527,6 +540,18 @@ Remote mining (P6.2, ADR-029): what to look for after the deploy.
   partial day). Record the first `Sell <n> reductant` line, its fill in
   `Game.market.outgoingTransactions`, the credits after it, and the reductant left. If the best
   bid stays under the floor, note both: `market.commodity_pct` is the account's to tune.
+- **The labs' need at any price (ADR-048 amendment 3).** With the Optional tier on and credits
+  above `market.credit_floor`, each base mineral's buy slot (a tick that is a multiple of
+  `market.scan_ticks`, one mineral in 14 slots, H first, then O, U, L, K, Z, and X) whose terminal
+  holds less than `labs.batch_min` (500) of it logs `rustedscreep market: tick <T> Buy <n> <mineral>
+  in E7N57 at <price> milli-credits/unit, fee <f> (queued)` with n at least 500 less the stock.
+  Record each line, its fill in `Game.market.incomingTransactions`, and the credits before and
+  after. Compare the price with the cheapest sell order of `Game.market.getAllOrders({resourceType:
+  "<mineral>", type: ORDER_SELL})` outside the own room on that tick (the bot reads the whole book,
+  so it should match unless the CPU budget cut the read short, which then buys only within
+  `market.buy_max_milli`). Within about 1400 ticks the terminal holds 500 of every base mineral, and
+  `rustedscreep.labs()` shows `wants labs` for E7N57 and `rustedscreep.planner()` `labs true`. A mineral at
+  500 or more is bought only within `market.buy_max_milli` again.
 - **Power (P9.6, ADR-049).** Nothing shows below RCL8 (E7N57 is RCL5), and nothing until power reaches the terminal, since the bot neither harvests nor buys it (ADR-049): until then `rustedscreep.power()` lists no room, and from RCL8 E7N57 with `no power spawn`. Once the terminal holds `power.build_min` (100) power, it shows `wants a power spawn`, `rustedscreep.planner()` counts the power spawn due (`power true`) and its site goes out. With it built, the log shows `rustedscreep power: E7N57 processes its power (<n> held)`, the spawn log one `o…` order per load, and `rustedscreep.power()` the power spawn's power and energy, `power spawn takes spare energy` while the controller container is full, and its counters. Record that `refused` stays 0, that `processed` and `GPL` rise by one each call, that the upgraders (`rustedscreep.opening()`) keep their RCL8 rate while the power spawn fills (it takes only what the controller container has no room for), and the CPU of a call (`rustedscreep.act()`, 0.2 billed, V462).
 - **Power creeps (P9.7, ADR-050).** Nothing shows before GPL 1 (1000 power processed, which needs RCL8 and power in the terminal, ADR-049): `rustedscreep.operators()` reads `not read (no power spawn)` below RCL8, and from the first power spawn `GPL 0, 0 level(s) free` and `no operator`. At GPL 1 the log shows `rustedscreep operators: creates the operator rso-… at tick T`, then `… spawns in E7N57`, and `rustedscreep.operators()` the operator at level 0 near the power spawn. At GPL 2 and up, one `… learns PWR_… ` line per level in `UPGRADE_ORDER`'s order. Record: `… enables power in E7N57` once, before any cast; `ops casts` rising by one every 50 ticks while the store has room; an `extension casts` rise after a spawn wave empties the extensions, with `Game.rooms.E7N57.energyAvailable` jumping by `effect × capacity` on the next tick; `… renews (<n> ticks left)` once a creep life with n at most the walk plus `power_creeps.renew_ticks` (300), and `ticks left` never near 0; `Memory.powerCreeps` holding one empty entry per operator; and `rustedscreep.act()`'s billed count rising by one per cast. On the first fight with towers firing, `tower casts` rising while `ops` stay at or above 0.
 - **Pixels (P9.8, ADR-051).** The ROADMAP P9 gate's check: live runs never generate pixels below the configured bucket. With the bucket at 10000 and no open threat, the log shows `rustedscreep pixels: pixel accepted at tick T (bucket B)` with B at least `pixels.bucket_min` (10000), then on the next tick `Standard runs below its bucket gate from tick T+1 (bucket b, gate 2000)` with b about the CPU limit less one tick's use, and later `the Standard waiver from tick T+1 ends at tick U: bucket ..., refilled to the gate`. Record each accepted line's bucket, the drop's tick (V489: the next tick, inferred) and `Game.resources.pixel` before and after (V494). `rustedscreep.scheduler()` during the waiver shows `standard on (cap 18.0, pixel waiver)` at the 20 CPU limit. A line `refused at tick T: ...` on the free tier would refute V492; a `did not drop` line would mean V489's inference is wrong. `rustedscreep.pixels()` sums the calls, the waivers and the held ticks; a held tick during a threat line (P7.1) is expected, and a few CPU holds on busy full-bucket ticks are too; a waiver running when a threat opens shows `standard off` until the threat ends, then `pixel waiver` again.
