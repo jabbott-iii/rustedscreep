@@ -904,10 +904,10 @@ ADR-053) came before any offense creep or job, so every later offense item spend
 since ADR-053 amendment 2 (`offense.enabled`).
 - Energy: each owned room (a home) may charge offense at most `offense.income_pct` of its yield per creep life (the upgraders'
   `UpgradePlan::delivered`) over any rolling creep life. A sortie is charged whole at launch (its plan's `energy`: the spawns' and
-  the boosts' `LAB_BOOST_ENERGY`) and gets a `Grant`, from which each member's body cost is drawn as the member appears; settling
-  the grant gives back what it did not spend. No boost draws from the grant, so the boosts' share of the charge comes back at the
-  settle. While a sortie a home funded is
-  out, the upgraders' budget leaves its charge out (`Upgrading::set_offense`; ADR-053 amendment 1). Heap only: after a global
+  the boosts' `LAB_BOOST_ENERGY`) and gets a `Grant`, from which each member's body cost is drawn as the member appears, and in
+  the boost phase `LAB_BOOST_ENERGY` for each part the labs boost, counted from the member's body as read (ADR-058 amendment 1).
+  Settling the grant gives back what it did not draw: a member never spawned, a part never boosted, and (rarely) the boost of a
+  member no longer seen on the tick after it. While a sortie a home funded is out, the upgraders' budget leaves its charge out (`Upgrading::set_offense`; ADR-053 amendment 1). Heap only: after a global
   reset a home funds nothing for one creep life (fail closed).
 - CPU a tick: offense jobs run through `TickCpu::run_units_in` or `run_steps_in` with the budget's `scheduler::Share`
   (`offense.cpu_pct` of the limit), on top of their tiers' caps. A squad is one unit, so it moves whole or holds.

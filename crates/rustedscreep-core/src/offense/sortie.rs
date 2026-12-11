@@ -8,7 +8,7 @@
 //! | Phase | What happens | Exit | Aborts |
 //! |---|---|---|---|
 //! | Stage | the members spawn at the home, each charged to the sortie's grant | every member out of its spawn | `offense.stage_ticks` since the launch; a death; an open threat at home; the target barred |
-//! | Boost | the home's labs boost each member as planned | every member boosted | `offense.boost_ticks` in the phase; a shortage; Stage's |
+//! | Boost | the home's labs boost each member as planned, each boosted part's energy drawn from the grant | every member boosted | `offense.boost_ticks` in the phase; a shortage; Stage's |
 //! | Approach | the members gather at the rally, go in together and form | the formation whole in the target room | the verdict; the shortest life too short; no way; a death; the target barred |
 //! | Breach | the squad strikes a rampart or wall in its way | (to Clear when none is in the way) | the verdict; a member's TOUGH gone; the target barred |
 //! | Clear | the squad strikes the room's structures in the user's order | nothing left to strike (to Leave) | as Breach |

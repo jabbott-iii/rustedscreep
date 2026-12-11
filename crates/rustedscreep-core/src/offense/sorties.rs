@@ -6,9 +6,10 @@
 //!
 //! One tick, as rustedscreep-wasm drives it:
 //! 1. [`Sorties::begin`] after the snapshot: each sortie's members this tick (attackers and
-//!    healers whose names carry its home and target), the deaths since the last tick, and a
-//!    sortie rebuilt for members no sortie knows (a global reset, the user's "Rebuild from
-//!    names").
+//!    healers whose names carry its home and target), the deaths since the last tick, a sortie
+//!    rebuilt for members no sortie knows (a global reset, the user's "Rebuild from names"), and
+//!    in the boost phase the energy of the parts boosted since, drawn from the grant
+//!    (ADR-058 amendment 1).
 //! 2. [`Sorties::plan`] (Critical, before the spawn plan): each sortie's facts and its next phase,
 //!    its members' spawn requests while the Standard tier runs, and the labs' boost loads
 //!    ([`Sorties::boosts`]) and the haulers' bank for their energy ([`Sorties::banks`]).
@@ -51,7 +52,8 @@
 //!   the next judgment plans again for its body as it is (the user's "Rebuild, finish, leave").
 
 use rustedscreep_consts::{
-    Part, Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName, StructureType,
+    LAB_BOOST_ENERGY, Part, Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName,
+    StructureType,
 };
 
 use super::allies::Allies;
@@ -118,6 +120,14 @@ struct Seen {
     ttl: Option<u32>,
 }
 
+/// A member seen since the launch (or the rebuild), and its boosted parts charged to the grant.
+#[derive(Clone, Copy, Debug)]
+struct Paid {
+    handle: CreepHandle,
+    /// Its parts the grant has paid the boosts of ([`charge_boosts`]). Unit: parts.
+    boosted: u32,
+}
+
 /// What a sortie has done, for its last line and the console.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Record {
@@ -152,8 +162,9 @@ pub struct Sortie {
     pub landing: Option<Position>,
     /// The members the sortie sends (the plan's, or those alive at a rebuild). Unit: creeps.
     pub wanted: u32,
-    /// Every member seen, and whether it was charged to the grant.
-    known: Vec<CreepHandle>,
+    /// Every member seen since the launch (or the rebuild), each charged to the grant when first
+    /// seen, with its boosted parts the grant has paid.
+    known: Vec<Paid>,
     /// The members seen this tick, and whether one died since the last tick.
     seen: Vec<Seen>,
     died: bool,
@@ -470,6 +481,35 @@ fn body_of(snap: &Snapshot, row: usize) -> &[BodyPartRead] {
     snap.creeps.body(row).map_or(&[], |b| b.parts())
 }
 
+/// Draws the boosts' energy from a sortie's grant (ADR-058 amendment 1). A lab takes
+/// `LAB_BOOST_ENERGY` for each part it boosts (V528), so each member's parts boosted since the
+/// grant last paid for that member, as the snapshot reads its body, draw that much: at most what
+/// the grant has left, since the labs have already spent it. A member whose body is not read this
+/// tick is counted on a later tick it is, while the sortie is still in its boost phase. What the
+/// grant does not draw goes back to the home's ledger when the sortie is settled
+/// ([`OffenseBudget::settle`]).
+///
+/// Uses: rustedscreep_consts::LAB_BOOST_ENERGY.
+fn charge_boosts(grant: &mut Grant, known: &mut [Paid], seen: &[Seen], snap: &Snapshot) {
+    for k in known {
+        let Some(m) = seen.iter().find(|m| m.handle == k.handle) else {
+            continue;
+        };
+        let boosted = body_of(snap, m.row)
+            .iter()
+            .filter(|p| p.boost.is_some())
+            .count();
+        let boosted = u32::try_from(boosted).unwrap_or(u32::MAX);
+        let new = boosted.saturating_sub(k.boosted);
+        if new == 0 {
+            continue;
+        }
+        let energy = u64::from(new).saturating_mul(u64::from(LAB_BOOST_ENERGY));
+        let _ = grant.spend(energy.min(grant.left()));
+        k.boosted = boosted;
+    }
+}
+
 /// The boosts' loads of a sortie's plan: a squad's, or a breaker's (P11.5, ADR-065); none for a
 /// sortie rebuilt after a reset.
 fn plan_loads(s: &Sortie) -> impl Iterator<Item = Load> + '_ {
@@ -739,7 +779,9 @@ impl Sorties {
             let gone = s
                 .known
                 .iter()
-                .filter(|h| !seen.iter().any(|m| m.handle == **h) && !recycled.contains(h))
+                .filter(|k| {
+                    !seen.iter().any(|m| m.handle == k.handle) && !recycled.contains(&k.handle)
+                })
                 .count();
             if gone > 0 {
                 s.died = true;
@@ -754,10 +796,14 @@ impl Sorties {
                     left: u32::try_from(seen.len()).unwrap_or(u32::MAX),
                 });
             }
-            s.known.retain(|h| seen.iter().any(|m| m.handle == *h));
+            s.known
+                .retain(|k| seen.iter().any(|m| m.handle == k.handle));
             for m in seen {
-                if !s.known.contains(&m.handle) {
-                    s.known.push(m.handle);
+                if !s.known.iter().any(|k| k.handle == m.handle) {
+                    s.known.push(Paid {
+                        handle: m.handle,
+                        boosted: 0,
+                    });
                     s.record.spawned = s.record.spawned.saturating_add(1);
                     if let (Some(grant), Some(p)) = (s.grant.as_mut(), s.plan.as_ref()) {
                         let body = if m.attacker { &p.attacker } else { &p.healer };
@@ -769,6 +815,16 @@ impl Sorties {
                         let _ = grant.spend(u64::from(p.body.cost()));
                     }
                 }
+            }
+            // The boosts' energy (ADR-058 amendment 1). The labs boost only in the boost phase,
+            // and the glue forgets a member's body after an accepted `boostCreep`
+            // ([`Self::boost_done`]), so the boost shows in the body the next tick's snapshot
+            // reads, before that tick's phase change in `plan`: counting here, in the boost
+            // phase, finds each one whose member is still seen.
+            if s.phase == Phase::Boost
+                && let Some(grant) = s.grant.as_mut()
+            {
+                charge_boosts(grant, &mut s.known, seen, snap);
             }
         }
         if self.breaker_since.is_none() {
@@ -2158,7 +2214,11 @@ impl Sorties {
         let Some(o) = self.recycle_orders.get(index).copied() else {
             return;
         };
-        if let Some(s) = self.list.iter_mut().find(|s| s.known.contains(&o.creep)) {
+        if let Some(s) = self
+            .list
+            .iter_mut()
+            .find(|s| s.known.iter().any(|k| k.handle == o.creep))
+        {
             s.record.recycled = s.record.recycled.saturating_add(1);
             s.recycled.push(o.creep);
         }
@@ -3950,5 +4010,189 @@ mod tests {
         );
         assert_eq!(sorties.last_refusal, Some(NoLaunch::Off));
         assert!(sorties.refusals().is_empty());
+    }
+
+    /// ADR-058 amendment 1: the boosts' energy comes out of the grant. Each part a lab boosts
+    /// draws `LAB_BOOST_ENERGY` on the tick the member's body shows it, once (the same body read
+    /// again draws nothing, nor does a tick its body is not read), and at most what the grant has
+    /// left. Settling then gives back only what the labs did not use, so the home's ledger keeps
+    /// the boosts' energy spent. A boost that shows on the tick `plan` moves the phase on is
+    /// drawn, and none outside the boost phase. The sortie is the rebuild's, given a grant and the
+    /// boost phase by hand: a launch with boosts needs the labs to hold a stock, which this test
+    /// leaves out.
+    ///
+    /// Uses: rustedscreep_consts::{LAB_BOOST_ENERGY, CREEP_LIFE_TIME}.
+    #[test]
+    fn the_boosts_draw_their_energy_from_the_grant() {
+        use crate::config::{OFFENSE_MMO, SCHEDULER_MMO};
+        use crate::scheduler::{Budget, TickRecord, TickStats};
+        use crate::snapshot::{BodyRead, CreepRow};
+        use crate::spawning::Identity;
+        use rustedscreep_consts::CREEP_LIFE_TIME;
+
+        let home = room("E2N2");
+        let target = room("E3N2");
+        let now = 3_000_000;
+        let cfg = OffenseConfig {
+            enabled: true,
+            cpu_mean_loops: 1,
+            ..OFFENSE_MMO
+        };
+        let tough = Some(ResourceType::CatalyzedGhodiumAlkalide);
+        let attack = Some(ResourceType::CatalyzedUtriumAcid);
+        let heal = Some(ResourceType::CatalyzedLemergiumAlkalide);
+        let walk = Some(ResourceType::CatalyzedZynthiumAlkalide);
+        // A member's body: TOUGH ×2, then 3 of `work`, then MOVE ×5, each run with its boost.
+        let body = |work: Part, boosts: [Option<ResourceType>; 3]| -> Vec<BodyPartRead> {
+            [(Part::Tough, 2), (work, 3), (Part::Move, 5)]
+                .into_iter()
+                .zip(boosts)
+                .flat_map(|((part, n), boost)| std::iter::repeat_n(BodyPartRead { part, boost }, n))
+                .collect()
+        };
+        // One tick: the home owned at level 8, and the attacker and the healer at home, each with
+        // its body as read (`None`: not read this tick).
+        let tick = |time: u32, members: [Option<&[BodyPartRead]>; 2]| -> Snapshot {
+            let mut snap = Snapshot::default();
+            snap.begin(TickContext::from_raw(time, 20, 500.0, 10_000));
+            snap.rooms
+                .push(home, crate::snapshot::Controller::Mine { level: 8 });
+            for (i, (role, parts)) in [Role::Attacker, Role::Healer]
+                .into_iter()
+                .zip(members)
+                .enumerate()
+            {
+                let n = u8::try_from(i).expect("two");
+                let identity = Identity {
+                    role,
+                    home,
+                    remote: Some(target),
+                    serial: u64::from(n) + 1,
+                };
+                let row = CreepRow {
+                    pos: at(home, 20 + n, 20),
+                    my: true,
+                    spawning: false,
+                    fatigue: 0,
+                };
+                snap.creeps
+                    .push_named(ObjectKey(100 + u128::from(n)), row, || Some(identity))
+                    .expect("member");
+                if let Some(parts) = parts {
+                    let r = snap.creeps.len() - 1;
+                    snap.creeps.set_body(r, BodyRead::of(parts).expect("body"));
+                }
+            }
+            snap.finish();
+            snap
+        };
+        // The home first seen a creep life ago, so its balance is open (ADR-053), with one loop in
+        // the base load's mean and an income for its share.
+        let mut budget = OffenseBudget::default();
+        budget.begin(&tick(now - CREEP_LIFE_TIME, [None, None]), None, &cfg);
+        let ctx = TickContext::from_raw(now - 1, 20, 500.0, 10_000);
+        let last = TickRecord {
+            time: now - 1,
+            loop_index: 1,
+            budget: Budget::compute(&ctx, &SCHEDULER_MMO, 1),
+            stats: TickStats::default(),
+            spent: 2.0,
+            committed: 0.0,
+            optional: 0.0,
+            clock_broken: false,
+        };
+        budget.begin(&tick(now, [None, None]), Some(&last), &cfg);
+        budget.set_income(home, 10_000_000, &cfg);
+
+        let a0 = body(Part::Attack, [None; 3]);
+        let h0 = body(Part::Heal, [None; 3]);
+        let mut sorties = Sorties::default();
+        sorties.begin(&tick(now, [Some(&a0), Some(&h0)]), &cfg);
+        // The boosts as planned: both members' TOUGH, the attacker's ATTACK and the healer's HEAL
+        // (10 parts), and 2 parts more that the labs never boost.
+        let per = u64::from(LAB_BOOST_ENERGY);
+        let funded = 12 * per;
+        let grant = budget.launch(home, funded, 0.0, &cfg).expect("launched");
+        let s = sorties.list.first_mut().expect("the rebuilt sortie");
+        s.phase = Phase::Boost;
+        s.grant = Some(grant);
+        let left = |sorties: &Sorties| {
+            sorties
+                .list
+                .first()
+                .and_then(|s| s.grant.as_ref())
+                .map(Grant::left)
+        };
+
+        // The attacker's TOUGH boosted: 2 parts drawn.
+        let a1 = body(Part::Attack, [tough, None, None]);
+        sorties.begin(&tick(now + 1, [Some(&a1), Some(&h0)]), &cfg);
+        assert_eq!(left(&sorties), Some(funded - 2 * per));
+        // Read again with the same boosts: nothing more.
+        sorties.begin(&tick(now + 2, [Some(&a1), Some(&h0)]), &cfg);
+        assert_eq!(left(&sorties), Some(funded - 2 * per));
+        // The attacker's ATTACK (3) and the healer's TOUGH and HEAL (5) on one tick.
+        let a2 = body(Part::Attack, [tough, attack, None]);
+        let h2 = body(Part::Heal, [tough, heal, None]);
+        sorties.begin(&tick(now + 3, [Some(&a2), Some(&h2)]), &cfg);
+        assert_eq!(left(&sorties), Some(funded - 10 * per));
+        // The healer's body not read on a tick, then read again: nothing drawn twice.
+        sorties.begin(&tick(now + 4, [Some(&a2), None]), &cfg);
+        assert_eq!(left(&sorties), Some(funded - 10 * per));
+        sorties.begin(&tick(now + 5, [Some(&a2), Some(&h2)]), &cfg);
+        assert_eq!(left(&sorties), Some(funded - 10 * per));
+
+        // Settling gives back the 2 parts the labs never boosted; the boosts' energy stays spent.
+        let spent_before = budget.home(home).expect("home").spent(now);
+        let grant = sorties
+            .list
+            .first_mut()
+            .and_then(|s| s.grant.take())
+            .expect("its grant");
+        budget.settle(grant);
+        let spent = budget.home(home).expect("home").spent(now);
+        assert_eq!(spent_before - spent, 2 * per, "only the unused boosts back");
+
+        // A boost that shows on the tick the phase moves on is still drawn: `begin` counts it
+        // before `plan` changes the phase. With no plan, so no loads, `plan` finds every member
+        // boosted and goes on. The attacker's 5 MOVE boosted against a grant of 6 parts' energy.
+        let grant = budget.launch(home, 6 * per, 0.0, &cfg).expect("launched");
+        if let Some(s) = sorties.list.first_mut() {
+            s.grant = Some(grant);
+        }
+        let a3 = body(Part::Attack, [tough, attack, walk]);
+        let snap = tick(now + 6, [Some(&a3), Some(&h2)]);
+        sorties.begin(&snap, &cfg);
+        let mut allies = Allies::default();
+        allies
+            .loaded(crate::signing::RecordLoad::Empty)
+            .expect("empty");
+        let mut spawner = Spawner::default();
+        spawner.begin(&snap, &crate::config::SPAWN_MMO);
+        sorties.plan(
+            &snap,
+            &mut budget,
+            &Atlas::default(),
+            &allies,
+            &Labs::default(),
+            &mut spawner,
+            true,
+            true,
+            &cfg,
+        );
+        assert_ne!(sorties.list.first().map(|s| s.phase), Some(Phase::Boost));
+        assert_eq!(left(&sorties), Some(per));
+        // Outside the boost phase nothing is drawn: no lab boosts there.
+        let h3 = body(Part::Heal, [tough, heal, walk]);
+        sorties.begin(&tick(now + 7, [Some(&a3), Some(&h3)]), &cfg);
+        assert_eq!(left(&sorties), Some(per));
+        // A boost past what the grant has left draws what is left, not nothing: the labs have
+        // already spent it. Back in the boost phase by hand, the healer's 5 MOVE against 1 part's
+        // energy left.
+        if let Some(s) = sorties.list.first_mut() {
+            s.phase = Phase::Boost;
+        }
+        sorties.begin(&tick(now + 8, [Some(&a3), Some(&h3)]), &cfg);
+        assert_eq!(left(&sorties), Some(0));
     }
 }
