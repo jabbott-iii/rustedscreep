@@ -742,7 +742,7 @@ pub fn game_loop() {
                 pixels.work(&mut tick, snapshot, overrides_in_force, threat, &cfg);
                 tick.finish();
                 // P10.6: the sortie target rooms the next snapshot reads.
-                offense.set_sortie_reads(js, snapshot, &cfg.offense);
+                offense.set_sortie_reads(js, &cfg.offense);
                 // P9.1: the rooms the next snapshot reads for their minerals.
                 js.set_mineral_reads(minerals.reads(&cfg.minerals));
                 // P9.2: the rooms the next snapshot reads for their labs.

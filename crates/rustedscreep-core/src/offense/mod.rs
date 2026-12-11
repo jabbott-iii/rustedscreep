@@ -201,6 +201,8 @@ mod sortie_tests;
 pub mod sorties;
 #[cfg(test)]
 mod sorties_breaker_tests;
+#[cfg(test)]
+mod sorties_squad_tests;
 pub mod targets;
 #[cfg(test)]
 mod targets_tests;

@@ -164,6 +164,12 @@ pub struct Sortie {
     /// What it strikes, kept while it stands and no whole read came, and its tile and kind.
     pub strike: Option<(ObjectHandle, Strike)>,
     strike_at: Option<(Tile, StructureType)>,
+    /// The struck structure's game id. Its handle lapses when the room goes unread for a tick
+    /// (both members stepped out of it): the snapshot releases the handle, and the structure
+    /// comes back under a new one. So [`Sorties::begin`] follows the strike by this id, and a
+    /// read that is not whole reads the structure by it ([`Sorties::read_ids`]); a lapsed handle
+    /// is never taken for a fall.
+    strike_key: Option<ObjectKey>,
     /// The tiles of barriers it broke, open though the room's grid blocks them until a rescan.
     opened: Vec<Tile>,
     /// The last whole read found objectives but no way to any of those it tried.
@@ -669,6 +675,7 @@ impl Sorties {
                         pending: true,
                         strike: None,
                         strike_at: None,
+                        strike_key: None,
                         opened: Vec::new(),
                         no_way: false,
                         recycled: Vec::new(),
@@ -695,6 +702,14 @@ impl Sorties {
         }
         for s in &mut self.list {
             s.seen.sort_by_key(|m| (!m.attacker, m.handle.slot()));
+            // The struck structure under this tick's handle, when this tick read it (its
+            // `strike_key`): after a tick with no read of the room it comes back under a new one.
+            if let (Some((h, kind)), Some(key)) = (s.strike, s.strike_key)
+                && let Some(now_h) = snap.objects.handle_of(key)
+                && now_h != h
+            {
+                s.strike = Some((now_h, kind));
+            }
             let launched = s.plan.is_some() || s.breaker.as_ref().is_some_and(|b| b.plan.is_some());
             if !launched && s.known.is_empty() {
                 // Rebuilt this tick: the members as they are. A breaker in its target room starts
@@ -1436,6 +1451,7 @@ impl Sorties {
                 pending: false,
                 strike: None,
                 strike_at: None,
+                strike_key: None,
                 opened: Vec::new(),
                 no_way: false,
                 recycled: Vec::new(),
@@ -1608,6 +1624,7 @@ impl Sorties {
             pending: false,
             strike: None,
             strike_at: None,
+            strike_key: None,
             opened: Vec::new(),
             no_way: false,
             recycled: Vec::new(),
@@ -2023,7 +2040,8 @@ impl Sorties {
     /// whole read to plan from, and in it whole while its breach or a fresh start asks
     /// (`Breach::wants_whole`); a read that is not whole leaves its towers out
     /// ([`Self::towerless`]: its survival rules keep the towers of the last whole read) and holds
-    /// by id what its breach and rules name ([`Self::read_ids`]).
+    /// by id what its breach and rules name ([`Self::read_ids`]). A squad's read that is not whole
+    /// holds its struck structure by id.
     pub fn reads(&mut self, cfg: &OffenseConfig) -> &[(RoomName, bool)] {
         let next = self.time.saturating_add(1);
         self.reads.clear();
@@ -2089,6 +2107,13 @@ impl Sorties {
             // Forming in Approach: the controller and the towers only.
             let whole = s.phase.fights() && (s.strike.is_none() || due);
             self.reads.push((s.target, whole));
+            // A read that is not whole holds the struck structure by its id.
+            if !whole
+                && s.strike.is_some()
+                && let Some(key) = s.strike_key
+            {
+                self.read_ids.push((s.target, key));
+            }
         }
         for &(room, whole) in &self.reads {
             if whole {
@@ -2104,8 +2129,10 @@ impl Sorties {
         &self.reads
     }
 
-    /// The structures the next snapshot reads by id in a breaker's target room on a read that is
-    /// not whole (P11.5, ADR-065, [`Self::reads`]): room, id.
+    /// The structures the next snapshot reads by id in a target room on a read that is not whole
+    /// ([`Self::reads`]): room, id. A breaker's breach and rules name theirs (P11.5, ADR-065); a
+    /// squad's is its struck structure, by the id it was chosen with (so a lapsed handle does not
+    /// leave it unread).
     pub fn read_ids(&self) -> &[(RoomName, ObjectKey)] {
         &self.read_ids
     }
@@ -3011,6 +3038,7 @@ fn fight_work(
         }
         s.strike = None;
         s.strike_at = None;
+        s.strike_key = None;
         s.judge_now = true;
     }
     let mut members = [SquadMember {
@@ -3160,6 +3188,7 @@ fn fight_work(
         let was = s.strike.map(|(h, _)| h);
         s.strike = chosen.and_then(|(i, k)| buildings.get(i).map(|b| (b.handle, k)));
         s.strike_at = chosen.and_then(|(i, _)| buildings.get(i).map(|b| (b.tile, b.kind)));
+        s.strike_key = s.strike.and_then(|(h, _)| snap.objects.key_of(h));
         if let (Some((h, _)), Some((at, kind))) = (s.strike, s.strike_at)
             && was != Some(h)
         {

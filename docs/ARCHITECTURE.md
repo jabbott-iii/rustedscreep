@@ -845,7 +845,10 @@ offense item spends only through them. Off by default (`offense.enabled`).
   shape). The leave walks home, where each spawn recycles one member a tick. Tiers: a squad in or next to its target room, or
   leaving it, runs in Critical (the user's "Critical in the fight", inside the offense share); staging, boosting and the walk
   are Standard; launches and verdicts are Optional. The snapshot reads the target room only while a member stands there
-  (whole every `offense.read_ticks`, else the towers and the struck structure). Heap only: after a reset the members' names
+  (whole every `offense.read_ticks`, else the towers and the struck structure by its id). The squad keeps that id
+  with its strike: a tick with no read of the room (both members outside it) releases the structure's handle, and the
+  next read gives it a new one, so each tick `Sorties::begin` finds the strike again by its id, and only a read that no
+  longer holds the id is taken for a fall (the P12 hot-path review). Heap only: after a reset the members' names
   rebuild the sortie (the user's "Rebuild from names"), judged again from the atlas before it moves. `rustedscreep.sorties()`
   on the console.
 - Siege breaker sorties (P11.5, ADR-065, `offense::sorties`): a breaker is a sortie of one creep (`z`, a remote role with

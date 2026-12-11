@@ -661,9 +661,9 @@ impl OffenseGlue {
     }
 
     /// The target rooms the next snapshot reads (`Sorties::reads`), and for a read that is not
-    /// whole, whether it reads the towers and what it reads by id (a squad's struck structure, what
-    /// a siege breaker names, P11.5).
-    pub fn set_sortie_reads(&mut self, js: &mut JsWorld, snapshot: &Snapshot, cfg: &OffenseConfig) {
+    /// whole, whether it reads the towers and what it reads by id (`Sorties::read_ids`: a squad's
+    /// struck structure, what a siege breaker names, P11.5).
+    pub fn set_sortie_reads(&mut self, js: &mut JsWorld, cfg: &OffenseConfig) {
         let mut reads: Vec<(RoomName, bool)> = self.sorties.reads(cfg).to_vec();
         // P10.7: a room the nuke module looks into, read whole.
         for &room in self.nukes.room_reads() {
@@ -672,18 +672,12 @@ impl OffenseGlue {
                 None => reads.push((room, true)),
             }
         }
-        let list = self.sorties.list();
         let towerless = self.sorties.towerless();
-        let struck = list.iter().filter_map(|s| {
-            s.strike
-                .and_then(|(h, _)| snapshot.objects.key_of(h))
-                .map(|key| (s.target, key))
-        });
         js.set_sortie_reads(
             reads
                 .into_iter()
                 .map(|(room, whole)| (room, whole, !towerless.contains(&room))),
-            struck.chain(self.sorties.read_ids().iter().copied()),
+            self.sorties.read_ids().iter().copied(),
         );
     }
 
