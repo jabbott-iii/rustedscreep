@@ -895,3 +895,62 @@ fn sources_and_minerals_block_the_route() {
     let t = *sim.movement.totals();
     assert_eq!((t.suspects, t.stale, t.detours), (0, 0, 0), "{t:?}");
 }
+
+/// P12's `visuals`: the path a drawing traces follows the creep's own field. On open plain each
+/// traced tile is one step nearer its target (Chebyshev range, every plain step costing
+/// `MOVE_COST_PLAIN` through the default profile), it ends at the request's range, and `max` cuts
+/// it. Nothing is traced for a creep with no request this tick, one that arrived, or while the
+/// field cache keeps nothing (the naive baseline's `CacheConfig::flow_fields` off).
+#[test]
+fn the_path_ahead_follows_the_creeps_field() {
+    let mut sim = Sim::open();
+    let start = tile(10, 10);
+    let target = tile(30, 14);
+    let c = sim.add(start, Some((target, 1, 1)));
+    sim.step();
+    let h = sim.snap.creeps.handles()[c];
+    let mut out = vec![tile(1, 1)];
+    sim.movement.path_ahead(&sim.snap, h, 100, &mut out);
+    let moves = usize::from(start.range(target)) - 1;
+    assert_eq!(out.len(), moves, "{out:?}");
+    let mut at = start;
+    for &t in &out {
+        assert_eq!(at.range(t), 1, "{out:?}");
+        assert_eq!(t.range(target) + 1, at.range(target), "{out:?}");
+        at = t;
+    }
+    assert_eq!(at.range(target), 1);
+    sim.movement.path_ahead(&sim.snap, h, 5, &mut out);
+    assert_eq!(out.len(), 5);
+    sim.movement.path_ahead(&sim.snap, h, 0, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(
+        sim.movement.fields().hits(),
+        0,
+        "tracing leaves the cache's counters alone"
+    );
+
+    // No request this tick: nothing.
+    sim.creeps[c].goal = None;
+    sim.step();
+    let h = sim.snap.creeps.handles()[c];
+    sim.movement.path_ahead(&sim.snap, h, 100, &mut out);
+    assert!(out.is_empty());
+
+    // Arrived: nothing.
+    sim.creeps[c].goal = Some((target, 1, 1));
+    sim.run(100, |s| s.arrived(c));
+    let h = sim.snap.creeps.handles()[c];
+    sim.movement.path_ahead(&sim.snap, h, 100, &mut out);
+    assert!(out.is_empty());
+
+    // The naive baseline keeps no field: nothing, though the creep moves.
+    let mut sim = Sim::open();
+    sim.cache.flow_fields = false;
+    let c = sim.add(start, Some((target, 1, 1)));
+    sim.step();
+    assert!(matches!(sim.progress[c], Some(Ok(Progress::Moving))));
+    let h = sim.snap.creeps.handles()[c];
+    sim.movement.path_ahead(&sim.snap, h, 100, &mut out);
+    assert!(out.is_empty());
+}

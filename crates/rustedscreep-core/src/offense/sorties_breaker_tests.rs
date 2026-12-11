@@ -153,6 +153,9 @@ struct World {
     log: Vec<(u32, Vec<CreepIntent>, bool)>,
     /// The scheduler's loops so far, for the budget's base-load mean.
     loops: u32,
+    /// Each tick's drawings after the work (P12's `visuals`), and the paths' scratch.
+    canvas: crate::visuals::Canvas,
+    path: Vec<Tile>,
 }
 
 impl World {
@@ -197,6 +200,8 @@ impl World {
             read: None,
             log: Vec::new(),
             loops: 0,
+            canvas: crate::visuals::Canvas::default(),
+            path: Vec::new(),
         };
         w.rank();
         // The home was first seen a creep life ago, so its balance is open (ADR-053), and the base
@@ -417,6 +422,15 @@ impl World {
                 )
                 .expect("work");
         }
+        self.canvas.begin();
+        crate::visuals::draw_offense(
+            &mut self.canvas,
+            &self.sorties,
+            &self.movement,
+            &snap,
+            &crate::config::VISUALS_MMO,
+            &mut self.path,
+        );
         for unit in 0..self.sorties.units() {
             self.sorties
                 .judge(
@@ -920,6 +934,174 @@ fn a_breaker_held_on_its_way_out_gives_it_up() {
         "{stuck} steps out, then the movement's"
     );
     assert!(w.breaker.is_some_and(|(p, _)| p.room_name() == target));
+}
+
+/// The combat log (P12): in the room, the breach's first plan logs its target, the spawn, once;
+/// its fall logs once, with the spawn's tile; the way out shows the tiles left to walk, to the
+/// edge tile it entered by; and the
+/// breaker gone from the game (not recycled) logs one member lost with none left.
+#[test]
+fn a_breaker_logs_its_target_its_fall_and_its_loss() {
+    let mut w = launched();
+    w.tick();
+    w.tick();
+    let target = room(TARGET);
+    w.spawn = Some(w.dismantle());
+    w.breaker = Some((pos(target, ENTRY.0, ENTRY.1), 0));
+    let spawn = Tile::new(SPAWN.0, SPAWN.1).expect("tile");
+    let mut aims = 0;
+    let mut falls = Vec::new();
+    while w.phase() != Some(Phase::Leave) {
+        assert!(w.time < 3_000_000 + 300, "it leaves once the spawn falls");
+        w.tick();
+        for e in w.sorties.events() {
+            match *e {
+                SortieEvent::Strikes {
+                    kind, at, breaker, ..
+                } => {
+                    assert_eq!((kind, at, breaker), (StructureType::Spawn, spawn, true));
+                    aims += 1;
+                }
+                SortieEvent::Fell { kind, at, .. } => falls.push((kind, at)),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(aims, 1, "one target, logged once");
+    assert_eq!(falls, vec![(StructureType::Spawn, spawn)]);
+    // Leaving: its way out, next tile first, ends on the edge tile it came in by.
+    w.tick();
+    let s = w.sorties.list().first().expect("sortie");
+    let out = s
+        .breaker
+        .as_ref()
+        .map(|b| b.way_out().to_vec())
+        .expect("a breaker");
+    assert_eq!(
+        out.last(),
+        Some(&Tile::new(ENTRY.0, ENTRY.1).expect("tile")),
+        "{out:?}"
+    );
+    // The tile it stepped to stays first until the next tick's step (`breaker_step_out`), so the
+    // first tile is the one it stands on or the next one.
+    let at = w.breaker.map(|(p, _)| Tile::of(p)).expect("in the room");
+    assert!(out.first().is_some_and(|t| t.range(at) <= 1), "{out:?}");
+    assert_eq!(s.members().count(), 1);
+    // It dies.
+    w.breaker = None;
+    w.tick();
+    let lost: Vec<_> = w
+        .sorties
+        .events()
+        .iter()
+        .filter_map(|e| match *e {
+            SortieEvent::Lost { lost, left, .. } => Some((lost, left)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost, vec![(1, 0)]);
+}
+
+/// The overlay (P12's `visuals`): walking to its rally, the breaker shows its label and its path
+/// ahead on its field; in its target room, its target's square on the spawn with its kind, its
+/// post's ring, the spawn numbered 1 (the only structure that must fall), and its way from its
+/// tile to the post; nothing for a squad's strike.
+#[test]
+fn a_breaker_sortie_is_drawn() {
+    use crate::visuals::{CircleInk, Point, PolyInk, RectInk, TextInk};
+    let mut w = launched();
+    // The glue's cache policy (fields kept), which this world leaves at the default (none kept).
+    w.movement
+        .set_cache(&MOVEMENT_MMO, &crate::config::CACHE_MMO);
+    w.tick();
+    let (at, _) = w.breaker.expect("a breaker");
+    let text = |w: &World, r: RoomName| -> String {
+        w.canvas
+            .rooms()
+            .find(|(n, _)| *n == r)
+            .map(|(_, s)| s.to_owned())
+            .unwrap_or_default()
+    };
+    let home_text = text(&w, at.room_name());
+    let circle = format!(
+        r#"{{"t":"c","x":{},"y":{},"s":{}}}"#,
+        at.x().u8(),
+        at.y().u8(),
+        CircleInk::Breaker.style()
+    );
+    assert!(home_text.contains(&circle), "{home_text}");
+    assert!(
+        home_text.contains(&format!(r#""text":"{HOME} > {TARGET}: approach""#)),
+        "{home_text}"
+    );
+    assert!(
+        !home_text.contains(PolyInk::Path.style()),
+        "at its rally it has arrived: no path"
+    );
+    let target = room(TARGET);
+    // Judged ready, it walks on toward its target on a move request: its path ahead starts on its
+    // tile.
+    w.tick();
+    let home_text = text(&w, at.room_name());
+    assert!(
+        home_text.contains(&format!(
+            r#"{{"t":"p","points":[[{},{}],"#,
+            at.x().u8(),
+            at.y().u8()
+        )) && home_text.contains(PolyInk::Path.style()),
+        "{home_text}"
+    );
+    w.spawn = Some(3 * w.dismantle());
+    w.breaker = Some((pos(target, ENTRY.0, ENTRY.1), 0));
+    w.tick();
+    // Drawn from the snapshot, before the engine moves it.
+    let (drawn_at, _) = w.breaker.expect("in the room");
+    w.tick();
+    assert_eq!(w.phase(), Some(Phase::Breach));
+    let room_text = text(&w, target);
+    let spawn = Point::tile(Tile::new(SPAWN.0, SPAWN.1).expect("tile"));
+    let square = format!(
+        r#"{{"t":"r","x":{},"y":{},"w":1,"h":1,"s":{}}}"#,
+        f64::from(spawn.x - 5) / 10.0,
+        f64::from(spawn.y - 5) / 10.0,
+        RectInk::Target.style()
+    );
+    assert!(room_text.contains(&square), "{room_text}");
+    assert!(room_text.contains(r#""text":"spawn""#), "{room_text}");
+    assert!(
+        room_text.contains(&format!(
+            r#"{{"t":"t","text":"1","x":{},"y":{},"s":{}}}"#,
+            SPAWN.0,
+            f64::from(spawn.y + 2) / 10.0,
+            TextInk::Order.style()
+        )),
+        "{room_text}"
+    );
+    let s = w.sorties.list().first().expect("sortie");
+    let b = s.breaker.as_deref().expect("a breaker");
+    let a = b.breach().aim().expect("an aim");
+    let post = Point::tile(a.post);
+    assert!(
+        room_text.contains(&format!(
+            r#"{{"t":"c","x":{},"y":{},"s":{}}}"#,
+            post.x / 10,
+            post.y / 10,
+            CircleInk::Ring.style()
+        )),
+        "{room_text}"
+    );
+    if !b.breach().way_left().is_empty() {
+        assert!(
+            room_text.contains(&format!(
+                r#"{{"t":"p","points":[[{},{}],"#,
+                drawn_at.x().u8(),
+                drawn_at.y().u8()
+            )) && room_text.contains(PolyInk::Way.style()),
+            "{room_text}"
+        );
+    }
+    assert!(!room_text.contains(RectInk::Strike.style()));
+    assert_eq!(w.canvas.dropped(), 0);
 }
 
 /// The entry check (ADR-065, the hot-path review): a breaker that stands in its target room with

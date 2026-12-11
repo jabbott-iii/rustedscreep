@@ -1833,6 +1833,27 @@ pub const BREAKER_MMO: BreakerConfig = BreakerConfig {
     cooldown_ticks: 5_000,
 };
 
+/// The debug overlays (ROADMAP P12, SPEC §4c, `visuals`): drawings in the game's room view of the
+/// sorties' squads, the siege breakers' targets, and the offense creeps' paths. They are drawn only
+/// in a build with rustedscreep-wasm's `visuals` feature, as the Optional job `visuals`; without the
+/// feature these values change nothing. `docs/TUNING.md` gives each one's rationale and safe range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisualsConfig {
+    /// Draws the overlays in a `visuals` build. Off, the job draws nothing and makes no JS call.
+    /// Default on, since a build carries the feature only when the user asks for it. Unit: flag.
+    pub enabled: bool,
+    /// The most tiles of an offense creep's path drawn ahead of it, traced on the flow field (each
+    /// tile's path cost to the goal) its last move request used. 0 draws no path. Default 20.
+    /// Unit: tiles. Safe range 0 to 100.
+    pub path_tiles: u32,
+}
+
+/// The MMO's overlay settings.
+pub const VISUALS_MMO: VisualsConfig = VisualsConfig {
+    enabled: true,
+    path_tiles: 20,
+};
+
 /// `offense.rotate_margin`'s default: one tower's attack at its longest range (V239), 150. Unit:
 /// hit points.
 ///
@@ -1885,6 +1906,7 @@ pub struct Config {
     pub offense: OffenseConfig,
     pub nukes: NukesConfig,
     pub breaker: BreakerConfig,
+    pub visuals: VisualsConfig,
 }
 
 /// A server profile: a name and its values.
@@ -1930,6 +1952,7 @@ pub const MMO: Profile = Profile {
         offense: OFFENSE_MMO,
         nukes: NUKES_MMO,
         breaker: BREAKER_MMO,
+        visuals: VISUALS_MMO,
     },
 };
 
@@ -2090,7 +2113,7 @@ macro_rules! flag {
 }
 
 /// Fields in [`FIELDS`].
-pub const FIELD_COUNT: usize = 280;
+pub const FIELD_COUNT: usize = 282;
 
 /// Every config field, in TUNING.md's order, with its safe range: the code constants that runtime
 /// overrides are clamped to and that TUNING.md's safe-range column must start with. Where a range
@@ -2925,6 +2948,8 @@ pub static FIELDS: [Field; FIELD_COUNT] = [
     ),
     number!(breaker, "BreakerConfig", max_active, 0, 4, true),
     number!(breaker, "BreakerConfig", cooldown_ticks, 0, 100_000, true),
+    flag!(visuals, "VisualsConfig", enabled, true),
+    number!(visuals, "VisualsConfig", path_tiles, 0, 100, true),
 ];
 
 /// The largest store an operator can have: `POWER_CREEP_STORE_PER_LEVEL × (POWER_CREEP_MAX_LEVEL +
@@ -3292,6 +3317,7 @@ mod tests {
             offense: _,
             nukes: _,
             breaker: _,
+            visuals: _,
         } = MMO.config;
         let SpawnConfig {
             hold_ticks: _,
@@ -3565,7 +3591,11 @@ mod tests {
             max_active: _,
             cooldown_ticks: _,
         } = BREAKER_MMO;
-        let expected: [(&str, &[&str]); 32] = [
+        let VisualsConfig {
+            enabled: _,
+            path_tiles: _,
+        } = VISUALS_MMO;
+        let expected: [(&str, &[&str]); 33] = [
             (
                 "loader",
                 &[
@@ -3966,6 +3996,7 @@ mod tests {
                     "cooldown_ticks",
                 ],
             ),
+            ("visuals", &["enabled", "path_tiles"]),
         ];
         let mut total = 0;
         for (group, names) in expected {

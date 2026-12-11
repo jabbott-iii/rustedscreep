@@ -149,7 +149,7 @@ export function simulate(dir, {
     : textModules ?? (wasmBytes ? Object.fromEntries(wasmModuleTexts(wasmBytes).map((t, k) => [partModuleName(k), t])) : partFiles(dir));
   const world = {
     time: 50000000, memoryJson, logs: [], notifies: [], halts: 0, globals: 0, ticksRun: 0,
-    segments: {}, segmentSaves: [], segmentErrors: [], loopCalls: [],
+    segments: {}, segmentSaves: [], segmentErrors: [], loopCalls: [], visuals: [], visualCalls: [],
   };
   let ctx = null;
 
@@ -198,9 +198,28 @@ export function simulate(dir, {
     } catch {
       memory = null;
     }
+    // The tick's drawings by room (engine console.js, V615 to V617): a string is appended as given, anything else as its
+    // JSON and a newline; a room's text past 500 KB throws before the append (V616). world.visuals[offset] keeps them,
+    // and world.visualCalls each addVisual call as [offset, room].
+    const visual = {};
+    world.visuals[offset] = visual;
+    const addVisual = (roomName, data) => {
+      const room = roomName || '';
+      if (!data) return;
+      const text = typeof data === 'string' ? data : `${JSON.stringify(data)}\n`;
+      if ((visual[room]?.length ?? 0) + text.length > 500 * 1024) {
+        throw new Error(`RoomVisual size in room ${room} has exceeded 500 KB limit`);
+      }
+      world.visualCalls.push([offset, room]);
+      visual[room] = (visual[room] ?? '') + text;
+    };
     context.console = Object.create(null, {
       log: { value: (...a) => world.logs.push(a.map(String).join(' ')), writable: true, configurable: true },
       logUnsafe: { value: (...a) => world.logs.push(a.map(String).join(' ')), writable: true, configurable: true },
+      addVisual: { value: addVisual },
+      getVisual: { value: (roomName) => visual[roomName || ''] },
+      getVisualSize: { value: (roomName) => visual[roomName || '']?.length ?? 0 },
+      clearVisual: { value: (roomName) => { visual[roomName || ''] = ''; } },
     });
     context.Memory = memory;
     for (const [name, json] of constants) context[name] = JSON.parse(json);

@@ -263,7 +263,7 @@ Modules:
   `rustedscreep.sorties()` during P11's live run show that no sortie could reach a fight (every ranked target refused, or the sorties aborted on safe mode).
 
 ## P12 Debug, visuals and final deliverables (SPEC §4c, §6)
-- [ ] RoomVisual (the game's API for drawing in a room's view) overlays for squads, breaker targets, and paths (`visuals` feature, Optional tier). Combat logs.
+- [x] RoomVisual (the game's API for drawing in a room's view) overlays for squads, breaker targets, and paths (`visuals` feature, Optional tier). Combat logs.
 - [ ] `docs/ARCHITECTURE.md`, `docs/TEST_PLAN.md`, and `docs/TUNING.md` complete. TEST_PLAN covers the core evidence (unit, native scenario, and
   live MMO checks) and links to the optional tracks' sections.
 - [ ] VERIFICATION_LOG closing list of remaining unverified items and manual checks.

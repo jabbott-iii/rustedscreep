@@ -414,6 +414,21 @@ impl FieldCache {
         (&e.field, built)
     }
 
+    /// The field for `goal` in `room` if the cache holds one built on the grid at `version`. It
+    /// never builds one and leaves the use order alone, so a reader that only looks (a drawing,
+    /// P12's `visuals`) neither keeps a field alive nor pushes one out. `None` while the cache keeps
+    /// nothing (`CacheConfig::flow_fields` off, the naive baseline).
+    pub fn peek(&self, room: RoomName, goal: impl Into<Aim>, version: u32) -> Option<&FlowField> {
+        if !self.keep {
+            return None;
+        }
+        let goal = goal.into();
+        self.entries
+            .iter()
+            .find(|e| e.room == room && e.goal == goal && e.version == version)
+            .map(|e| &e.field)
+    }
+
     /// Drops fields not used for more than `idle_ticks` ticks (a field used at tick `t` stays through
     /// `t + idle_ticks`). Their memory is freed.
     pub fn evict_idle(&mut self, now: u32, idle_ticks: u32) {

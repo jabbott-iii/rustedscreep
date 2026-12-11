@@ -1639,6 +1639,55 @@ impl Movement {
         self.rooms.iter().any(|r| r.movers > 0)
     }
 
+    /// The way `creep` walks in the room it stands in, for a drawing (P12's `visuals`): up to `max`
+    /// tiles from its tile, each the best step ([`FlowField::steps`]) on the field of the goal its
+    /// request planned toward this tick, until a tile reaches the goal. Nothing is built or
+    /// searched, so `out` stays empty for a creep with no request this tick (a formation's member
+    /// steps by [`Self::step`] and has none), one that arrived, and one whose field the cache no
+    /// longer holds for the room's current grid ([`FieldCache::peek`]; none while the cache keeps
+    /// nothing, the naive baseline). A detour the creep follows instead is not shown. `out` is
+    /// cleared first.
+    pub fn path_ahead(&self, snap: &Snapshot, creep: CreepHandle, max: usize, out: &mut Vec<Tile>) {
+        out.clear();
+        if max == 0 {
+            return;
+        }
+        let Some(nav) = usize::try_from(creep.slot())
+            .ok()
+            .and_then(|i| self.navs.get(i))
+            .filter(|n| n.handle == Some(creep) && n.requested_at == Some(self.time))
+        else {
+            return;
+        };
+        let Some((room, aim)) = nav.goal else { return };
+        let Some(pos) = snap
+            .creeps
+            .row_of(creep)
+            .and_then(|row| snap.creeps.positions().get(row).copied())
+        else {
+            return;
+        };
+        if pos.room_name() != room {
+            return;
+        }
+        let Some(r) = self.room_index(room).and_then(|i| self.rooms.get(i)) else {
+            return;
+        };
+        let Some(grid) = r.grid.as_ref() else { return };
+        let Some(field) = self.fields.peek(room, aim, r.version) else {
+            return;
+        };
+        let mut at = Tile::of(pos);
+        // Each best step lowers the distance to the goal, so the walk ends; `max` bounds it anyway.
+        while out.len() < max && !aim.reaches(grid, at) {
+            let Some(next) = field.steps(grid, at).first() else {
+                break;
+            };
+            out.push(next);
+            at = next;
+        }
+    }
+
     /// Whether the creep in snapshot row `row` was requested (or given way) this tick, so a
     /// lower-priority source of requests can leave it alone.
     pub fn planned(&self, row: usize) -> bool {

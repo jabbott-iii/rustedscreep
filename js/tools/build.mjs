@@ -4,7 +4,7 @@
 // GitHub link delivers (ADR-015). Output: dist/main.js, dist/rustedscreep_wasm.wasm, dist/rustedscreep_wasm.js (the
 // base64 of the .wasm's raw DEFLATE stream, ADR-040, so the upload fits the MMO's 2 MB cap; with
 // dist/rustedscreep_wasm_1.js, … when one module would pass the largest size the link has delivered intact, ADR-028)
-// and dist/build-info.json. Usage: npm run build [-- --features trap-test,profiler].
+// and dist/build-info.json. Usage: npm run build [-- --features trap-test,profiler,visuals].
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -19,7 +19,7 @@ import { smoke } from './smoke.mjs';
 
 export const DIST = join(ROOT, 'dist');
 /** Cargo features of rustedscreep-wasm that a build may enable. */
-export const KNOWN_FEATURES = ['act-test', 'profiler', 'trap-test'];
+export const KNOWN_FEATURES = ['act-test', 'profiler', 'trap-test', 'visuals'];
 const PKG = join(ROOT, 'js', 'pkg');
 const TS_OUT = join(ROOT, 'js', 'build');
 const BIN = join(ROOT, 'node_modules', '.bin');

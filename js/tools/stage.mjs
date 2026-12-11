@@ -6,6 +6,7 @@
 //   npm run stage -- --out <dir>  the same into <dir> (tests and dry runs); <dir> must be new or empty
 //   --features trap-test           a trap-test build, for the P1 gate's recovery test (ADR-003)
 //   --features profiler            a profiler build, for the live CPU measurements (ROADMAP P1 module 8)
+//   --features visuals             a visuals build, which draws the debug overlays in the room view (ROADMAP P12)
 //   (an act-test build is refused for deploy/: it issues scripted intents and is for the sandbox only)
 // It reports the module names, sizes, the hashes of the wasm bytes and the build ID. A .wasm an earlier stage left in
 // deploy/ is removed, and so is a wasm part file beyond this build's parts. It never commits or pushes: committing and pushing deploy/ to main is the user's deploy step.

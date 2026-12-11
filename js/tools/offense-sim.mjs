@@ -49,8 +49,9 @@
 // `aW1N1W2N1-1` and a healer `bW1N1W2N1-2` stand in W2N1, Bob's room, next to an armed tower under a rampart, the
 // attacker damaged; the sandbox does not move creeps, so from offset HOME_F they stand next to W1N1's spawn, as if
 // they had walked home. It checks:
-// 1. the lines: the sortie rebuilt from the members' names in breach, its abort in breach once Bob is made an ally
-//    (`rustedscreep.allies("add", "Bob")` after loop ALLY_F), and its end with both members recycled, nothing lost;
+// 1. the lines: the sortie rebuilt from the members' names in breach, the combat log's strike on the rampart at
+//    (25, 25) (P12), its abort in breach once Bob is made an ally (`rustedscreep.allies("add", "Bob")` after loop
+//    ALLY_F), and its end with both members recycled, nothing lost;
 // 2. W2N1's reads: whole ones (`FIND_HOSTILE_STRUCTURES`, then the walls and containers through `FIND_STRUCTURES`'s
 //    filters, as many of each), and between them the towers through the tower filter and the struck rampart by id
 //    (`Game.getObjectById`);
@@ -58,7 +59,8 @@
 // 4. `heal` by the healer on the attacker;
 // 5. `recycleCreep` at W1N1's spawn on the attacker, then on the healer the next tick (one a spawn a tick, V538);
 // 6. `rustedscreep.sorties()` in the fight (a duo in breach, 2 of 2 members, striking a barrier) and with none out at
-//    the end.
+//    the end;
+// 7. no `console.addVisual` call: the plain build has no overlay (js/tools/visuals-sim.mjs runs this world drawn).
 // Every run: no fault, error or trap line, no halt, one global.
 // npm run check runs it (row 35); standalone: node js/tools/offense-sim.mjs [dir].
 import assert from 'node:assert/strict';
@@ -520,9 +522,11 @@ const f = simulate(DIR, {
 });
 const fOwn = ownLines(f);
 const sortieLines = fOwn.filter((l) => l.startsWith(`rustedscreep offense: a sortie of ${ROOM}`) || l.startsWith(`rustedscreep offense: the sortie of ${ROOM}`));
-// 1. The rebuild from the members' names, the abort on the ally edit, and the end, in that order.
+// 1. The rebuild from the members' names, the combat log's strike on the rampart over the tower (P12), the abort on
+//    the ally edit, and the end, in that order.
 assert.deepEqual(sortieLines, [
   `rustedscreep offense: a sortie of ${ROOM} at ${TARGET} rebuilt from 2 members' names, in breach`,
+  `rustedscreep offense: the sortie of ${ROOM} at ${TARGET} strikes the rampart at (25, 25)`,
   `rustedscreep offense: the sortie of ${ROOM} at ${TARGET} aborts in breach: an ally holds it; it leaves`,
   `rustedscreep offense: the sortie of ${ROOM} at ${TARGET} ends: charged 0 energy, 2 spawned, 0 lost, 2 recycled, 0 destroyed`,
 ], 'run F: the sortie\'s lines');
@@ -545,6 +549,8 @@ const fSummaries = commandResults(f, 'rustedscreep.sorties()');
 const fightRe = new RegExp(`^rustedscreep sorties: offense on \\| at most 1 \\| 1 out( \\| last launch: [^|]+)? \\| ${ROOM} at ${TARGET}: duo in breach for \\d+ ticks, 2 of 2 members, striking a barrier, charged 0, 0 lost, 0 recycled, 0 destroyed \\| breakers: at most 1, 5000 ticks apart(, last launch: [^|]+)?$`);
 assert(fSummaries.some((l) => fightRe.test(l)), `run F: the fight's summary ${JSON.stringify(fSummaries.slice(0, 6))}`);
 assert.match(fSummaries.at(-1) ?? '', /^rustedscreep sorties: offense on \| at most 1 \| 0 out/, 'run F: the last summary');
+// 7. The plain build draws no overlay (the `visuals` feature is off; js/tools/visuals-sim.mjs runs this world drawn).
+assert.deepEqual(f.visualCalls, [], 'run F: drawings in the plain build');
 checkClean(f, 'run F');
 
 console.log(`offense-sim ok: run A on by default (below its level, mean warming), run B on (${bLast.match(meanRe)?.[1]} CPU mean, no yield), run C below its level, run D threat, run E targets (${carol.score}% before a ready ${bob.score}%, then the ally edit), run F a sortie (${attacks.length} strikes, ${heals.length} heals, ${fReads.whole} whole and ${fReads.towers} tower reads, 2 recycles)`);

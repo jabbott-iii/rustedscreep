@@ -161,9 +161,9 @@ pub struct Sortie {
     going_in: bool,
     /// A rebuilt sortie holds until the atlas's verdict on its members.
     pending: bool,
-    /// What it strikes, kept while it stands and no whole read came, and its tile.
+    /// What it strikes, kept while it stands and no whole read came, and its tile and kind.
     pub strike: Option<(ObjectHandle, Strike)>,
-    strike_at: Option<Tile>,
+    strike_at: Option<(Tile, StructureType)>,
     /// The tiles of barriers it broke, open though the room's grid blocks them until a rescan.
     opened: Vec<Tile>,
     /// The last whole read found objectives but no way to any of those it tried.
@@ -228,12 +228,34 @@ impl BreakerRun {
     pub fn kills(&self) -> u32 {
         self.survival.as_ref().map_or(0, Survival::kills)
     }
+
+    /// The way out of its target room still to walk while it leaves, to the edge tile it entered
+    /// by (empty otherwise), for a drawing (P12's `visuals`). The tile its last step went to stays
+    /// first until its next step, so the first tile can be the one it stands on.
+    pub fn way_out(&self) -> &[Tile] {
+        &self.out
+    }
 }
 
 impl Sortie {
     /// Members alive now. Unit: creeps.
     pub fn known_count(&self) -> u32 {
         u32::try_from(self.known.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The members seen this tick that are not spawning: each one's handle, position, and whether
+    /// it is an attacker (a healer otherwise; a breaker's one member counts as neither: `false`),
+    /// attackers first. For a drawing (P12's `visuals`).
+    pub fn members(&self) -> impl Iterator<Item = (CreepHandle, Position, bool)> + '_ {
+        self.seen
+            .iter()
+            .filter(|m| !m.spawning)
+            .map(|m| (m.handle, m.pos, m.attacker))
+    }
+
+    /// The tile and kind of the structure the squad strikes, while it has one (in its target room).
+    pub fn strike_tile(&self) -> Option<(Tile, StructureType)> {
+        self.strike.and(self.strike_at)
     }
 
     fn members_alive(&self) -> u32 {
@@ -293,6 +315,31 @@ pub enum SortieEvent {
         home: RoomName,
         target: RoomName,
         record: Record,
+    },
+    /// A combat log line (P12): the squad chose a structure to strike on a whole read, or a
+    /// breaker's breach chose its target (`breaker`), other than the one it had.
+    Strikes {
+        home: RoomName,
+        target: RoomName,
+        kind: StructureType,
+        at: Tile,
+        breaker: bool,
+    },
+    /// A combat log line (P12): a structure the sortie struck fell (a rampart or wall it broke
+    /// included).
+    Fell {
+        home: RoomName,
+        target: RoomName,
+        kind: StructureType,
+        at: Tile,
+    },
+    /// A combat log line (P12): members died since the last tick (a recycled member is no loss),
+    /// and how many are left.
+    Lost {
+        home: RoomName,
+        target: RoomName,
+        lost: u32,
+        left: u32,
     },
 }
 
@@ -681,12 +728,16 @@ impl Sorties {
                 .count();
             if gone > 0 {
                 s.died = true;
+                let gone = u32::try_from(gone).unwrap_or(u32::MAX);
                 // A death in any phase is a loss; a recycled member is not (the audit's L7).
-                s.record.lost = s
-                    .record
-                    .lost
-                    .saturating_add(u32::try_from(gone).unwrap_or(u32::MAX));
+                s.record.lost = s.record.lost.saturating_add(gone);
                 s.judge_now = true;
+                self.events.push(SortieEvent::Lost {
+                    home: s.home,
+                    target: s.target,
+                    lost: gone,
+                    left: u32::try_from(seen.len()).unwrap_or(u32::MAX),
+                });
             }
             s.known.retain(|h| seen.iter().any(|m| m.handle == *h));
             for m in seen {
@@ -1001,6 +1052,7 @@ impl Sorties {
                     snap,
                     movement,
                     buffer,
+                    events,
                     recycle_orders,
                     tier,
                     buildings,
@@ -1016,6 +1068,7 @@ impl Sorties {
                     snap,
                     movement,
                     buffer,
+                    events,
                     buildings,
                     order,
                     foes,
@@ -2907,6 +2960,7 @@ fn fight_work(
     snap: &Snapshot,
     movement: &mut Movement,
     buffer: &mut IntentBuffer,
+    events: &mut Vec<SortieEvent>,
     buildings: &mut Vec<Building>,
     order: &mut Vec<usize>,
     foes: &mut Vec<Foe>,
@@ -2939,13 +2993,21 @@ fn fight_work(
             Strike::Objective => s.record.destroyed = s.record.destroyed.saturating_add(1),
             // Its tile is open now, though the room's grid blocks it until the next rescan.
             Strike::Barrier => {
-                if let Some(t) = s.strike_at
+                if let Some((t, _)) = s.strike_at
                     && !s.opened.contains(&t)
                 {
                     s.opened.push(t);
                 }
                 movement.invalidate(room);
             }
+        }
+        if let Some((at, kind)) = s.strike_at {
+            events.push(SortieEvent::Fell {
+                home: s.home,
+                target: s.target,
+                kind,
+                at,
+            });
         }
         s.strike = None;
         s.strike_at = None;
@@ -3095,8 +3157,20 @@ fn fight_work(
         // Objectives stand but no way reaches any of those tried: the squad cannot strike (the
         // audit's H2); it leaves on the next tick rather than wait under fire.
         s.no_way = chosen.is_none() && !order.is_empty();
+        let was = s.strike.map(|(h, _)| h);
         s.strike = chosen.and_then(|(i, k)| buildings.get(i).map(|b| (b.handle, k)));
-        s.strike_at = chosen.and_then(|(i, _)| buildings.get(i).map(|b| b.tile));
+        s.strike_at = chosen.and_then(|(i, _)| buildings.get(i).map(|b| (b.tile, b.kind)));
+        if let (Some((h, _)), Some((at, kind))) = (s.strike, s.strike_at)
+            && was != Some(h)
+        {
+            events.push(SortieEvent::Strikes {
+                home: s.home,
+                target: s.target,
+                kind,
+                at,
+                breaker: false,
+            });
+        }
         // `choose_strike` used the scratch's field.
         *field_key = None;
         commit.heavy();
@@ -3382,7 +3456,27 @@ fn breaker_fight(
         commit.heavy();
     }
     let scratch = scratch.get_or_insert_with(Box::default);
+    let aimed = run.breach.aim().map(|a| a.target);
     let mut orders = run.breach.tick(&view, &config.breaker, scratch);
+    if let Some(a) = run.breach.aim()
+        && aimed != Some(a.target)
+    {
+        events.push(SortieEvent::Strikes {
+            home: s.home,
+            target: s.target,
+            kind: a.target.kind,
+            at: a.target.tile,
+            breaker: true,
+        });
+    }
+    if let Some(f) = orders.fell {
+        events.push(SortieEvent::Fell {
+            home: s.home,
+            target: s.target,
+            kind: f.known.kind,
+            at: f.known.tile,
+        });
+    }
     // The strike first: one not sent is neither weighed by the rules nor taken for a fall.
     if let Some(d) = orders.dismantle {
         let sent = trusted
@@ -3535,6 +3629,7 @@ fn breaker_leave(
     snap: &Snapshot,
     movement: &mut Movement,
     buffer: &mut IntentBuffer,
+    events: &mut Vec<SortieEvent>,
     orders: &mut Vec<RecycleOrder>,
     tier: Tier,
     buildings: &mut Vec<Building>,
@@ -3543,7 +3638,7 @@ fn breaker_leave(
     mcfg: &MovementConfig,
     commit: &mut Commit,
 ) {
-    settle_leave(s, snap, buildings, now);
+    settle_leave(s, snap, events, buildings, now);
     if !breaker_step_out(s, snap, movement, buffer, bcfg, commit) {
         leave_work(s, snap, movement, buffer, orders, tier, mcfg, commit);
     }
@@ -3555,7 +3650,13 @@ fn breaker_leave(
 /// the one [`Sorties::reads`] asks for after a leave its rules decided). A fall counts in the
 /// record as a fight tick's does. With no such read (it already stands outside the room), the
 /// strike stays unsettled.
-fn settle_leave(s: &mut Sortie, snap: &Snapshot, buildings: &mut Vec<Building>, now: u32) {
+fn settle_leave(
+    s: &mut Sortie,
+    snap: &Snapshot,
+    events: &mut Vec<SortieEvent>,
+    buildings: &mut Vec<Building>,
+    now: u32,
+) {
     let Some(run) = s.breaker.as_deref_mut() else {
         return;
     };
@@ -3573,7 +3674,16 @@ fn settle_leave(s: &mut Sortie, snap: &Snapshot, buildings: &mut Vec<Building>, 
         return;
     }
     room_buildings(snap, s.target, buildings);
-    if let Some(Settled::Fell(kind)) = fight.settle_by_id(buildings, now)
+    let settled = fight.settle_by_id(buildings, now);
+    if let Some(Settled::Fell(kind)) = settled {
+        events.push(SortieEvent::Fell {
+            home: s.home,
+            target: s.target,
+            kind,
+            at: k.tile,
+        });
+    }
+    if let Some(Settled::Fell(kind)) = settled
         && !matches!(kind, StructureType::Rampart | StructureType::Wall)
     {
         s.record.destroyed = s.record.destroyed.saturating_add(1);

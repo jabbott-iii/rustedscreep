@@ -36,6 +36,8 @@
 //! - [`config`]: every threshold, the server profiles, and the runtime overrides.
 //! - [`consts_check`]: the constants self-check against the server's globals.
 //! - [`profiler`]: the profiler's math.
+//! - [`visuals`]: the debug overlays drawn in the game's room view (squads, a siege breaker's
+//!   target, paths), as text for the game's RoomVisual API.
 
 // No-panic rule for non-test code (.claude/rules/core-logic.md; lint names: VERIFICATION_LOG V83).
 #![cfg_attr(
@@ -67,6 +69,7 @@ pub mod scheduler;
 pub mod signing;
 pub mod snapshot;
 pub mod spawning;
+pub mod visuals;
 
 // The README's examples are compiled as doc tests too.
 #[cfg(doctest)]

@@ -120,6 +120,9 @@ All are off by default. Each one adds `+<feature>` to the build ID that the boot
 
 - `profiler`: CPU spans per subsystem (six `Game.cpu.getUsed()` calls per call of `loop`) and the statistics in
   segment 99, written once every 1000 calls. Off, it compiles out.
+- `visuals`: the debug overlays in the game's room view (squads, a siege breaker's target, and the offense creeps'
+  paths), drawn by the Optional job `visuals` with one `console.addVisual` call per drawn room while a sortie is out;
+  `visuals.enabled` turns the drawing off in such a build. Off, it compiles out.
 - `trap-test`: `rustedscreep.trapTest(n)`, which forces traps, to test the loader's recovery. In this build the loader
   also reads `Memory` every tick.
 - `act-test`: a scripted intent producer for the act layer's sandbox test. The stage step refuses it, so it never

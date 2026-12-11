@@ -13,8 +13,8 @@
 //!
 //! Around that it keeps what must survive a global reset (the game discarding the JS environment and
 //! loading the code again) in RawMemory segments (`persist`), applies the runtime config (`config`),
-//! runs the constants self-check (`consts_check`), and, in a `profiler` build, measures CPU per
-//! subsystem (`profiler`). The other exports, such as `schedulerSummary`, back the console commands
+//! runs the constants self-check (`consts_check`), in a `profiler` build measures CPU per subsystem
+//! (`profiler`), and in a `visuals` build draws the debug overlays (`visuals`). The other exports, such as `schedulerSummary`, back the console commands
 //! that the loader installs as `rustedscreep.*`. The crate's README lists them, with the segments it
 //! uses and its features.
 
@@ -61,6 +61,7 @@ mod sign;
 mod snapshot;
 mod spawn;
 mod terminals;
+mod visuals;
 
 use std::cell::RefCell;
 
@@ -122,6 +123,8 @@ struct State {
     consts: consts_check::ConstsCheck,
     /// Zero-sized without the `profiler` feature.
     profiler: profiler::Profiler,
+    /// The debug overlays (P12); zero-sized without the `visuals` feature.
+    visuals: visuals::Visuals,
     #[cfg(feature = "act-test")]
     act_test: act_test::Script,
 }
@@ -186,6 +189,7 @@ pub fn game_loop() {
                     persist,
                     consts,
                     profiler: prof,
+                    visuals,
                     #[cfg(feature = "act-test")]
                     act_test,
                 } = &mut *state;
@@ -719,6 +723,17 @@ pub fn game_loop() {
                     js,
                     &act.buffer,
                     terminals.has_sends(),
+                    overrides_in_force,
+                    &cfg,
+                );
+                // Optional, in a `visuals` build only: the debug overlays (P12) of the sorties'
+                // work above, once the config record has loaded, before the pixel job, which must
+                // stay last.
+                visuals.work(
+                    &mut tick,
+                    snapshot,
+                    offense.sorties(),
+                    &movement.core,
                     overrides_in_force,
                     &cfg,
                 );

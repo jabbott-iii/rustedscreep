@@ -72,6 +72,7 @@ use rustedscreep_core::offense::telemetry::{self, RecordState, Report, Telemetry
 use rustedscreep_core::offense::{
     AT_HAND, Allies, AllyState, Battle, OffenseBudget, PlanInput, PlanSquad, StockCheck,
     TargetEvent, TargetHome, TargetKind, Targets, allies, intel_objectives, intel_ticks, judge,
+    structure_name,
 };
 use rustedscreep_core::persist::frame::{DecodeError, Frame};
 use rustedscreep_core::persist::{LoadError, kind};
@@ -849,8 +850,46 @@ impl OffenseGlue {
                     record.recycled,
                     record.destroyed
                 ),
+                // P12's combat log: what a fight does between its phase lines.
+                SortieEvent::Strikes {
+                    home,
+                    target,
+                    kind,
+                    at,
+                    breaker,
+                } => log::info!(
+                    "rustedscreep offense: the sortie of {home} at {target} {} the {} at ({}, {})",
+                    if breaker { "targets" } else { "strikes" },
+                    structure_name(kind),
+                    at.x(),
+                    at.y()
+                ),
+                SortieEvent::Fell {
+                    home,
+                    target,
+                    kind,
+                    at,
+                } => log::info!(
+                    "rustedscreep offense: the sortie of {home} at {target}: the {} at ({}, {}) fell",
+                    structure_name(kind),
+                    at.x(),
+                    at.y()
+                ),
+                SortieEvent::Lost {
+                    home,
+                    target,
+                    lost,
+                    left,
+                } => log::info!(
+                    "rustedscreep offense: the sortie of {home} at {target} lost {lost} member(s), {left} left"
+                ),
             }
         }
+    }
+
+    /// The sorties, for the overlays (P12's `visuals`).
+    pub fn sorties(&self) -> &Sorties {
+        &self.sorties
     }
 
     /// `rustedscreep.sorties()` (P10.6, ADR-058): the settings, the last launch attempt's

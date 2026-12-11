@@ -209,6 +209,37 @@ pub mod telemetry;
 mod telemetry_tests;
 
 pub use allies::{Allies, AllyError, AllyState};
+
+use rustedscreep_consts::StructureType;
+
+/// A structure type's name for a log line or a drawing (P12's combat logs and `visuals`): the
+/// game's own name in words, such as `power spawn` for `STRUCTURE_POWER_SPAWN`.
+pub fn structure_name(kind: StructureType) -> &'static str {
+    match kind {
+        StructureType::Spawn => "spawn",
+        StructureType::Extension => "extension",
+        StructureType::Road => "road",
+        StructureType::Wall => "wall",
+        StructureType::Rampart => "rampart",
+        StructureType::KeeperLair => "keeper lair",
+        StructureType::Portal => "portal",
+        StructureType::Controller => "controller",
+        StructureType::Link => "link",
+        StructureType::Storage => "storage",
+        StructureType::Tower => "tower",
+        StructureType::Observer => "observer",
+        StructureType::PowerBank => "power bank",
+        StructureType::PowerSpawn => "power spawn",
+        StructureType::Extractor => "extractor",
+        StructureType::Lab => "lab",
+        StructureType::Terminal => "terminal",
+        StructureType::Container => "container",
+        StructureType::Nuker => "nuker",
+        StructureType::Factory => "factory",
+        StructureType::InvaderCore => "invader core",
+        _ => "structure",
+    }
+}
 pub use boosts::{
     Boosts, Breach, Fetch, LabLoad, Load, NoPlan, PlanInput, Shape, SquadPlan, StockCheck,
     assign_labs, breach_for, breach_ticks, check_stock, home_stock, plan, pooled,

@@ -21,6 +21,9 @@ trap-test = []
 act-test = []
 # Sparse CPU spans per subsystem and the stats segment (ROADMAP P1 module 8); off, it compiles out.
 profiler = []
+# The debug overlays in the room view (ROADMAP P12): squads, breaker targets and paths, drawn by the
+# Optional job `visuals`; off, it compiles out.
+visuals = []
 
 [dependencies]
 wasm-bindgen.workspace = true

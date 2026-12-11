@@ -879,3 +879,20 @@ offense item spends only through them. Off by default (`offense.enabled`).
   so that kill is counted (ADR-065's L5). The wasm logs each report on one line and keeps the last 16 in segment 92
   (below); `rustedscreep.telemetry()` shows them with totals. The cooldown and the solver's margins are tuned from it by
   hand (the user's "By hand").
+- Combat log (P12, `offense::sorties::SortieEvent`): besides the launch, phase, abort and end lines, a sortie logs what it
+  does in the fight, one line each time it happens and never once a tick: the structure it strikes when a squad's whole read
+  chooses another one or a breaker's breach aims at another (`Strikes`), each structure it fells, the barriers on a
+  breaker's way included (`Fell`), and the members it lost, counted when it starts a tick with fewer (`Lost`). The wasm
+  writes each as one line (`rustedscreep offense: the sortie of <home> at <target> strikes the <kind> at (x, y)`, `...: the
+  <kind> at (x, y) fell`, `... lost N member(s), M left`), so a fight reads in order from the console.
+- Debug overlays (P12, `visuals`, compiled in only by rustedscreep-wasm's `visuals` feature): the Optional job `visuals`
+  draws each sortie in the game's room view (RoomVisual): its members as colored circles with a `home > target: phase`
+  label, the rally and landing as rings, the squad's strike as a square with a line from each attacker, a breaker's
+  breach target with its post and the structures on its way numbered in breaking order, its way in or out, and each
+  member's next tiles on the flow field it was already given this tick (`Movement::path_ahead`, which reads the cached
+  field and builds none). `visuals::draw_offense` is pure and writes each room's text with the engine's own JSON keys
+  (V619), so the glue makes one `console.addVisual(room, text)` call per drawn room (V615) instead of one per shape
+  (V623), each text kept below three quarters of the engine's per-room limit (V616). It runs after the market and
+  before the pixel job, once the config record's overrides are in force; `visuals.enabled` turns it off in such a build,
+  and without the feature `Visuals` is zero-sized and makes no call. A plain build never draws, since drawings cost the
+  bot CPU whether or not anyone watches (V622).
