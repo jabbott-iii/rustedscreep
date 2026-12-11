@@ -6,9 +6,9 @@
 //! last, since its call is sized to the CPU the tick has spent): only with `visuals.enabled` on, the
 //! config record's overrides in force at the tick's start (so `visuals.enabled=false` in the record
 //! holds after a reset, as the market's and the pixel job's waits do), and the Optional tier
-//! running, as one unit of the scheduler's slicer, so its CPU shows in
-//! `rustedscreep.scheduler()`. Its unit starts the canvas, draws every sortie in pure Rust
-//! (`visuals::draw_offense`), then makes one `console.addVisual(room, text)` call a drawn room: a
+//! running, as one unit of the scheduler's slicer, so its CPU counts in the tick's `spent` that
+//! `rustedscreep.scheduler()` shows (the summary has no per-job figure). Its unit starts the
+//! canvas, draws every sortie in pure Rust (`visuals::draw_offense`), then makes one `console.addVisual(room, text)` call a drawn room: a
 //! string is appended to the room's drawings unchanged (V615, V618), so one call carries a room's
 //! whole overlay. No sortie, no call. The call is bound with `catch`: past the engine's limit a room
 //! throws (V616; the canvas stays well below it, `visuals::ROOM_CHARS_MAX`), and a throw is the
