@@ -251,15 +251,15 @@ Modules:
 - [x] Launch controller: cooldown, at most one per target room, a global cap, and gates on energy, boosts, and bucket (ADR-065: a breaker is a one-creep sortie in ADR-058's machinery under its own cap `breaker.max_active`, outside `offense.max_sorties`, the user's "Sortie shape, own cap"; one sortie of either kind a target room, squads tried first; `breaker.cooldown_ticks` (5000, the user's choice) between launches, counted from the global's first tick after a reset; the energy balance, every compound in some terminal, and the budget's yes with `offense.bucket_min`; on whenever offense is, `breaker.max_active` 0 the off switch, "On with offense"; before it goes in, ADR-061's bound for its body as it is; an armed defender or a power creep at its entry turns it back; in the room the breach and the survival rules each tick in Critical, then out the way it came and recycled; after a reset rebuilt from its name, "Rebuild, finish, leave"; done 2026-12-06).
 - [x] Sortie telemetry (ADR-066: when a breaker's sortie ends, one report, the user's "Breakers only": its gross cost read from its body (each part's `BODYPART_COST`, plus `LAB_BOOST_ENERGY` and `LAB_BOOST_MINERAL` a boosted part), the body solver's ETK, latest bound, and survival, and its fight: strikes, damage counted gross and as read (the hits each strike took off, net of the towers' repair, at most its power), the first kill, its hits, the barriers broken, the kills and their build cost, and how it ended, the user's "Read and gross"; the strike on the tick it leaves settled by one read of its id (ADR-065's L5); one log line a report, the last 16 kept in segment 92 and shown by `rustedscreep.telemetry()` with totals, the user's "Log + segment 92"; the cooldown and the solver tuned from them by hand, "By hand"; done 2026-12-06).
 
-**Gate:**
-- [ ] Unit tests pass for the solver, targeting, and survival sim.
-- [ ] A native siege scenario against simulated towers reports predicted ETK and survival, and the survival rules retreat when they should.
-- [ ] Telemetry records are present.
-- [ ] Live evidence: one breaker sortie on the MMO against a target the user approves, with predicted ETK and survival logged next to what
+**Gate:** passed 2026-12-10 (its live breaker sortie skipped on the user's decision; P10's carried sortie closed on the record that every ranked target was refused).
+- [x] Unit tests pass for the solver, targeting, and survival sim.
+- [x] A native siege scenario against simulated towers reports predicted ETK and survival, and the survival rules retreat when they should.
+- [x] Telemetry records are present.
+- [x] Live evidence: one breaker sortie on the MMO against a target the user approves, with predicted ETK and survival logged next to what
   happened, and the event-log check of V179 (one player's intents at a time on the MMO, which the breaker's latest fall relies on;
   TEST_PLAN §8, ADR-061 amendment 1). If the user decides not to run it, that decision is recorded in STATUS instead. A dummy base with
   towers is a private-track scenario (PS3).
-- [ ] P10's carried sortie (ADR-060): a live sortie that fights is logged with every phase (TEST_PLAN §8, "Sorties"), or `rustedscreep.targets()` and
+- [x] P10's carried sortie (ADR-060): a live sortie that fights is logged with every phase (TEST_PLAN §8, "Sorties"), or `rustedscreep.targets()` and
   `rustedscreep.sorties()` during P11's live run show that no sortie could reach a fight (every ranked target refused, or the sorties aborted on safe mode).
 
 ## P12 Debug, visuals and final deliverables (SPEC §4c, §6)
