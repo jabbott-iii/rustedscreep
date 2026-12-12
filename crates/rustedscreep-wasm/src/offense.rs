@@ -960,10 +960,15 @@ impl OffenseGlue {
                 write_breaker(&mut out, b);
             }
             let r = s.record;
+            let _ = write!(out, ", charged {}", r.charged);
+            // ADR-058 amendment 1: what the grant has not drawn yet (a rebuilt sortie has none).
+            if let Some(left) = s.grant_left() {
+                let _ = write!(out, " ({left} left)");
+            }
             let _ = write!(
                 out,
-                ", charged {}, {} lost, {} recycled, {} destroyed",
-                r.charged, r.lost, r.recycled, r.destroyed
+                ", {} lost, {} recycled, {} destroyed",
+                r.lost, r.recycled, r.destroyed
             );
         }
         // P11.5 (ADR-065): the siege breakers' cap and cooldown, and their last launch attempt.

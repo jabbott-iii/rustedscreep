@@ -52,8 +52,8 @@
 //!   the next judgment plans again for its body as it is (the user's "Rebuild, finish, leave").
 
 use rustedscreep_consts::{
-    LAB_BOOST_ENERGY, Part, Position, ROOM_SIZE, ResourceType, RoomCoordinate, RoomName,
-    StructureType,
+    LAB_BOOST_ENERGY, LAB_BOOST_MINERAL, Part, Position, ROOM_SIZE, ResourceType, RoomCoordinate,
+    RoomName, StructureType,
 };
 
 use super::allies::Allies;
@@ -83,14 +83,14 @@ use super::telemetry::{End, Fight, Planned, Report, Settled, Spend};
 use crate::config::{
     BreakerConfig, Config, MovementConfig, NukesConfig, OffenseConfig, ScoutConfig,
 };
-use crate::economy::{BoostLoad, LabRoom, Labs};
+use crate::economy::{BoostLoad, LabMember, LabRoom, Labs};
 use crate::expansion::{Atlas, Reserved, RoomIntel};
 use crate::intents::{CreepIntent, IntentBuffer};
 use crate::movement::{MoveTo, Movement, RouteOutcome, Tile};
 use crate::scheduler::{Commit, Fault, Tier};
 use crate::snapshot::{
-    BodyPartRead, Controller as IntelController, CreepHandle, ObjectHandle, ObjectKey, ObjectKind,
-    RoomStatus, Snapshot, StructureHandle,
+    BodyPartRead, Controller as IntelController, CreepHandle, LabState, ObjectHandle, ObjectKey,
+    ObjectKind, RoomStatus, Snapshot, StructureHandle, lab_resource,
 };
 use crate::spawning::{BodySpec, EnergyBudget, Role, SpawnRequest, Spawner, room_distance};
 
@@ -255,6 +255,12 @@ impl BreakerRun {
 }
 
 impl Sortie {
+    /// What its grant has not drawn yet ([`Grant::left`]); `None` for a sortie rebuilt after a
+    /// reset, which has no grant. Unit: energy.
+    pub fn grant_left(&self) -> Option<u64> {
+        self.grant.as_ref().map(Grant::left)
+    }
+
     /// Members alive now. Unit: creeps.
     pub fn known_count(&self) -> u32 {
         u32::try_from(self.known.len()).unwrap_or(u32::MAX)
@@ -519,6 +525,73 @@ fn plan_loads(s: &Sortie) -> impl Iterator<Item = Load> + '_ {
             .filter_map(|b| b.plan.as_ref())
             .flat_map(BreakerPlan::loads),
     )
+}
+
+/// `load` sized to the parts it has left to boost (ADR-058 amendment 2): its planned parts less
+/// those of its part type that the members' `bodies`, as read, already carry a boost on. A part
+/// is boosted once and never again (V527), so what the labs need, and what the stock must still
+/// hold, is only for the rest: a load sized to the whole plan would have the lab hauler fill a lab
+/// again once a member has used it, and a stock that held exactly the plan read short after the
+/// first boost. A part of the type boosted with another compound is counted too, as
+/// [`boost_work`] counts it; no plan makes one, since a boosting lab holding another compound is
+/// emptied first. A member whose body is not read counts as unboosted, which asks for as much as
+/// the whole plan did and never less (the stock check may then find it short, as before this
+/// change); the snapshot reads a body on any tick it is not known.
+///
+/// It relies on a plan having at most one load for each part type: `SquadPlan::loads` and
+/// `BreakerPlan::loads` go through the boosted part types once each, and a sortie has a squad's
+/// plan or a breaker's, never both.
+///
+/// Uses: rustedscreep_consts::{LAB_BOOST_MINERAL, LAB_BOOST_ENERGY}.
+fn load_left<'b>(load: Load, bodies: impl Iterator<Item = &'b [BodyPartRead]>) -> Load {
+    let done: usize = bodies
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|b| b.part == load.part && b.boost.is_some())
+                .count()
+        })
+        .sum();
+    let parts = load
+        .parts
+        .saturating_sub(u32::try_from(done).unwrap_or(u32::MAX));
+    Load {
+        parts,
+        units: parts.saturating_mul(LAB_BOOST_MINERAL),
+        energy: parts.saturating_mul(LAB_BOOST_ENERGY),
+        ..load
+    }
+}
+
+/// The home's stock while a sortie boosts (ADR-058 amendment 2): its terminal `stock` and its
+/// `labs` ([`home_stock`]), and what its lab `haulers` carry. A load on its way from the terminal to
+/// a lab is in neither, so a stock that held exactly the loads would read short while it is
+/// carried.
+///
+/// `None` while a hauler carries something of a type not read: the snapshot reads the type
+/// (`CreepStore::other_kind`) only on a tick the labs module reads the home, and the amount on
+/// every tick. The hauler works only in the Standard tier, and `Labs::reads` asks for a read of a
+/// room a sortie boosts in on the tick after each one, so the type is known on the tick after
+/// each trip; on a tick the Standard tier was skipped, the terminal and the labs show the last
+/// read, which already counts the load out of the terminal. The caller then keeps its last
+/// answer rather than find a load in transit short (the hot-path review).
+fn boost_stock(stock: &Stock, labs: &[LabState], haulers: &[LabMember]) -> Option<Stock> {
+    let mut out = home_stock(stock, labs);
+    for h in haulers.iter().filter(|h| h.store.other > 0) {
+        let slot = h
+            .store
+            .other_kind
+            .and_then(lab_resource)
+            .and_then(|i| out.get_mut(i))?;
+        *slot = slot.saturating_add(h.store.other);
+    }
+    Some(out)
+}
+
+/// The plan's loads ([`plan_loads`]), each sized to the parts it has left ([`load_left`]) on the
+/// members seen this tick.
+fn loads_left<'a>(s: &'a Sortie, snap: &'a Snapshot) -> impl Iterator<Item = Load> + 'a {
+    plan_loads(s).map(move |load| load_left(load, s.seen.iter().map(|m| body_of(snap, m.row))))
 }
 
 /// The position of tile `t` in `room`.
@@ -994,18 +1067,20 @@ impl Sorties {
             if s.phase == Phase::Boost {
                 self.assigned.clear();
                 boost_loads(s, labs, &mut self.assigned);
+                // Each lab's load for the parts it has left to boost (ADR-058 amendment 2).
                 for &(lab, load) in &s.loads {
+                    let left = load_left(load, s.seen.iter().map(|m| body_of(snap, m.row)));
                     self.boosts.push((
                         s.home,
                         BoostLoad {
                             lab,
                             compound: load.compound,
-                            units: load.units,
-                            energy: load.energy,
+                            units: left.units,
+                            energy: left.energy,
                         },
                     ));
                 }
-                if let Some(bank) = boost_bank(s, labs) {
+                if let Some(bank) = boost_bank(s, labs, snap) {
                     self.banks.push(bank);
                 }
             }
@@ -2426,8 +2501,9 @@ fn facts_of(
             let rooms = labs.rooms();
             if let Some(home) = rooms.iter().find(|r| r.name == s.home)
                 && let Some(read) = home.seen
+                // A cargo of a type not read keeps the last answer (`boost_stock`).
+                && let Some(at_home) = boost_stock(&read.stock, &home.labs, &home.haulers)
             {
-                let at_home = home_stock(&read.stock, &home.labs);
                 let others: Vec<(RoomName, Stock)> = rooms
                     .iter()
                     .filter(|r| r.name != s.home)
@@ -2437,7 +2513,9 @@ fn facts_of(
                             .map(|x| (r.name, x.stock))
                     })
                     .collect();
-                s.short = match check_loads(plan_loads(s), s.home, &at_home, &others, fetches) {
+                // The stock for the parts left to boost (ADR-058 amendment 2).
+                s.short = match check_loads(loads_left(s, snap), s.home, &at_home, &others, fetches)
+                {
                     StockCheck::Short { compound, missing } => Some((compound, missing)),
                     _ => None,
                 };
@@ -2688,9 +2766,14 @@ fn boost_loads(s: &mut Sortie, labs: &Labs, scratch: &mut Vec<LabLoad>) {
     }
 }
 
-/// The haulers' bank for the boosts' energy: the energy the boosting labs still take, beyond what
-/// the home's terminal holds (`economy::Hauling::set_banks`).
-fn boost_bank(s: &Sortie, labs: &Labs) -> Option<(RoomName, StructureHandle, Position, u32)> {
+/// The haulers' bank for the boosts' energy: the energy the boosting labs still take for the parts
+/// left to boost ([`load_left`]), beyond what the home's terminal holds
+/// (`economy::Hauling::set_banks`).
+fn boost_bank(
+    s: &Sortie,
+    labs: &Labs,
+    snap: &Snapshot,
+) -> Option<(RoomName, StructureHandle, Position, u32)> {
     let home = labs.rooms().iter().find(|r| r.name == s.home)?;
     let terminal = home.seen?.terminal?;
     let need: u32 = s
@@ -2702,7 +2785,9 @@ fn boost_bank(s: &Sortie, labs: &Labs) -> Option<(RoomName, StructureHandle, Pos
                 .iter()
                 .find(|l| l.handle == *h)
                 .map_or(0, |l| l.energy);
-            load.energy.saturating_sub(have)
+            load_left(*load, s.seen.iter().map(|m| body_of(snap, m.row)))
+                .energy
+                .saturating_sub(have)
         })
         .sum();
     let want = need.saturating_sub(terminal.energy).min(terminal.free);
@@ -2729,8 +2814,9 @@ fn boost_work(
         let home = rooms.iter().find(|r| r.name == s.home);
         if let Some(home) = home
             && let Some(read) = home.seen
+            // No fetch while a cargo's type is not read (`boost_stock`).
+            && let Some(at_home) = boost_stock(&read.stock, &home.labs, &home.haulers)
         {
-            let at_home = home_stock(&read.stock, &home.labs);
             let others: Vec<(RoomName, Stock)> = rooms
                 .iter()
                 .filter(|r| r.name != s.home)
@@ -2741,7 +2827,7 @@ fn boost_work(
                 })
                 .collect();
             let mut fetches = Vec::new();
-            if check_loads(plan_loads(s), s.home, &at_home, &others, &mut fetches)
+            if check_loads(loads_left(s, snap), s.home, &at_home, &others, &mut fetches)
                 == StockCheck::Fetch
             {
                 for f in fetches {
@@ -4194,5 +4280,132 @@ mod tests {
         }
         sorties.begin(&tick(now + 8, [Some(&a3), Some(&h3)]), &cfg);
         assert_eq!(left(&sorties), Some(0));
+    }
+
+    /// ADR-058 amendment 2: a boost load asks only for the parts it has left to boost. Its
+    /// planned parts less those of its type the members' bodies already carry a boost on (with
+    /// another compound too, since a part is boosted only once, V527); a part of another type
+    /// does not count, a body not read counts as unboosted, and a load never goes below 0. The
+    /// units and energy follow the parts.
+    ///
+    /// Uses: rustedscreep_consts::{LAB_BOOST_MINERAL, LAB_BOOST_ENERGY}.
+    #[test]
+    fn a_load_asks_only_for_the_parts_left_to_boost() {
+        let xgho2 = ResourceType::CatalyzedGhodiumAlkalide;
+        let planned = 14;
+        let load = Load {
+            compound: xgho2,
+            part: Part::Tough,
+            parts: planned,
+            units: planned * LAB_BOOST_MINERAL,
+            energy: planned * LAB_BOOST_ENERGY,
+        };
+        let part = |part: Part, boost: Option<ResourceType>| BodyPartRead { part, boost };
+        let run = |n: usize, p: BodyPartRead| std::iter::repeat_n(p, n);
+        // The attacker with its 7 TOUGH boosted, and a MOVE part carrying the same compound (a
+        // state `BOOSTS` never allows, kept to check the part-type filter); the healer with 2
+        // TOUGH on another compound, which no lab can boost again, and 5 not boosted.
+        let attacker: Vec<BodyPartRead> = run(7, part(Part::Tough, Some(xgho2)))
+            .chain(run(1, part(Part::Move, Some(xgho2))))
+            .chain(run(6, part(Part::Move, None)))
+            .collect();
+        let healer: Vec<BodyPartRead> = run(2, part(Part::Tough, Some(ResourceType::GhodiumOxide)))
+            .chain(run(5, part(Part::Tough, None)))
+            .collect();
+        let left = load_left(load, [attacker.as_slice(), healer.as_slice()].into_iter());
+        let parts = planned - 7 - 2;
+        assert_eq!(
+            (left.parts, left.units, left.energy),
+            (parts, parts * LAB_BOOST_MINERAL, parts * LAB_BOOST_ENERGY)
+        );
+        assert_eq!((left.compound, left.part), (xgho2, Part::Tough));
+        // A body not read counts as unboosted: the whole load.
+        let none: [&[BodyPartRead]; 2] = [&[], &[]];
+        assert_eq!(load_left(load, none.into_iter()), load);
+        // Every planned part boosted, and more: nothing left, never below 0.
+        let all: Vec<BodyPartRead> =
+            run(planned as usize + 1, part(Part::Tough, Some(xgho2))).collect();
+        let left = load_left(load, std::iter::once(all.as_slice()));
+        assert_eq!((left.parts, left.units, left.energy), (0, 0, 0));
+    }
+
+    /// ADR-058 amendment 2: the boost phase's stock counts what the lab hauler carries, as well as
+    /// the terminal and the labs, so a stock that holds exactly the loads does not read short
+    /// while a load is on its way. A hauler's energy adds nothing, and a cargo whose type the
+    /// snapshot did not read gives no stock at all.
+    ///
+    /// Uses: rustedscreep_consts::{LAB_BOOST_MINERAL, CARRY_CAPACITY}.
+    #[test]
+    fn the_boost_stock_counts_what_the_lab_hauler_carries() {
+        use crate::snapshot::{CreepRow, CreepStore, LAB_RESOURCES, StructureStatic};
+        use rustedscreep_consts::CARRY_CAPACITY;
+        let home = room("W1N1");
+        // The handles only: the stock reads the labs' and the haulers' contents.
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::default());
+        let lab = snap
+            .structures
+            .push(ObjectKey(1), || {
+                Ok(StructureStatic {
+                    kind: StructureType::Lab,
+                    pos: at(home, 1, 10),
+                })
+            })
+            .expect("lab");
+        let creep = snap
+            .creeps
+            .push(
+                ObjectKey(2),
+                CreepRow {
+                    pos: at(home, 2, 10),
+                    my: true,
+                    spawning: false,
+                    fatigue: 0,
+                },
+            )
+            .expect("hauler");
+        let xgho2 = ResourceType::CatalyzedGhodiumAlkalide;
+        let uh2o = ResourceType::UtriumAcid;
+        let load = 14 * LAB_BOOST_MINERAL;
+        let in_lab = 5 * LAB_BOOST_MINERAL;
+        let mut terminal: Stock = [0; LAB_RESOURCES.len()];
+        terminal[lab_resource(uh2o).unwrap()] = load;
+        let labs = [LabState {
+            handle: lab,
+            row: 0,
+            at: at(home, 1, 10),
+            kind: Some(xgho2),
+            amount: in_lab,
+            cooldown: 0,
+            energy: 0,
+        }];
+        let hauler = |other: u32, other_kind: Option<ResourceType>| LabMember {
+            handle: creep,
+            serial: 1,
+            row: 0,
+            at: at(home, 2, 10),
+            spawning: false,
+            store: CreepStore {
+                energy: CARRY_CAPACITY,
+                capacity: 10 * CARRY_CAPACITY,
+                other,
+                other_kind,
+            },
+        };
+        // The rest of the XGHO2 load on its way, and a hauler with only energy.
+        let haulers = [hauler(load - in_lab, Some(xgho2)), hauler(0, None)];
+        let got = boost_stock(&terminal, &labs, &haulers).expect("every type read");
+        let mut want = terminal;
+        want[lab_resource(xgho2).unwrap()] = load;
+        assert_eq!(got, want);
+        // With no hauler, only the terminal and the lab: the XGHO2 reads short of its load.
+        let without = boost_stock(&terminal, &labs, &[]).expect("no cargo");
+        assert_eq!(without[lab_resource(xgho2).unwrap()], in_lab);
+        // Energy has no place in a stock: the hauler's energy above added nothing.
+        assert!(lab_resource(ResourceType::Energy).is_none());
+        // A cargo whose type was not read this tick: no answer, rather than a load in transit
+        // counted nowhere.
+        let unread = [hauler(load - in_lab, None)];
+        assert_eq!(boost_stock(&terminal, &labs, &unread), None);
     }
 }

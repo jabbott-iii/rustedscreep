@@ -106,6 +106,7 @@ const ROWS = [
   ['35 Offense budgets and targets (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'offense-sim.mjs')], true],
   ['36 Nuker (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'nuke-sim.mjs')], true],
   ['37 Visuals (sandbox, visuals build)', 'node', [join(ROOT, 'js', 'tools', 'visuals-sim.mjs')], true],
+  ['38 Boosts (sandbox, plain build)', 'node', [join(ROOT, 'js', 'tools', 'boost-sim.mjs')], true],
 ];
 
 function main() {
