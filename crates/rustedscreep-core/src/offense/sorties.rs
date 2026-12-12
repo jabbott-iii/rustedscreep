@@ -4408,4 +4408,375 @@ mod tests {
         let unread = [hauler(load - in_lab, None)];
         assert_eq!(boost_stock(&terminal, &labs, &unread), None);
     }
+
+    /// The duo of the two plan-level tests of ADR-058 amendment 2 below: each member TOUGH ×2,
+    /// then ATTACK or HEAL ×3, then MOVE ×5, with only the TOUGH parts boosted, by `tough`.
+    fn tough_duo(tough: ResourceType) -> SquadPlan {
+        let body = |work: Part| {
+            let parts: Vec<Part> = [(Part::Tough, 2), (work, 3), (Part::Move, 5)]
+                .into_iter()
+                .flat_map(|(part, n)| std::iter::repeat_n(part, n))
+                .collect();
+            crate::spawning::Body::new(&parts).expect("body")
+        };
+        SquadPlan {
+            shape: Shape::Duo,
+            attacker: body(Part::Attack),
+            healer: body(Part::Heal),
+            boosts: super::super::boosts::Boosts {
+                tough: Some(tough),
+                attack: None,
+                heal: None,
+                moves: None,
+            },
+            fire: 0,
+            repair: 0,
+            first_loss: 0,
+            loss: 0,
+            heal: 0,
+            attack: 0,
+            minerals: 0,
+            energy: 0,
+            ticks: 0,
+            breach: None,
+        }
+    }
+
+    /// A member's body as read: `body` with its TOUGH parts carrying `boost`.
+    fn tough_read(body: &crate::spawning::Body, boost: Option<ResourceType>) -> Vec<BodyPartRead> {
+        body.parts()
+            .iter()
+            .map(|&part| BodyPartRead {
+                part,
+                boost: boost.filter(|_| part == Part::Tough),
+            })
+            .collect()
+    }
+
+    /// The home's labs module read on a tick ([`boost_tick`]): the terminal's stock of one
+    /// compound, and the first lab's amount of it and energy (the other two labs empty).
+    #[derive(Clone, Copy)]
+    struct HomeRead {
+        compound: ResourceType,
+        terminal: u32,
+        lab: u32,
+        lab_energy: u32,
+    }
+
+    /// One tick of a duo's boost phase at `home` (owned at level 8), for the plan-level tests
+    /// of ADR-058 amendment 2: the attacker and the healer at home with their bodies as read,
+    /// the home's terminal and 3 labs, and a lab hauler carrying `cargo` (its amount, and its
+    /// type, `None` as the snapshot gives it on a tick the labs module does not read the home).
+    /// With `read`, the labs module's read of the home.
+    fn boost_tick(
+        time: u32,
+        home: RoomName,
+        target: RoomName,
+        members: [&[BodyPartRead]; 2],
+        read: Option<HomeRead>,
+        cargo: (u32, Option<ResourceType>),
+    ) -> Snapshot {
+        use crate::snapshot::{BodyRead, CreepRow, CreepStore, LabTerminal, StructureStatic};
+        use crate::spawning::Identity;
+        use rustedscreep_consts::{CARRY_CAPACITY, TERMINAL_CAPACITY};
+        let mut snap = Snapshot::default();
+        snap.begin(TickContext::from_raw(time, 20, 500.0, 10_000));
+        snap.rooms
+            .push(home, crate::snapshot::Controller::Mine { level: 8 });
+        let creep = |pos: Position| CreepRow {
+            pos,
+            my: true,
+            spawning: false,
+            fatigue: 0,
+        };
+        for (i, (role, parts)) in [Role::Attacker, Role::Healer]
+            .into_iter()
+            .zip(members)
+            .enumerate()
+        {
+            let n = u8::try_from(i).expect("two");
+            let identity = Identity {
+                role,
+                home,
+                remote: Some(target),
+                serial: u64::from(n) + 1,
+            };
+            snap.creeps
+                .push_named(
+                    ObjectKey(100 + u128::from(n)),
+                    creep(at(home, 20 + n, 21)),
+                    || Some(identity),
+                )
+                .expect("member");
+            let r = snap.creeps.len() - 1;
+            snap.creeps.set_body(r, BodyRead::of(parts).expect("body"));
+        }
+        let hauler = Identity {
+            role: Role::LabHauler,
+            home,
+            remote: None,
+            serial: 3,
+        };
+        snap.creeps
+            .push_named(ObjectKey(110), creep(at(home, 28, 22)), || Some(hauler))
+            .expect("hauler");
+        let r = snap.creeps.len() - 1;
+        snap.creeps.set_store(
+            r,
+            CreepStore {
+                energy: 0,
+                capacity: 10 * CARRY_CAPACITY,
+                other: cargo.0,
+                other_kind: cargo.1,
+            },
+        );
+        let terminal_at = at(home, 30, 24);
+        let terminal = snap
+            .structures
+            .push(ObjectKey(120), || {
+                Ok(StructureStatic {
+                    kind: StructureType::Terminal,
+                    pos: terminal_at,
+                })
+            })
+            .expect("terminal");
+        if let Some(r) = read {
+            snap.labs.push(home);
+            assert!(snap.labs.set_terminal(LabTerminal {
+                handle: terminal,
+                at: terminal_at,
+                free: TERMINAL_CAPACITY - r.terminal,
+                energy: 0,
+            }));
+            snap.labs.set_stock(home, r.compound, r.terminal);
+        }
+        for i in 0..3u8 {
+            let pos = at(home, 24 + i, 20);
+            let lab = snap
+                .structures
+                .push(ObjectKey(130 + u128::from(i)), || {
+                    Ok(StructureStatic {
+                        kind: StructureType::Lab,
+                        pos,
+                    })
+                })
+                .expect("lab");
+            let row = u32::try_from(snap.structures.len() - 1).expect("small");
+            if let Some(r) = read {
+                let (amount, energy) = if i == 0 {
+                    (r.lab, r.lab_energy)
+                } else {
+                    (0, 0)
+                };
+                assert!(snap.labs.push_lab(LabState {
+                    handle: lab,
+                    row,
+                    at: pos,
+                    kind: (amount > 0).then_some(r.compound),
+                    amount,
+                    cooldown: 0,
+                    energy,
+                }));
+            }
+        }
+        snap.finish();
+        snap
+    }
+
+    /// One tick of the two plan-level tests: `begin` for the sorties and the labs, then `plan`.
+    /// The budget is new (no threat), the atlas has no entry for the target (no bar), and the
+    /// ally list is loaded empty.
+    fn boost_step(sorties: &mut Sorties, labs: &mut Labs, snap: &Snapshot, cfg: &OffenseConfig) {
+        let mut allies = Allies::default();
+        allies
+            .loaded(crate::signing::RecordLoad::Empty)
+            .expect("empty");
+        let mut spawner = Spawner::default();
+        spawner.begin(snap, &crate::config::SPAWN_MMO);
+        sorties.begin(snap, cfg);
+        labs.begin(snap, &crate::config::LABS_MMO);
+        sorties.plan(
+            snap,
+            &mut OffenseBudget::default(),
+            &Atlas::default(),
+            &allies,
+            labs,
+            &mut spawner,
+            true,
+            true,
+            cfg,
+        );
+    }
+
+    /// Whether this tick's `plan` aborted a sortie, and why.
+    fn aborted(sorties: &Sorties) -> Option<Abort> {
+        sorties.events().iter().find_map(|e| match e {
+            SortieEvent::Aborted { why, .. } => Some(*why),
+            _ => None,
+        })
+    }
+
+    /// ADR-058 amendment 2, through `Sorties::plan`: once a member is boosted, the lab's load
+    /// for the lab hauler is what the other member still takes, and a home whose stock was
+    /// exactly the plan's does not read short; once both are, the sortie goes on to its
+    /// approach. Before the amendment the load stayed whole, so the lab read short of it again,
+    /// and the stock check aborted the sortie on the first boost.
+    ///
+    /// Uses: rustedscreep_consts::{LAB_BOOST_MINERAL, LAB_BOOST_ENERGY}.
+    #[test]
+    fn a_partial_boost_leaves_the_rest_of_the_load_and_no_shortage() {
+        let home = room("E2N2");
+        let target = room("E3N2");
+        let now = 3_000_000;
+        let cfg = OffenseConfig {
+            enabled: true,
+            ..crate::config::OFFENSE_MMO
+        };
+        let xgho2 = ResourceType::CatalyzedGhodiumAlkalide;
+        let plan = tough_duo(xgho2);
+        let attacker_tough = u32::try_from(plan.attacker.count(Part::Tough)).expect("small");
+        let all = plan.parts(Part::Tough);
+        let a0 = tough_read(&plan.attacker, None);
+        let h0 = tough_read(&plan.healer, None);
+        let a1 = tough_read(&plan.attacker, Some(xgho2));
+        let h1 = tough_read(&plan.healer, Some(xgho2));
+        let mut sorties = Sorties::default();
+        let mut labs = Labs::default();
+        sorties.begin(
+            &boost_tick(now, home, target, [&a0, &h0], None, (0, None)),
+            &cfg,
+        );
+        let s = sorties.list.first_mut().expect("the rebuilt sortie");
+        s.phase = Phase::Boost;
+        s.since = now;
+        s.plan = Some(plan);
+        let phase = |sorties: &Sorties| sorties.list.first().map(|s| s.phase);
+        let load = |sorties: &Sorties| {
+            sorties
+                .boosts()
+                .iter()
+                .map(|(_, b)| (b.compound, b.units, b.energy))
+                .collect::<Vec<_>>()
+        };
+        // The home holds exactly the plan: its whole load in the first lab, nothing in the
+        // terminal.
+        let read = |parts: u32| HomeRead {
+            compound: xgho2,
+            terminal: 0,
+            lab: parts * LAB_BOOST_MINERAL,
+            lab_energy: parts * LAB_BOOST_ENERGY,
+        };
+        let snap = boost_tick(
+            now + 1,
+            home,
+            target,
+            [&a0, &h0],
+            Some(read(all)),
+            (0, None),
+        );
+        boost_step(&mut sorties, &mut labs, &snap, &cfg);
+        assert_eq!(aborted(&sorties), None);
+        assert_eq!(phase(&sorties), Some(Phase::Boost));
+        assert_eq!(
+            load(&sorties),
+            [(xgho2, all * LAB_BOOST_MINERAL, all * LAB_BOOST_ENERGY)]
+        );
+        // The attacker boosted: the lab used its share, and the load is the healer's.
+        let left = all - attacker_tough;
+        let snap = boost_tick(
+            now + 2,
+            home,
+            target,
+            [&a1, &h0],
+            Some(read(left)),
+            (0, None),
+        );
+        boost_step(&mut sorties, &mut labs, &snap, &cfg);
+        assert_eq!(aborted(&sorties), None, "a partial boost reads short");
+        assert_eq!(phase(&sorties), Some(Phase::Boost));
+        assert_eq!(
+            load(&sorties),
+            [(xgho2, left * LAB_BOOST_MINERAL, left * LAB_BOOST_ENERGY)]
+        );
+        // Both boosted, the lab empty: on to the approach.
+        let snap = boost_tick(now + 3, home, target, [&a1, &h1], Some(read(0)), (0, None));
+        boost_step(&mut sorties, &mut labs, &snap, &cfg);
+        assert_eq!(aborted(&sorties), None);
+        assert_eq!(phase(&sorties), Some(Phase::Approach));
+    }
+
+    /// ADR-058 amendment 2, through `Sorties::plan`: a load the lab hauler carries counts as the
+    /// home's stock, and on a tick the labs module does not read the home (the snapshot then
+    /// gives the cargo no type) the stock check keeps its last answer. On the next read, a load
+    /// that is really gone reads short and aborts the sortie.
+    ///
+    /// Uses: rustedscreep_consts::LAB_BOOST_MINERAL.
+    #[test]
+    fn a_load_in_transit_does_not_read_short() {
+        let home = room("E2N2");
+        let target = room("E3N2");
+        let now = 3_000_000;
+        let cfg = OffenseConfig {
+            enabled: true,
+            ..crate::config::OFFENSE_MMO
+        };
+        let xgho2 = ResourceType::CatalyzedGhodiumAlkalide;
+        let plan = tough_duo(xgho2);
+        let units = plan.parts(Part::Tough) * LAB_BOOST_MINERAL;
+        let a0 = tough_read(&plan.attacker, None);
+        let h0 = tough_read(&plan.healer, None);
+        let mut sorties = Sorties::default();
+        let mut labs = Labs::default();
+        sorties.begin(
+            &boost_tick(now, home, target, [&a0, &h0], None, (0, None)),
+            &cfg,
+        );
+        let s = sorties.list.first_mut().expect("the rebuilt sortie");
+        s.phase = Phase::Boost;
+        s.since = now;
+        s.plan = Some(plan);
+        let phase = |sorties: &Sorties| sorties.list.first().map(|s| s.phase);
+        // The terminal and the labs empty: the whole load is on the hauler.
+        let empty = HomeRead {
+            compound: xgho2,
+            terminal: 0,
+            lab: 0,
+            lab_energy: 0,
+        };
+        let snap = boost_tick(
+            now + 1,
+            home,
+            target,
+            [&a0, &h0],
+            Some(empty),
+            (units, Some(xgho2)),
+        );
+        boost_step(&mut sorties, &mut labs, &snap, &cfg);
+        assert_eq!(
+            aborted(&sorties),
+            None,
+            "the load on the hauler is not counted"
+        );
+        assert_eq!(phase(&sorties), Some(Phase::Boost));
+        // A tick the home is not read: the cargo has no type, and the last answer stands.
+        let snap = boost_tick(now + 2, home, target, [&a0, &h0], None, (units, None));
+        boost_step(&mut sorties, &mut labs, &snap, &cfg);
+        assert_eq!(
+            aborted(&sorties),
+            None,
+            "a cargo of a type not read is short"
+        );
+        assert_eq!(phase(&sorties), Some(Phase::Boost));
+        // Read again with the load gone from the hauler and found nowhere: short, abort.
+        let snap = boost_tick(now + 3, home, target, [&a0, &h0], Some(empty), (0, None));
+        boost_step(&mut sorties, &mut labs, &snap, &cfg);
+        assert_eq!(
+            aborted(&sorties),
+            Some(Abort::Short {
+                compound: xgho2,
+                missing: units
+            })
+        );
+        assert_eq!(phase(&sorties), Some(Phase::Leave));
+    }
 }
