@@ -21,12 +21,12 @@ such as `RoomName` and `Position`, come in through
 
 ## Status
 
-Version 0.3. This is the bot's own logic, published so that each release's source is on crates.io. It is not a
+Version 1.0. This is the bot's own logic, published so that each release's source is on crates.io. It is not a
 stable library, and its API changes from one version to the next.
 
 The bot is built in phases (the
-[roadmap](https://github.com/jabbott-iii/rustedscreep/blob/main/docs/ROADMAP.md) has P0 to P12). What is built, from
-P1 to P10:
+[roadmap](https://github.com/jabbott-iii/rustedscreep/blob/main/docs/ROADMAP.md) has P0 to P12, all of them
+passed). What is built, from P1 to P12:
 
 - **The scheduler:** three CPU tiers chosen by the bucket (the CPU that earlier ticks left unused, which the game banks
   for later), a per-tick budget, and heavy jobs time-sliced (spread over several ticks).
@@ -59,17 +59,22 @@ P1 to P10:
 - **Offense:** energy and CPU budgets, targets ranked with an ally list, squad formations, boost plans sized from the
   target's towers, a combat simulation that judges each attack before it launches, a state machine that runs each
   squad from staging to leaving, and a nuker timed with the squads.
+- **The siege breaker:** one creep of TOUGH, WORK, and MOVE parts that dismantles its way to the nearest economy
+  structure (a spawn, extension, storage, lab, or another structure a colony runs on) under tower fire. A body solver
+  sizes it against the target's towers, and survival rules pull it out when its WORK parts or its armor are gone, its
+  strikes stall, or it would not outlast the towers. Each breaker's run ends in a telemetry report of its cost
+  against the damage it did.
+- **Debugging:** a log line for each strike, fall, and loss in a fight, and the text of the room-view overlays that a
+  build with rustedscreep-wasm's `visuals` feature draws for the squads, a breaker's target, and their paths.
 - **The rest:** the controller signer, the binary formats the bot keeps in RawMemory segments (strings the game stores
   between ticks), the runtime config and its server profiles, the constants self-check, and the profiler's math.
-
-Not yet: the siege breaker (P11), a creep built to dismantle structures under tower fire, and visuals (P12).
 
 ## Usage
 
 ```toml
 [dependencies]
-rustedscreep-core = "0.3"
-rustedscreep-consts = "0.3"
+rustedscreep-core = "1.0"
+rustedscreep-consts = "1.0"
 ```
 
 The functions take the game's constants and types from rustedscreep-consts, so add it too.

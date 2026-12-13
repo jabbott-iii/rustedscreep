@@ -11,15 +11,24 @@ the game rations each player's CPU time per tick, so CPU spent on wasted work is
 
 ## Status
 
-Version 0.3. The bot is built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
-shard3 of the official MMO server, with 20 CPU per tick (the limit of an account without a subscription). Phases P0
-to P10 have passed. P10, offense, is live on shard3. Its exit gate (the evidence that closes a phase) passed on its
-native tests, and its live check, an attack that fights, waits for the first squad that reaches one (ADR-060): the
-first squads aborted because their target room was in safe mode (a period in which other players' creeps cannot harm
-anything in the room), and the other rooms in reach have towers that no squad holds without boosts (mineral compounds
-that strengthen body parts), which the test room cannot make yet. Most of P9's late-game features, and the nuker,
-wait for higher room levels, or more rooms, than the test room has.
-[`docs/STATUS.md`](docs/STATUS.md) has the details.
+Version 1.0. The bot was built one phase of the [roadmap](docs/ROADMAP.md) at a time, P0 to P12, and tested live on
+shard3 of the official MMO server, with 20 CPU per tick (the limit of an account without a subscription). All thirteen
+phases have passed, the last (P12) on 2026-12-13, so the roadmap's core track is complete. A phase closes when its
+exit gate passes: a list of checks, each with recorded evidence.
+
+Some of it has been checked only by native tests and sandbox runs, because the test room has not met the situation
+live:
+
+- **No squad has fought yet.** The first squads aborted because their target room was in safe mode (a period in which
+  other players' creeps cannot harm anything in the room), and the other rooms in reach have towers that no squad
+  holds without boosts (mineral compounds that strengthen body parts), which the test room cannot make yet. The siege
+  breaker's live run was skipped.
+- **Most of P9's late-game features, and the nuker,** wait for higher room levels, or more rooms, than the test room
+  has.
+
+The optional tracks for private and Seasonal servers ([`ROADMAP_PRIVATE.md`](docs/ROADMAP_PRIVATE.md),
+[`ROADMAP_SEASONAL.md`](docs/ROADMAP_SEASONAL.md)) have not started. [`docs/STATUS.md`](docs/STATUS.md) has the
+details.
 
 What it does today:
 
@@ -39,7 +48,11 @@ What it does today:
   target with no further approval, so an attack hits a real player: turn it off with
   `rustedscreep.configSet("offense.enabled", false)`. At RCL8 it also builds a nuker (a structure that fires a nuke
   at a room in range) and fires it only at a ranked target that a squad cannot take without one, with a squad timed
-  to arrive after the nuke lands.
+  to arrive after the nuke lands. It also sends a siege breaker (P11): one armored creep that dismantles its way to the
+  nearest economy structure (a spawn, extension, storage, lab, or another structure a colony runs on) under tower
+  fire, sized by a body solver against the target's towers, and pulled out when it would not survive. At most one
+  breaker is out at a time, 5000 ticks apart (`breaker.max_active`, `breaker.cooldown_ticks`). Every strike, fall,
+  and loss in a fight gets a log line.
 - **Defends:** it assesses each hostile creep from its body and boosts, and its towers fire, focused by a combat
   simulation, and heal. When the towers cannot win, it spawns ranged defenders. It activates safe mode (a period in
   which other players' creeps cannot harm anything in the room) when a core structure would fall or an enemy claimer
@@ -56,8 +69,11 @@ What it does today:
   cannot use into pixels (an account resource the market trades).
 - **Trades on the market** (on by default, `market.enabled`): from a room with a terminal it buys each of the seven
   base minerals up to 3000 units, which the labs need, and sells any above 30000, within price, volume, and credit
-  limits. It spends credits, so check the limits for your account, or turn it off with
-  `rustedscreep.configSet("market.enabled", false)`.
+  limits. Below 500 units of a base mineral, the least the labs start a reaction with, it buys at any price, held back
+  only by the credit floor, the credits a purchase must leave in the account (`market.buy_needed`,
+  `market.credit_floor`). It also sells commodities, such as the factory's bars, at no less than
+  80% of their recent median price, and has its haulers bring the energy a deal needs. It spends credits, so check
+  the limits for your account, or turn it off with `rustedscreep.configSet("market.enabled", false)`.
 - **Signs controllers** in reach with a link to this repository.
 - **Spends CPU by tiers.** Critical work (spawning, defense, and harvesting) always runs. Standard work (hauling,
   upgrading, building, and moving the squads) stops when the bucket (the CPU the game banks from earlier ticks) is
@@ -68,13 +84,14 @@ What it does today:
 Built but off by default (see [Settings](#settings)):
 
 - the storage: the planner can place it, but `planner.storage` is off;
+- room visuals (P12): debug overlays in the game's room view of the squads, a siege breaker's target, and their
+  paths. They are drawn only by a build with the `visuals` feature (`npm run stage -- --features visuals`); the
+  released files are a plain build without them.
 
 Not built yet:
 
 - power creeps in attacks: P10's optional part was scoped to the nuker alone, so power creeps keep the late-game
-  work P9 gave them;
-- the siege breaker (P11), a creep built to dismantle structures under tower fire;
-- room visuals and the final debug tools (P12).
+  work P9 gave them.
 
 ## Run it on the MMO
 
@@ -97,8 +114,8 @@ uploads that folder's files, so a push is a deploy.
 3. **Make `default` the active branch,** since that is the branch the sync writes.
 
 The code runs within seconds of a push. Every push to `main` reloads the code, even one that leaves `deploy/` as it
-was: the game discards the bot's JavaScript environment (a global reset), and the next tick compiles the wasm again,
-for about 17 CPU from the bucket.
+was: the game discards the bot's JavaScript environment (a global reset), and the next tick unpacks and compiles
+the wasm again, for about 115 to 125 CPU from the bucket (the last two deploys' boot ticks).
 
 ### With the files of a release
 
@@ -172,8 +189,8 @@ change it and build the bot yourself.
 ## What it uses in your account
 
 - **A whole code branch.** The GitHub link deletes any module that is not in `deploy/`.
-- **RawMemory segments 94 to 99** (the game's numbered strings that survive between ticks): the atlas of rooms near
-  its homes (94), the signer's record (95),
+- **RawMemory segments 92 to 99** (the game's numbered strings that survive between ticks): the siege breakers'
+  telemetry (92), the ally list (93), the atlas of rooms near its homes (94), the signer's record (95),
   the base planner's record (96), the settings (97), a self-test (98), and the profiler's statistics (99, in a
   profiler build only).
 - **Almost none of `Memory`.** The bot never reads `Memory` (the game's JSON store, which costs CPU to parse) for its

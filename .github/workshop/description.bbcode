@@ -6,8 +6,8 @@ It grows its colony as fast as the game allows, at the lowest CPU per tick (one 
 [list]
 [*]Version {{VERSION}}, build {{BUILD}}. Release notes and file checksums: [url={{REPO}}/releases/tag/{{TAG}}]{{TAG}} on GitHub[/url].
 [*]Source code, roadmap, and status: [url={{REPO}}]{{REPO}}[/url]. MIT license.
-[*]Roadmap phases P0 to P10 have passed: the economy, the base planner, remote mining, defense, expansion, the late game, and offense.
-Offense's live check, an attack that fights, waits for the first squad that reaches one. The siege breaker (P11) and room visuals (P12) are not built yet.
+[*]All of the roadmap's phases, P0 to P12, have passed: the economy, the base planner, remote mining, defense, expansion, the late game, offense, the siege breaker, and the debug tools.
+No squad has fought live yet: the first squads found their target in safe mode, and the other rooms in reach have towers that no squad holds without boosts.
 [*]Offense is on by default: the bot attacks rooms that other players hold near its own, except the players on its ally list.
 Add one with rustedscreep.allies('add', 'name'), or turn attacks off with rustedscreep.configSet('offense.enabled', false).
 [*]Built and tested on the official MMO, shard3. It has not run on a private server yet:
@@ -66,7 +66,7 @@ Whether a private server loads this item as a Workshop bot has not been tested y
 [h3]Late game[/h3]
 [list]
 [*]Mineral mining, lab reactions for boost compounds, the factory, and terminal balancing between rooms.
-[*]Market trades of the base minerals with price, stock, and credit limits (on by default; it spends credits, so check the limits or turn it off).
+[*]Market trades of the base minerals with price, stock, and credit limits; a mineral the labs are short of is bought at any price the credit floor allows, and surplus commodities sell at no less than 80% of their recent median price (on by default; it spends credits, so check the limits or turn it off).
 [*]Power processing, a power creep operator, and pixels made from a full bucket.
 [/list]
 [h3]Offense[/h3]
@@ -76,6 +76,8 @@ Whether a private server loads this item as a Workshop bot has not been tested y
 [*]Duo and quad squads that move in formation, with boosts planned from the target's towers, and a combat simulation that must approve each attack before it launches.
 [*]Each squad stages, boosts, approaches, breaks through the ramparts, and clears, then walks home to be recycled, and aborts when the fight stops paying.
 [*]A nuker at room level 8, fired only at a target a squad cannot take without it, with a squad timed to arrive after it lands.
+[*]A siege breaker: one armored creep that dismantles its way to the nearest economy structure under tower fire, sized against the target's towers and pulled out when it would not survive, with a report of its cost against the damage it did.
+[*]A log line for each strike, fall, and loss in a fight, and debug overlays in the room view in a build with the visuals feature.
 [/list]
 [h3]Also[/h3]
 [list]
