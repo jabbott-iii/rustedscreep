@@ -268,7 +268,7 @@ Modules:
   live MMO checks) and links to the optional tracks' sections.
 - [x] VERIFICATION_LOG closing list of remaining unverified items and manual checks.
 
-**Gate:**
-- [ ] The CPU and bucket comparison against the naive baseline is documented with its method.
-- [ ] Every threshold in `config.rs` is documented.
-- [ ] `/check` is green.
+**Gate:** passed 2026-12-13 (its naive comparison the P2 gate's run, on the user's decision).
+- [x] The CPU and bucket comparison against the naive baseline is documented with its method.
+- [x] Every threshold in `config.rs` is documented.
+- [x] `/check` is green.
