@@ -266,7 +266,7 @@ Modules:
 - [x] RoomVisual (the game's API for drawing in a room's view) overlays for squads, breaker targets, and paths (`visuals` feature, Optional tier). Combat logs.
 - [x] `docs/ARCHITECTURE.md`, `docs/TEST_PLAN.md`, and `docs/TUNING.md` complete. TEST_PLAN covers the core evidence (unit, native scenario, and
   live MMO checks) and links to the optional tracks' sections.
-- [ ] VERIFICATION_LOG closing list of remaining unverified items and manual checks.
+- [x] VERIFICATION_LOG closing list of remaining unverified items and manual checks.
 
 **Gate:**
 - [ ] The CPU and bucket comparison against the naive baseline is documented with its method.
