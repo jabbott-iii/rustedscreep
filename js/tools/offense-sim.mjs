@@ -65,7 +65,7 @@
 // npm run check runs it (row 35); standalone: node js/tools/offense-sim.mjs [dir].
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { ROOT } from './lib/common.mjs';
+import { ROOT, escapeRegExp } from './lib/common.mjs';
 import { crc32 } from './lib/crc32.mjs';
 import { IDS, findFiltered, FIND_HOSTILE_CREEPS, makeStore, packPos, sceneAt } from './lib/world.mjs';
 import { ATLAS_SEGMENT, CONFIG_SEGMENT, ENGINE_CONSTANTS, commandResults, configRecord, simulate } from './smoke.mjs';
@@ -394,7 +394,7 @@ const carol = targetLine(RESERVED);
 assert(bob.score > carol.score, `run E: the setup wants Bob's room to score higher (${bob.score} against ${carol.score})`);
 const bestLines = eOwn.filter((l) => l.startsWith('rustedscreep offense: '));
 assert.equal(bestLines.length, 3, `run E: offense lines ${JSON.stringify(bestLines)}`);
-const bestRe = (t) => new RegExp(`^rustedscreep offense: best target ${t.head.replace(/[()]/g, '\\$&')}( \\d+ more ticks)?, ${t.rest.replace(/[()%]/g, '\\$&')}\\d+ ticks ago\\)$`);
+const bestRe = (t) => new RegExp(`^rustedscreep offense: best target ${escapeRegExp(t.head)}( \\d+ more ticks)?, ${escapeRegExp(t.rest)}\\d+ ticks ago\\)$`);
 assert.match(bestLines[0], bestRe(carol), 'run E: the first best');
 // 6. The ally edit: its answer, its record, and the next ranking.
 const answer = commandResults(e, 'rustedscreep.allies("add", "CAROL")');
