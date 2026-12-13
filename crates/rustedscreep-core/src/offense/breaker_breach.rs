@@ -31,7 +31,7 @@
 //!
 //! SPEC §4b: "dismantle the blocking rampart first, then the structure". The breaker strikes the
 //! first structure, in the plan's order, that must fall and stands within range 1 of it (`dismantle`
-//! reaches the 8 tiles around the breaker and its own, V593, V595). So a rampart over a wall falls
+//! reaches the 8 tiles around the breaker and its own, V626, V628). So a rampart over a wall falls
 //! before the wall, and the target's rampart before the target: a rampart takes every strike at
 //! what stands under it until it falls (V520).
 //!
@@ -60,7 +60,7 @@
 //! `move` has no entry in the engine's intent-priority table, and `dismantle` is blocked only by
 //! `attackController`, `rangedHeal`, and `heal` (V44 to V46), none of which a breaker orders. The
 //! engine moves every creep only after the tick's other intents (V48), and `dismantle` checks its
-//! range in the intent's processing (V595), so a strike lands from the tile the breaker stood on at
+//! range in the intent's processing (V628), so a strike lands from the tile the breaker stood on at
 //! the tick's start, even on the tick it steps away.
 //!
 //! The breaker steps onto the way's next tile when its fatigue is 0 and nothing that must fall

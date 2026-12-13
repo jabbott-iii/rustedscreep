@@ -168,8 +168,8 @@ pub enum CreepIntent {
     },
     /// `dismantle(structure)` by a siege breaker (P11.5, ADR-065) on a structure of its target
     /// room: another player's structure whose type has a `CONSTRUCTION_COST` entry, a wall or a
-    /// container (V593, V594). A rampart on the target's tile takes the hit (V520). Range 1 (V593,
-    /// V595).
+    /// container (V626, V627). A rampart on the target's tile takes the hit (V520). Range 1 (V626,
+    /// V628).
     Dismantle {
         target: ObjectHandle,
     },
@@ -850,7 +850,7 @@ const fn accepts_object(intent: &CreepIntent, kind: ObjectKind) -> bool {
             ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
         ),
         // A type with no `CONSTRUCTION_COST` entry (a power bank, an invader core, a keeper lair,
-        // a portal) is ERR_INVALID_TARGET (V593, V594).
+        // a portal) is ERR_INVALID_TARGET (V626, V627).
         CreepIntent::Dismantle { .. } => match kind {
             ObjectKind::Hostile(k) => k.construction_cost().is_some(),
             ObjectKind::Wall | ObjectKind::Container => true,
@@ -1176,7 +1176,7 @@ mod tests {
     }
 
     /// P11.5 (ADR-065): `dismantle` takes another player's structure whose type has a
-    /// `CONSTRUCTION_COST` entry, a wall or a container, within range 1 (V593 to V595), and refuses
+    /// `CONSTRUCTION_COST` entry, a wall or a container, within range 1 (V626 to V628), and refuses
     /// a power bank (no `CONSTRUCTION_COST`) and a source; it shares no slot with `attack`.
     #[test]
     fn a_dismantle_takes_what_the_game_takes() {
@@ -1834,7 +1834,7 @@ mod tests {
                         kind,
                         ObjectKind::Hostile(_) | ObjectKind::Wall | ObjectKind::Container
                     ),
-                    // P11.5: likewise, but only a type with a `CONSTRUCTION_COST` (V594).
+                    // P11.5: likewise, but only a type with a `CONSTRUCTION_COST` (V627).
                     CreepIntent::Dismantle { .. } => match kind {
                         ObjectKind::Hostile(k) => k.construction_cost().is_some(),
                         ObjectKind::Wall | ObjectKind::Container => true,

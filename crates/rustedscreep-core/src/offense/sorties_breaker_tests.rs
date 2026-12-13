@@ -1,7 +1,7 @@
 //! Tests of the siege breaker's launch controller and its sortie (P11.5, ADR-065): the launch's
 //! cap, cooldown and gates, the judgment before it goes in, the checks on entering, and a breaker
 //! that breaches, dismantles its target, and walks out the way it came, played tick by tick
-//! against a model of the engine's `move` and `dismantle` (V48, V151, V593 to V595); and the
+//! against a model of the engine's `move` and `dismantle` (V48, V151, V626 to V628); and the
 //! report each sortie ends with (P11.6, ADR-066). Expected values come from the constants and the
 //! config.
 
@@ -488,7 +488,7 @@ impl World {
                         let hits = self.spawn.expect("a dismantle hits the spawn");
                         assert!(
                             Tile::of(*at).range(Tile::new(SPAWN.0, SPAWN.1).expect("tile")) <= 1,
-                            "a dismantle within range 1 (V593)"
+                            "a dismantle within range 1 (V626)"
                         );
                         self.spawn = hits.checked_sub(dismantle).filter(|&h| h > 0);
                     }

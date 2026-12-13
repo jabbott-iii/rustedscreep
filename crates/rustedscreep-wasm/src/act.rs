@@ -81,7 +81,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = attack)]
     fn attack(this: &Actor, target: &JsValue) -> Result<f64, JsValue>;
 
-    /// `dismantle(target)` (P11.5, ADR-065, V593 to V595): a structure in a siege breaker's target
+    /// `dismantle(target)` (P11.5, ADR-065, V626 to V628): a structure in a siege breaker's target
     /// room. Bound on the plain JS object, as `attack` is, since the crate's typed bound
     /// (`Dismantleable`) needs the target's type at compile time (V600).
     #[wasm_bindgen(method, catch, js_name = dismantle)]

@@ -4,7 +4,7 @@
 //! `breaker.stuck_ticks`, never bare literals, except the tiles of each scenario.
 //!
 //! [`World`] plays the engine's side: a strike lands from the breaker's tile at the tick's start and
-//! hits the rampart on the struck structure's tile first (V48, V520, V595), a structure at 0 hits is
+//! hits the rampart on the struck structure's tile first (V48, V520, V628), a structure at 0 hits is
 //! gone, and a step lands unless something blocks the tile (V52, V313). The movement's grid is
 //! stale: it is built once and rebuilt only on [`World::rescan`], as the movement's scan is. Each
 //! whole read gives every structure a new handle, as the snapshot does to those a read left out.
@@ -24,7 +24,7 @@ use crate::movement::{CostGrid, Footprint, TerrainGrid, Tile, structure_footprin
 use StructureType as S;
 
 /// The ticks the breaker at [`DISMANTLE`] takes to break `hits` (`dismantle.js`, `Math.min(power,
-/// hits)`, V595).
+/// hits)`, V628).
 fn ticks(hits: u32) -> usize {
     hits.div_ceil(DISMANTLE) as usize
 }

@@ -92,7 +92,7 @@ fn steps(n: u64) -> u64 {
 
 /// What breaking one structure of `hits` costs at [`DISMANTLE`]: its ticks, each a plain step. A
 /// strike does at most the struck structure's hits (`dismantle.js`, `Math.min(power, hits)`,
-/// V595), so each structure's ticks round up on their own.
+/// V628), so each structure's ticks round up on their own.
 fn broken(hits: u32) -> u64 {
     steps(u64::from(hits).div_ceil(u64::from(DISMANTLE)))
 }
@@ -360,7 +360,7 @@ fn the_way_breaks_through_where_it_is_cheapest() {
 
 /// A rampart over a wall in the way: both fall in turn, the rampart first, and each one's ticks
 /// round up on its own, since what is left of the tick that breaks the rampart is lost
-/// (`Math.min(power, hits)`, V595).
+/// (`Math.min(power, hits)`, V628).
 #[test]
 fn stacked_barriers_round_each_one() {
     let mut h = Handles::new();
@@ -393,7 +393,7 @@ fn stacked_barriers_round_each_one() {
 }
 
 /// A tile with anything that blocks the way and cannot be dismantled (an invader core, which has
-/// no build cost, V594) has no way through, though a rampart over it can be broken.
+/// no build cost, V627) has no way through, though a rampart over it can be broken.
 #[test]
 fn an_unbreakable_blocker_under_a_rampart_has_no_way() {
     let mut h = Handles::new();
@@ -627,7 +627,7 @@ fn posts() {
     assert_eq!(tiles, vec![got.post]);
 }
 
-/// Whether the engine lets the breaker dismantle `x` (V593 to V595): hits to lose and a build
+/// Whether the engine lets the breaker dismantle `x` (V626 to V628): hits to lose and a build
 /// cost, written here from the rows rather than taken from the module.
 fn dismantlable(x: &Building) -> bool {
     x.hits > 0 && x.kind.construction_cost().is_some()

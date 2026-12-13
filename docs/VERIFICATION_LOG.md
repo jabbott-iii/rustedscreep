@@ -112,9 +112,9 @@ its scouts have seen (segment 94). A summarizing fetch is a read through a web t
 the file's exact text. An intent is a game action the bot orders; each accepted one but `say` and `pull` is billed
 0.2 CPU (V34).
 
-A note on citing rows: V593, V594 and V595 each name two rows, the release image's rows of 2026-12-03 in section N and
-the siege breaker's `dismantle` rows of 2026-12-05 in section R. The code and docs cite both sets. Until one set is
-renumbered, name the section with the number (for example "V595 in section R").
+A note on row numbers: the siege breaker's three `dismantle` rows of 2026-12-05 (section R) were first numbered V593 to
+V595, which the release image's rows of 2026-12-03 (section N) already held. On 2026-12-13 they became V626 to V628,
+and the code and docs that cite them were changed with them; V593 to V595 now name only the release rows.
 
 ### E.1 Checks to run by hand now
 
@@ -182,8 +182,8 @@ comes.
   MMO"). V179 (inferred for the MMO): each player's intents run together, so every tower repair of a tick lands on the
   same side of another player's strike. ADR-057 amendment 1's simulation and ADR-061 amendment 1's latest fall rely on
   it. Check: the room's event log, after verifying that the log lists events in processing order and answers for a
-  room the bot only sees. Also `dismantle`'s game side and processor (V593 and V595 in section R, summarizing fetches)
-  and the types it accepts (V594 in section R, inferred from V235's list).
+  room the bot only sees. Also `dismantle`'s game side and processor (V626 and V628, summarizing fetches) and the
+  types it accepts (V627, inferred from V235's list).
 - **A `visuals` build during a sortie** (TEST_PLAN §8, "Debug overlays and the combat log"; staged only when the user
   names `mmo`). Inferred: the MMO's backend collects and keeps a room's drawings as the open-source driver does (V622),
   and a drawing in a room the player cannot see is kept (V621). The bot draws only where a sortie's member stands or its
@@ -254,9 +254,9 @@ comes.
     inferred; that the SteamCMD image's gzip 1.10 passes a plain (not gzip) login through, as gzip 1.12 does (V597,
     inferred); and Valve's own Steam Guard guidance for SteamCMD, unread (V320). Check: the item page shows the headings
     and lists, and a private test item with a `\n` in its description shows whether SteamCMD turns it into a line break.
-  - The container image: that the runner's Docker Engine 28 uses the classic image store (V593 in section N), that
-    `source` and `licenses` need index annotations (V594 in section N, so both forms are set), that `rewrite-timestamp`
-    works with the `registry` and `oci` outputs and two builds of one commit give one digest (V595 in section N), and
+  - The container image: that the runner's Docker Engine 28 uses the classic image store (V593), that
+    `source` and `licenses` need index annotations (V594, so both forms are set), that `rewrite-timestamp`
+    works with the `registry` and `oci` outputs and two builds of one commit give one digest (V595), and
     that `packages: write` is enough for the first push (V596). All inferred; the image was not built here (docker needs
     root on this machine), and no `image` job's log is recorded. Check: the next release's `image` log (the pushed
     digest), `docker buildx imagetools inspect --raw` on the version tag (the two platforms and the annotations), and
@@ -310,7 +310,7 @@ the user has not chosen would show.
 
 The definitions at the top of this log class a read through a summarizing tool as `inferred`, but at least 50 rows
 read that way say `verified`, for all or part of what they found. Some quote the code (V287's formula came back whole)
-or agree across two reads (V536, V593 in section R), so the values are less at risk than the order of checks and the
+or agree across two reads (V536, V626), so the values are less at risk than the order of checks and the
 line numbers. The ones the combat code relies on are:
 
 - damage and heal: V286 (`calcBodyEffectiveness` and the boost arithmetic), V287 (`_applyDamage` with boosts, heal
@@ -320,7 +320,7 @@ line numbers. The ones the combat code relies on are:
   (one action a tick: heal, else repair, else attack);
 - safe mode: V300, V325, V330;
 - boosts: V290, V527 to V530;
-- walls and dismantle: V309 to V314, V316, V537 (lines 1 to 30), V593 and V595 in section R;
+- walls and dismantle: V309 to V314, V316, V537 (lines 1 to 30), V626 and V628;
 - the novice area: V575, V577, V586.
 
 The others are economy, claim and power rows (among them V263, V264, V266, V374, V375, V385, V399, V400, V402 to V404,
@@ -1058,13 +1058,13 @@ Method: two screeps-verifier subagents (2026-12-01) read the engine at a90d26f t
 
 ## R. P11 verification (2026-12-05 onward)
 
-Method: P11.1 (the body solver, ADR-061) used only rows already verified. P11.2 (the breaker's targeting, ADR-062, V593 to V595): one screeps-verifier subagent (2026-12-05) read `game/creeps.js` and `processor/intents/creeps/dismantle.js` at a90d26f through WebFetch, which summarizes; it asked each question twice and the two answers agreed on the order, the conditions and the return codes.
+Method: P11.1 (the body solver, ADR-061) used only rows already verified. P11.2 (the breaker's targeting, ADR-062, V626 to V628, numbered V593 to V595 until 2026-12-13): one screeps-verifier subagent (2026-12-05) read `game/creeps.js` and `processor/intents/creeps/dismantle.js` at a90d26f through WebFetch, which summarizes; it asked each question twice and the two answers agreed on the order, the conditions and the return codes.
 
 | # | Group | Parameter | Finding | Applies to | Source | Date | Confidence | Constant / code location |
 |---|---|---|---|---|---|---|---|---|
-| V593 | combat | (P11.2) `Creep.dismantle`'s game side, in order | (1) `!this.my` → ERR_NOT_OWNER; (2) spawning → ERR_BUSY; (3) no active WORK part → ERR_NO_BODYPART (1 to 3 are V108's shared first checks); (4) a target missing, without an id, not in `register.structures`, not a `Structure` (or `StructureSpawn`), or whose type has no `CONSTRUCTION_COST` → ERR_INVALID_TARGET; (5) `!target.pos.isNearTo(this.pos)` → ERR_NOT_IN_RANGE (Chebyshev range 1, V113, so the creep stands on one of the 8 tiles around the target, or on its tile where it can stand: a container); (6) another owner's controller in safe mode in the creep's room → ERR_NO_BODYPART (as `attack`'s, V546; the processor's side is V330); (7) a `PWR_FORTIFY` or `EFFECT_INVULNERABILITY` effect on the target with ticks remaining → ERR_INVALID_TARGET; else the intent and OK | engine a90d26f | https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/game/creeps.js | 2026-12-05 | verified (read through a summarizing fetch, two reads agreed) | rustedscreep-core `offense::breaker_target` (a post within range 1, `way_to`) |
-| V594 | combat | (P11.2) What `dismantle` accepts | Any structure whose type has a `CONSTRUCTION_COST` entry, which leaves out the controller, a power bank, an invader core, a keeper lair and a portal (V235: the crate's `StructureType::construction_cost` has no entry for them, and V131 checked the crate's constants against the engine's). Neither side checks the target's `hits` or its owner: a structure with no hits takes no damage (the processor row below), and the bot's own structures are the bot's to leave out | engine a90d26f; screeps-game-api 0.23.5 | https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/game/creeps.js | 2026-12-05 | verified (no hits or owner check); inferred (the types left out, from V235's list) | rustedscreep-core `offense::breaker_target` (`breakable`, `is_target`) |
-| V595 | combat | (P11.2) The `dismantle` processor's checks | In order: not a creep, spawning, a missing target, or a type with no `CONSTRUCTION_COST` → return; `abs(dx) > 1 || abs(dy) > 1` → return (range 1, diagonals included); the room's controller owned by another user with `safeMode > gameTime` → return (V330). No skip list of types. A target with 0 hits is no early exit, but the damage is `min(power, hits)` and lands only when it is above 0, so it does nothing (as `_damage.js` returns early on `!target.hits`, ADR-061 amendment 1). A fortify or invulnerability effect only zeroes the energy returned here, so the game side's check (V593's 7) is the one that refuses the strike. The rampart's redirect is V520 | engine a90d26f | https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/processor/intents/creeps/dismantle.js | 2026-12-05 | verified (read through a summarizing fetch) | rustedscreep-core `offense::breaker_target` (no target or barrier with 0 hits) |
+| V626 | combat | (P11.2; numbered V593 until 2026-12-13, a number section N's release rows already held) `Creep.dismantle`'s game side, in order | (1) `!this.my` → ERR_NOT_OWNER; (2) spawning → ERR_BUSY; (3) no active WORK part → ERR_NO_BODYPART (1 to 3 are V108's shared first checks); (4) a target missing, without an id, not in `register.structures`, not a `Structure` (or `StructureSpawn`), or whose type has no `CONSTRUCTION_COST` → ERR_INVALID_TARGET; (5) `!target.pos.isNearTo(this.pos)` → ERR_NOT_IN_RANGE (Chebyshev range 1, V113, so the creep stands on one of the 8 tiles around the target, or on its tile where it can stand: a container); (6) another owner's controller in safe mode in the creep's room → ERR_NO_BODYPART (as `attack`'s, V546; the processor's side is V330); (7) a `PWR_FORTIFY` or `EFFECT_INVULNERABILITY` effect on the target with ticks remaining → ERR_INVALID_TARGET; else the intent and OK | engine a90d26f | https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/game/creeps.js | 2026-12-05 | verified (read through a summarizing fetch, two reads agreed) | rustedscreep-core `offense::breaker_target` (a post within range 1, `way_to`) |
+| V627 | combat | (P11.2; numbered V594 until 2026-12-13, a number section N's release rows already held) What `dismantle` accepts | Any structure whose type has a `CONSTRUCTION_COST` entry, which leaves out the controller, a power bank, an invader core, a keeper lair and a portal (V235: the crate's `StructureType::construction_cost` has no entry for them, and V131 checked the crate's constants against the engine's). Neither side checks the target's `hits` or its owner: a structure with no hits takes no damage (the processor row below), and the bot's own structures are the bot's to leave out | engine a90d26f; screeps-game-api 0.23.5 | https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/game/creeps.js | 2026-12-05 | verified (no hits or owner check); inferred (the types left out, from V235's list) | rustedscreep-core `offense::breaker_target` (`breakable`, `is_target`) |
+| V628 | combat | (P11.2; numbered V595 until 2026-12-13, a number section N's release rows already held) The `dismantle` processor's checks | In order: not a creep, spawning, a missing target, or a type with no `CONSTRUCTION_COST` → return; `abs(dx) > 1 || abs(dy) > 1` → return (range 1, diagonals included); the room's controller owned by another user with `safeMode > gameTime` → return (V330). No skip list of types. A target with 0 hits is no early exit, but the damage is `min(power, hits)` and lands only when it is above 0, so it does nothing (as `_damage.js` returns early on `!target.hits`, ADR-061 amendment 1). A fortify or invulnerability effect only zeroes the energy returned here, so the game side's check (V626's 7) is the one that refuses the strike. The rampart's redirect is V520 | engine a90d26f | https://github.com/screeps/engine/blob/a90d26fc9eb943147799e65d0bf9d4d0d79a2722/src/processor/intents/creeps/dismantle.js | 2026-12-05 | verified (read through a summarizing fetch) | rustedscreep-core `offense::breaker_target` (no target or barrier with 0 hits) |
 | V600 | api-0.23.5 | (P11.5) The crate's `Creep::dismantle`, and `FIND_HOSTILE_POWER_CREEPS` | `pub fn dismantle<T: ?Sized + Dismantleable>(&self, target: &T) -> Result<(), DismantleErrorCode>` (`objects/impls/creep.rs` L347), which turns the return code into a typed error, as `attack` does (V544). So the bot binds `dismantle` on the plain JS object, as it binds `attack` (V545), and keeps the raw code for the act log. `find::HOSTILE_POWER_CREEPS` is `Find::HostilePowerCreeps`, code 121, returning `PowerCreep` (`constants/find.rs` L67, L314); the engine's filter keeps every power creep not the player's (V249). Read from the pinned crate's source in the local cargo registry. | crate 0.23.5 | https://docs.rs/screeps-game-api/0.23.5/src/screeps/objects/impls/creep.rs.html ; https://docs.rs/screeps-game-api/0.23.5/src/screeps/constants/find.rs.html | 2026-12-06 | verified (the pinned source read directly) | `rustedscreep-wasm/src/act.rs` (`dismantle`); `rustedscreep-wasm/src/snapshot.rs` (`push_sortie`) |
 
 ## S. Market commodities (2026-12-09)

@@ -10,7 +10,7 @@
 //! factory, and power spawn ([`economy`]). The controller, towers, ramparts, walls, roads, and the
 //! rest are never targets; a rampart or a wall is broken only where it stands in the way. A
 //! structure with no hits is left out: the engine's damage does nothing to it (`_damage.js`
-//! returns early on `!target.hits`; V595), so the body solver's bounds, which have it fall on its
+//! returns early on `!target.hits`; V628), so the body solver's bounds, which have it fall on its
 //! first tick struck, would be wrong (ADR-061 amendment 1's risks).
 //!
 //! # What a way costs
@@ -25,7 +25,7 @@
 //!   wall, or another obstacle of another player's) costs breaking each of them in turn, each tick
 //!   of `dismantle` priced as one plain step ([`break_cost`]), then a plain step onto it. A rampart
 //!   on a tile takes every strike at what stands under it until it falls (V520), and a strike does
-//!   at most the struck structure's hits (`Math.min(power, hits)`, V595): what is left of the tick
+//!   at most the struck structure's hits (`Math.min(power, hits)`, V628): what is left of the tick
 //!   that breaks the rampart is lost. So each structure's ticks are rounded up on their own, and a
 //!   rampart of `r` hits over a wall of `w` takes `ceil(r / d) + ceil(w / d)` ticks at `d` a tick.
 //!   The ground under a structure is not in the grid, so the step is priced as plain.
@@ -42,7 +42,7 @@
 //! rampart and a 10 000 000-hit one are told apart.
 //!
 //! The way to a structure ends on its **post**: a tile next to it (Chebyshev range 1, `isNearTo`,
-//! V593), off the room's edge, or its own tile when the grid lets the breaker stand there (a
+//! V626), off the room's edge, or its own tile when the grid lets the breaker stand there (a
 //! container). Its cost is the cheapest post's, plus breaking the rampart on the structure's own
 //! tile, which takes the hits first (V520), with no step. The structure's own hits do not count:
 //! the SPEC's "nearest ... by real path cost".
@@ -115,7 +115,7 @@ pub fn is_target(b: &Building) -> bool {
 }
 
 /// Whether the breaker can dismantle `b` where it stands in the way: a structure with hits whose
-/// type has a build cost (`dismantle` refuses any other, V593, V594), which is a rampart, a wall,
+/// type has a build cost (`dismantle` refuses any other, V626, V627), which is a rampart, a wall,
 /// or another obstacle. A wall without hits (a novice area's border, V552) never is.
 fn breakable(b: &Building) -> bool {
     b.hits > 0
@@ -132,7 +132,7 @@ fn unbreakable_blocker(b: &Building) -> bool {
 
 /// The ticks a breaker that dismantles `dismantle` hits a tick takes to break one structure of
 /// `hits`: `ceil(hits / dismantle)`, since a strike does at most the struck structure's hits
-/// (V595). `None` with no dismantle. Unit: ticks.
+/// (V628). `None` with no dismantle. Unit: ticks.
 ///
 /// Uses: none directly; `dismantle` is `DISMANTLE_POWER` a live WORK part times its boost
 /// (V316, V537).
